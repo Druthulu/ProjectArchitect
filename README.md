@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img alt="version 3.33.1" src="https://img.shields.io/badge/version-3.33.1-3b82f6">
+  <img alt="version 3.33.2" src="https://img.shields.io/badge/version-3.33.2-3b82f6">
   <img alt="for Claude Code" src="https://img.shields.io/badge/for-Claude%20Code-d97757">
   <img alt="Windows, WSL, Linux, macOS" src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20WSL%20%7C%20Linux%20%7C%20macOS-64748b">
 </p>
@@ -15,6 +15,9 @@ As a token saver, it runs each task in a small, fresh context, and helpers do th
 loops, so your session never carries them; a local ledger measures what that saves, and the statusline shows it.
 [What PA3 is and does](https://github.com/Druthulu/ProjectArchitect/wiki/What-PA3-does) explains every part in plain
 words.
+
+**Terminal only, no desktop app support.** PA3 runs in Claude Code in a terminal, one window per project. A session in
+the Claude desktop app, or a second window on the same project, does nothing and tells you where to work instead.
 
 ## What you get
 
@@ -35,13 +38,13 @@ words.
   <img src="project-architect-3.0/docs/images/statusline.png" alt="The PA3 statusline during a phase" width="860">
 </p>
 
-White is what you used; blue is what the helpers saved. Here this session used 1 % of the five-hour window and its
-helpers saved another 2 %, and over the project's life its work has gone 2.6 times as far as it would have without
+White is what you used; blue is what the helpers saved. Here this session used 2 % of the five-hour window and its
+helpers saved another 3 %, and over the project's life its work has gone 4.1 times as far as it would have without
 them. [Every number, line by line](https://github.com/Druthulu/ProjectArchitect/wiki/Statusline-and-savings).
 
 ## Install
 
-You need Claude Code 2.1.292 or newer, a Claude subscription (Ultra, Max or Pro), Python 3.12 or newer, and git.
+You need Claude Code 2.1.292 or newer in a terminal (not the Claude desktop app), a Claude subscription (Ultra, Max or Pro), Python 3.12 or newer, and git.
 
 1. **Once per machine.** Download this repository (**Code → Download ZIP**, then extract) and open its
    `project-architect-3.0` folder. On Windows, double-click **`install.cmd`**; on WSL, Linux or macOS, run

@@ -559,7 +559,7 @@ describe('router route', () => {
     expect((await drain($.turn.step({ turnId: 'T2', index: 0, model: 'opus', messageCount: 1 }))).result.answer).toBe(CLAUDE('Late fact.', 'opus')) // 3.24 T17g: the usage's model, no effort
   })
 
-  test('3.24 T13B: the band: Claude\'s row with its step; `‹pa› working` with cycling dots; the conversation-only note', async ($, on) => {
+  test('3.24 T13B: the band: Claude\'s row with its step; `‹pa› working` with cycling dots', async ($, on) => {
     const clock = mock.clock(on, { now: 1_000 })
     const prior = JSON.stringify({ v: 1, gen: 1, sid: 'S1', partner: { agentId: 'P1' } })
     const w = world(on, { [`${ROOT}/.claude/pa.json`]: ON, [`${BASE}/S1/state.json`]: prior }, {})
@@ -583,11 +583,6 @@ describe('router route', () => {
       seen.push((/‹pa› working\.*/.exec(await band()) ?? [''])[0])
     }
     expect(new Set(seen)).toEqual(new Set(['‹pa› working.', '‹pa› working..', '‹pa› working...']))
-    w.files.set(`${BASE}/loop.json`, JSON.stringify({ ownerSid: 'OTHERSID-1', heartbeatAt: 3_000, state: 'off', holds: [] }))
-    await clock.advance(500)
-    const noted = await band()
-    expect(noted).toContain('conversation only: the loop runs in OTHERSID')
-    expect(noted).not.toContain('working')
   })
 
   test('3.31 T2b: the partner\'s filing turn draws no Claude row and no working line', async ($, on) => {
@@ -3402,5 +3397,85 @@ describe('3.31 T2: the hidden filing turn', () => {
   })
   test('3.31 T6: PA_MOD_FILE_QUIET_MS=60000 overrides journal.file_quiet_min', async ($, on) => {
     expect(await quiet($, on, { PA_MOD_FILE_QUIET_MS: '60000' })).toBe(1)
+  })
+})
+
+// 3.33.2 (GitHub #22): the desktop app and a second window do nothing; every message gets the refusal, no model.
+describe('3.33.2: one terminal window per project', () => {
+  const LOOP = `${BASE}/loop.json`
+  const main = async ($: Engine, turnId: string): Promise<string> => {
+    await $.turn.start({ text: 'go', turnId })
+    return ((await drain($.turn.step({ turnId, index: 0, model: 'opus', messageCount: 1 }))).result as { answer: string }).answer
+  }
+
+  test('a desktop-app session: inactive, no Claude; the two commands, or the terminal it is already open in', async ($, on) => {
+    const clock = mock.clock(on, { now: 100_000 })
+    const w = world(on, { [`${ROOT}/.claude/pa.json`]: ON }, { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' })
+    const n = net(on)
+    await $.session.start(ISTART)
+    await $.prompt.submit({ text: 'please work anyway', origin: { kind: 'composer' }, wait: false })
+    await clock.advance(1_000)
+    expect(w.files.has(`${BASE}/S1/state.json`)).toBe(false)
+    expect(n.spawns).toEqual([])
+    const said = await main($, 'T1')
+    expect(said).toContain('Project Architect runs in a terminal only. The Claude desktop app is not supported.')
+    expect(said).toContain('```\ncd "/r"\nclaude\n```')
+    expect(n.apiSteps).toBe(0)
+    w.files.set(LOOP, JSON.stringify({ ownerSid: 'T0', ownerProc: 'term', heartbeatAt: 100_500, state: 'off', holds: [] }))
+    expect(await main($, 'T2')).toContain('This project is already open in a terminal: close this session and continue there.')
+    expect(n.apiSteps).toBe(0)
+  })
+
+  test('a second window: refused while the other lives, no Claude; it arms at the first message after the other is gone', async ($, on) => {
+    const clock = mock.clock(on, { now: 100_000 })
+    const w = world(on, {
+      [`${ROOT}/.claude/pa.json`]: ON,
+      [LOOP]: JSON.stringify({ ownerSid: 'S0', ownerProc: 'other', heartbeatAt: 100_000, state: 'off', holds: [] }),
+    }, { PA_MOD_PROC: 'me' })
+    const n = net(on)
+    await $.session.start(ISTART)
+    await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' }, wait: false })
+    await clock.advance(1_000)
+    expect(w.files.has(`${BASE}/S1/state.json`)).toBe(false)
+    expect(n.spawns).toEqual([])
+    expect(await main($, 'T1')).toContain('one window per project')
+    expect(n.apiSteps).toBe(0)
+    await clock.advance(45_000) // the other's heartbeat is now stale
+    await $.prompt.submit({ text: 'hello again', origin: { kind: 'composer' }, wait: false })
+    await clock.advance(1_000)
+    expect(w.files.has(`${BASE}/S1/state.json`)).toBe(true)
+    expect(n.spawns.length).toBe(1)
+    expect(n.spawns[0]?.endsWith('\n\nhello again')).toBe(true)
+  })
+
+  test('the same process under another session (a /clear) is no second window', async ($, on) => {
+    const clock = mock.clock(on, { now: 100_000 })
+    const w = world(on, {
+      [`${ROOT}/.claude/pa.json`]: ON,
+      [LOOP]: JSON.stringify({ ownerSid: 'S0', ownerProc: 'me', heartbeatAt: 100_000, state: 'off', holds: [] }),
+    }, { PA_MOD_PROC: 'me' })
+    const n = net(on)
+    await $.session.start(ISTART)
+    await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' }, wait: false })
+    await clock.advance(1_000)
+    expect(w.files.has(`${BASE}/S1/state.json`)).toBe(true)
+    expect(n.spawns.length).toBe(1)
+  })
+
+  test('a clean exit drops the heartbeat this process owns; a /clear keeps it; another process\'s is left alone', async ($, on) => {
+    mock.clock(on, { now: 100_000 })
+    const owned = JSON.stringify({ ownerSid: 'S1', ownerProc: 'me', heartbeatAt: 99_000, state: 'off', holds: [] })
+    const w = world(on, { [`${ROOT}/.claude/pa.json`]: ON, [LOOP]: owned }, { PA_MOD_PROC: 'me' })
+    net(on)
+    on('session.end', async () => ({ sessionId: 'S1' }))
+    await $.session.start(ISTART)
+    const beat = (): number => (JSON.parse(w.files.get(LOOP) ?? '{}') as { heartbeatAt: number }).heartbeatAt
+    await $.session.end({ reason: 'clear', sessionId: 'S1' })
+    expect(beat()).toBe(99_000)
+    await $.session.end({ reason: 'prompt_input_exit', sessionId: 'S1' })
+    expect(beat()).toBe(0)
+    w.files.set(LOOP, JSON.stringify({ ownerSid: 'S9', ownerProc: 'other', heartbeatAt: 99_000, state: 'off', holds: [] }))
+    await $.session.end({ reason: 'prompt_input_exit', sessionId: 'S1' })
+    expect(beat()).toBe(99_000)
   })
 })

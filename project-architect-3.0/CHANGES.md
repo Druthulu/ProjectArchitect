@@ -2,6 +2,25 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.33.2 — Terminal only, one window per project
+
+- PA3 runs in Claude Code in a terminal only. A session in the Claude desktop app now does nothing: it starts no
+  Claude, runs no task and installs no update, and answers every message with the two commands that open the project
+  in a terminal (`cd "<project>"`, then `claude`), or, when the project is already open in a terminal, says to close
+  the desktop session and continue there. On a reporter's machine a desktop session left open in the background held
+  the work all morning while every "go" typed in the terminal went nowhere. (GitHub #22)
+- One window per project. A second window on a project that is already open, in a terminal or anywhere else, does
+  nothing and says to close it and keep working in the first. The "conversation only" mode is gone, with its
+  statusline line. Once the first window has closed, the second one takes over at its next message. The same session
+  resumed in two terminals counts as two windows; a `/clear` in one window does not.
+- Closing a window with `/exit` hands the work over at once, so a window opened right after is never refused.
+- A desktop session that still holds a project's work from an older version no longer blocks the terminal: the
+  terminal takes the work over.
+- The planner now runs at xhigh on Ultra and Max (was max) and at high on Pro (was medium). A task marked
+  `effort: xhigh` now gets its expert at xhigh on every plan; before, only `effort: high` raised it.
+- A background shell running an hour or more reads like the task row on the statusline: `4h59m`, not `299m 26s`.
+- `/pa-bugreport` names each session's app (terminal or desktop app) and the app of the session that holds the work.
+
 ## 3.33.1 — The statusline's background work stays light
 
 - The work behind the statusline's usage and savings figures took several minutes of a full CPU core for every

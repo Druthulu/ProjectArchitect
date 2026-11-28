@@ -20,13 +20,14 @@ healing (pa/health.py) and, under ``upgrade: auto``, starts the offered update i
 
 3.3: an external coder's own process (``PA_EXT`` set, :func:`pa.hooks.ext_child`) only records:
 the session (kind ``ext``, account ``ext:<config>``) and its run under the parent session; no
-accounts row, no toast and none of the main session's duties.
+accounts row, no toast and none of the main session's duties. 3.33.2 (GitHub #22): a Claude desktop
+app session (:func:`pa.hooks.desktop_app`) only records too.
 """
 
 import os
 
 from .. import accounts, log, paths, running, summary
-from . import (agent_of, close_db, disk_ok, effort_of, ext_child, ext_parent, find_project_root,
+from . import (agent_of, close_db, desktop_app, disk_ok, effort_of, ext_child, ext_parent, find_project_root,
                governed, now_iso, open_db, pinned_for, project_config, role_of,
                session_kind, sid_of, spool_event, status_patch, status_read,
                toast)
@@ -46,7 +47,9 @@ def run(inp, cfg):
     if not disk_ok(cfg):
         log.log("disk_low", session=sid, hook="session_start")
 
-    if ext_child():                    # 3.3: an external coder only records, then nothing else runs
+    # 3.3: an external coder only records, then nothing else runs; 3.33.2 (GitHub #22): so does a desktop-app
+    # session (PA3 runs in a terminal only: no update, install, ladder or project work from it)
+    if ext_child() or desktop_app():
         conn = open_db()
         try:
             _record(conn, inp, cfg, sid, source, status, email)

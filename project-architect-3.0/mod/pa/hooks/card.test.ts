@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import {
-  type BandAgent, bandCells, bandHex, bandRole, bandRows, bandStepOf, bandView, acceptedCard, intakeCard, intakeDoneCard, claudeCard, claudeRows, receivedRow, elapsedText, borderOf, cardStyleOf, cardText, loopNoteOf, coderIdOf, FILES_MAX, finishCardOf, firstLine, noteCardOf, numstatOf, parseCard, ROLE_HEX, type Sender,
+  type BandAgent, bandCells, bandHex, bandRole, bandRows, bandStepOf, bandView, acceptedCard, intakeCard, intakeDoneCard, claudeCard, claudeRows, receivedRow, elapsedText, borderOf, cardStyleOf, cardText, coderIdOf, FILES_MAX, finishCardOf, firstLine, noteCardOf, numstatOf, parseCard, ROLE_HEX, type Sender,
 } from './card'
 import { parseCoderReturn, parseExpertContract } from './contract'
 import { classify, isNote, noteBody } from './route'
@@ -222,15 +222,14 @@ describe('3.24 T13B: Claude\'s reply card, the new roles, the router\'s band par
 
   test('the band view: lines and rows merged; `‹pa› working` and its dots only when nothing else shows', async () => {
     const row = { role: 'claude', name: 'Claude', task: '', step: 'Read x', elapsed: '3s' }
-    const idle = { rows: [], note: '', working: false, dots: 1 }
+    const idle = { rows: [], working: false, dots: 1 }
     expect(bandView({ line: '', rows: [] }, idle)).toEqual({ lines: [], rows: [] })
     expect(bandView({ line: '', rows: [] }, { ...idle, working: true, dots: 3 })).toEqual({ lines: ['‹pa› working...'], rows: [] })
-    expect(bandView({ line: 'Phase 1 · T1', rows: [] }, { ...idle, working: true, note: 'conversation only: the loop runs in abcdefgh' }).lines)
-      .toEqual(['Phase 1 · T1', 'conversation only: the loop runs in abcdefgh'])
+    expect(bandView({ line: 'Phase 1 · T1', rows: [] }, { ...idle, working: true }).lines).toEqual(['Phase 1 · T1']) // 3.33.2: no note
     expect(bandView({ line: '', rows: [] }, { ...idle, working: true, rows: [row] })).toEqual({ lines: [], rows: [row] })
   })
 
-  test('Claude\'s rows: the partner as Claude and its live children; the note', async () => {
+  test('Claude\'s rows: the partner as Claude and its live children', async () => {
     const agents: BandAgent[] = [
       { id: 'P1', type: 'pa-claude', status: 'running', description: 'Claude', since: 0, step: 'Write plan' },
       { id: 'K1', type: 'thinker', status: 'running', parentId: 'P1', description: 'q', since: 1_000 },
@@ -240,9 +239,6 @@ describe('3.24 T13B: Claude\'s reply card, the new roles, the router\'s band par
     expect(claudeRows(agents, '', 5_000)).toEqual([])
     expect(claudeRows([{ ...agents[0] as BandAgent, status: 'idle' }], 'P1', 5_000)).toEqual([])
     expect(receivedRow(1_000, 13_000)).toEqual({ role: 'claude', name: 'Claude', task: '', step: 'received', elapsed: '12s' }) // 3.29 T3
-    expect(loopNoteOf(false, 'abcdefgh-1234')).toBe('conversation only: the loop runs in abcdefgh')
-    expect(loopNoteOf(true, 'abcdefgh-1234')).toBe('')
-    expect(loopNoteOf(false, '')).toBe('')
   })
 })
 

@@ -22,8 +22,9 @@
 // T5d1: the heartbeat every 15 s, stale after 45 s (loop.ts). A session that takes the loop over (another owner, or a
 // stale heartbeat) with a task running and no stop runs recovery: `continue:` to the recorded expert, then, not
 // delivered or not seen running within 30 s (or a stale run_in_flight), a respawn with PROGRESS, TASK_PROGRESS.md
-// written by the mod when the hook's kill digest is absent. A second live session is conversation-only (the watcher's
-// usage line says so).
+// written by the mod when the hook's kill digest is absent. 3.33.2 (GitHub #22): ownership is by process (loop.json
+// `ownerProc`); a second window never arms (register.tsx refuses it) and arms once the other is gone (liftAtom); a
+// clean exit drops the heartbeat, so the next window owns at once.
 // T5d2a: the router's forward of a child's hand-back to the loop's expert reaches the tick as a `forward` request
 // (`task.forwardAt`, queued to the expert until its next turn.complete). A picked task's WAIT-FOR (`<file> contains
 // <literal>`, loop.json `waitFor`) is polled every 30 s and holds the queue; met, the task runs; after 50 min,
@@ -90,7 +91,7 @@ import { ENTRIES_TOOL, entryLinesOf, stamp, type Meta } from './journal'
 import { processLines, PROCESS_MS, PROCESSES_POSIX, PROCESSES_WIN, snapshotText, stallFile, type Tail, transcriptTail } from './stall'
 import {
   agentFor, candidateOf, doneInName, leftoverNotice, stallNotice, STALL_NOTICE_MS, effortFor, effortHint, CANDIDATE_OPTIONS, CONTINUE_TEXT, editIsDecision, HEARTBEAT_MS, type Install, installOf, lintErrors, LOOP_FILE,
-  nextRuleId, ownsLoop, parseLoop, plannerIdOf, popHold, proposalOf, pushHold, queuedTo, releaseHold, routeStatus, ruleArgs, ruleCandidateOf, RULE_OPTIONS, runEnded, nextTaskOf,
+  nextRuleId, ownerProcOf, ownsLoop, parseLoop, plannerIdOf, popHold, proposalOf, pushHold, queuedTo, releaseHold, routeStatus, ruleArgs, ruleCandidateOf, RULE_OPTIONS, runEnded, nextTaskOf,
   serializeLoop, silenceReleases, steerText, stoppedText, stopNotice, type UnreadReport, UNREAD_CHARS, quietReply, liveness, ABSENT_MS, takesOver, WAIT_MAX_MS, WAIT_POLL_MS, waitSpec, windowResumes,
   LIMIT_SLACK_MS, limitHeldLine, limitKindOf, limitName, limitResumedLine, usageLimit,
   contextLines, CURATE_OPTIONS, curateQuestion, deferredOf, firstRunLine, type Drift, DRIFT_OPTIONS, driftOf, driftQuestion, driftRows, type GenStart,
@@ -117,6 +118,11 @@ const genAtom = atom({ plugin: 'pa', key: 'gen' } as const, 0)
 const stateAtom = atom({ plugin: 'pa', key: 'state' } as const, null)
 const routeAtom = atom({ plugin: 'pa', key: 'route' } as const, false)
 const sdkAtom = atom({ plugin: 'pa', key: 'sdkAsUser' } as const, false)
+/** 3.33.2 (GitHub #22, register.tsx, same keys): this process's token (loop.json `ownerProc`), an older mod's owner found
+ * in a desktop-app session (no owner), and the lifts of a second window's refusal (the other window gone). */
+const procAtom = atom({ plugin: 'pa', key: 'proc' } as const, '')
+const deskOwnerAtom = atom({ plugin: 'pa', key: 'deskOwner' } as const, '')
+const liftAtom = atom({ plugin: 'pa', key: 'lift' } as const, 0)
 /** The band above the prompt (register.tsx `bandAtom`, the same key): this tick its one writer (3.23 T13). */
 const bandAtom = atom({ plugin: 'pa', key: 'band' } as const, { line: '', rows: [] } as Band)
 
@@ -217,6 +223,7 @@ let recalc: { phase: string; line: string } | null = null
 let armedAp = { sid: '', gen: 0 }
 let transcriptSeen = { sid: '', path: '' }
 let apRearm: ((sid: string) => Promise<void>) | null = null
+let liftSeen = 0 // 3.33.2: the last liftAtom value this module armed for (a second window's refusal lifted)
 // 3.29.9: the armed session's display trim request (null until armed), and its single flight: a request while one runs
 // is run once more after it.
 let apTrim: ((why: string) => void) | null = null
@@ -765,19 +772,22 @@ export function armAutopilot(on: On): void {
         }
         // T13b.c4: after a `/clear` the owner is this process's previous session (its heartbeat still fresh): owned at once.
         const prevSid = clearSid === sidNow && procSids.has(s.ownerSid) ? s.ownerSid : ''
-        if (!ownsLoop(s, sidNow, now, prevSid)) {
+        // 3.33.2: by this process's token; an older mod's owner in a desktop-app session owns nothing (register.tsx).
+        const proc = await read($, procAtom)
+        const desk = s.ownerSid !== '' && s.ownerSid === (await read($, deskOwnerAtom))
+        if (!ownsLoop(s, sidNow, now, prevSid, proc, desk)) {
           loopAgent = ''
           return
         }
         const save = async (n: LoopState, what: string): Promise<void> => {
-          s = { ...n, ownerSid: sidNow, phaseSids: withPhaseSid(n.phaseSids, sidNow), heartbeatAt: await $.clock.now() }
+          s = { ...n, ownerSid: sidNow, ownerProc: proc, phaseSids: withPhaseSid(n.phaseSids, sidNow), heartbeatAt: await $.clock.now() } as LoopState
           await $.fs.write(loopPath, serializeLoop(s))
           if (what !== '') {
             await log('loop', { what, state: s.state, holds: s.holds, task: s.task?.id ?? '' })
           }
         }
         // T5d1: a takeover (another owner, or a stale heartbeat: a restart), judged before this tick's first save.
-        const taken = takesOver(s, sidNow, now, prevSid)
+        const taken = takesOver(s, sidNow, now, prevSid, proc, desk)
         // 3.23 T13d.c11: nothing starts on its own. A session start (SessionStart startup, resume or clear) holds the loop
         // in `session` at this session's first owning tick when it would act: a task to spawn or recover, the close chain,
         // the next generation's start (the generation park stays under this hold; its release lifts both), a generation
@@ -3587,6 +3597,16 @@ ${REPLAN_NOTICE}`)
         })().catch(quiet)
       })
     }
+    // 3.33.2 (GitHub #22): a session that ends and leaves its process (not /clear, not /resume) drops the heartbeat it
+    // owns, so a window opened next owns the loop at once instead of being refused for OWNER_STALE_MS.
+    if (e.reason !== 'clear' && e.reason !== 'resume') {
+      const proc = await read($, procAtom)
+      const path = `${await $.session.root()}/${LOOP_FILE}`
+      const s = parseLoop(await $.fs.read(path).catch(() => null))
+      if (proc !== '' && ownerProcOf(s) === proc) {
+        await $.fs.write(path, serializeLoop({ ...s, heartbeatAt: 0 })).catch(quiet)
+      }
+    }
     return next(e)
   })
 
@@ -3610,6 +3630,15 @@ ${REPLAN_NOTICE}`)
   // developer's prompt (the tick pushes `talk`) and Claude's answers (whether one asked something).
   on('prompt.submit', {}, async ($, e, next) => {
     const out = await next(e)
+    // 3.33.2 (GitHub #22): a second window's refusal lifted (register.tsx, the other window gone): the loop arms here.
+    const lift = await read($, liftAtom)
+    if (lift !== liftSeen) {
+      liftSeen = lift
+      const f = apRearm
+      if (f !== null) {
+        await f(await $.session.id())
+      }
+    }
     if (out.drop === undefined && (await read($, routeAtom)) && classify(e.origin, e.text, await read($, sdkAtom)) === 'developer') {
       devAt = await $.clock.now()
       devSid = await $.session.id()

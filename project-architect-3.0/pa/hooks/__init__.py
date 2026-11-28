@@ -80,6 +80,13 @@ def ext_child():
     return str(os.environ.get("PA_EXT") or "").strip()
 
 
+def desktop_app():
+    """3.33.2 (GitHub #22): this session runs in the Claude desktop app (``CLAUDE_CODE_ENTRYPOINT`` is
+    ``claude-desktop``). PA3 runs in a terminal only: such a session's start only records, and the mod
+    answers its every message with how to open the project in a terminal."""
+    return str(os.environ.get("CLAUDE_CODE_ENTRYPOINT") or "").strip() == "claude-desktop"
+
+
 def ext_parent():
     """3.3: the main session that started this external coder (``PA_EXT_PARENT``), or ""."""
     return str(os.environ.get("PA_EXT_PARENT") or "").strip()

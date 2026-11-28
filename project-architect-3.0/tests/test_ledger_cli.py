@@ -543,9 +543,9 @@ class DoctorModTest(unittest.TestCase):
         self.addCleanup(env.stop)
         rows = self._rows(ledger_cli._doctor_project_mod, proj)
         self.assertEqual([r.split()[0] for r in rows], ["OK"] * 6, rows)
-        self.assertIn("pa-planner runs claude-opus-5-5[1m] at max (tier max20, credentials)", rows[4])
+        self.assertIn("pa-planner runs claude-opus-5-5[1m] at xhigh (tier max20, credentials)", rows[4])
         self._write("proj/.claude-state/journal/2026-10-11/120000-001w-mod-start.md",
-                    "---\nagentType: pa-planner\nmodel: claude-opus-5-5\neffort: max\n---\n\nspawn\n")
+                    "---\nagentType: pa-planner\nmodel: claude-opus-5-5\neffort: xhigh\n---\n\nspawn\n")  # 3.33.2: xhigh
         self.assertTrue(self._rows(ledger_cli._doctor_project_mod, proj)[5].startswith("OK"))
         self._write("proj/.claude-state/journal/2026-10-11.md", "## 110000-001w-mod-start\n---\n"
                     "agentType: auditor\nmodel: claude-opus-5-5[1m]\neffort: high\n---\n\nspawn\n")

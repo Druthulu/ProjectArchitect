@@ -1,6 +1,6 @@
 # Installing Project Architect 3.0
 
-Project Architect 3.0, version 3.33.1: PA 3.3 (the version is the phase that published it).
+Project Architect 3.0, version 3.33.2: PA 3.3 (the version is the phase that published it).
 
 PA 3.2 is one session: you open a bare `claude` and talk with Claude, your partner. When you
 approve a plan, the mod (a Claude Code plugin the installer sets up) runs its tasks inside that
@@ -10,6 +10,11 @@ session, one expert per task. There is no router session and no fallback mode.
 [If Claude Code is too old](#if-claude-code-is-too-old)), Python 3.12+ (standard library only)
 and git. PA3 follows the latest Claude Code: keep it updated. A version named anywhere else in
 these docs is the one a fact was checked on, not a supported range.
+
+**Terminal only, one window per project.** PA3 runs in Claude Code in a terminal (VS Code's or an IDE's terminal
+counts). A session in the Claude desktop app does nothing: it answers every message with the two commands that open
+the project in a terminal. A second window on a project that is already open does nothing either, and says to close
+it and work in the first; once the first has closed, the second one takes over at its next message.
 
 Two commands: the first runs **once per machine** (once per Claude config dir), the second
 **once per repository** you want PA3 to drive. Both are idempotent — a second run writes
@@ -187,12 +192,13 @@ The task's effort picks the expert's row; the deep row is the thinker spawned wi
 |---|---|---|---|
 | pa-expert | Opus 5.5 medium | Opus 5.5 medium | Opus 5.5 low |
 | pa-expert, `effort: high` | Fable 5.2 medium | Opus 5.5 high | Opus 5.5 high |
+| pa-expert, `effort: xhigh` | Opus 5.5 xhigh | Opus 5.5 xhigh | Opus 5.5 xhigh |
 | pa-coder | Opus 5.5 medium | Opus 5.5 medium | Sonnet 5.5 medium |
 | pa-thinker | Opus 5.5 max | Opus 5.5 max | Opus 5.5 medium |
 | pa-thinker, deep | Fable 5.2 xhigh | Fable 5.2 xhigh | the thinker's row |
 | auditor | Fable 5.2 medium | Opus 5.5 medium | Opus 5.5 medium |
 | memory-curator | Opus 5.5 medium | Opus 5.5 medium | Opus 5.5 medium |
-| pa-planner | Opus 5.5 max | Opus 5.5 max | Opus 5.5 medium |
+| pa-planner | Opus 5.5 xhigh | Opus 5.5 xhigh | Opus 5.5 high |
 
 - **Managed lines.** The `model:` and `effort:` lines of these six agents are written by PA3 (install,
   update and every session start re-render them from the package file plus the preset); do not

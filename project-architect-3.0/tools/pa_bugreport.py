@@ -408,6 +408,23 @@ def sec_plugins(c):
     return w
 
 
+def session_app(c, sid):
+    """3.33.2: the app a session runs in, from the last entrypoint in its own main transcript's tail."""
+    if c.proj is None or not isinstance(sid, str) or not sid or os.path.basename(sid) != sid:
+        return "unknown"
+    p = os.path.join(c.proj, sid + ".jsonl")
+    try:
+        with open(p, "rb") as fh:
+            fh.seek(max(0, os.path.getsize(p) - 262144))
+            t = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return "unknown"
+    found = re.findall(r'"entrypoint"\s*:\s*"([^"]+)"', t)
+    if not found:
+        return "unknown"
+    return {"cli": "terminal", "claude-desktop": "desktop app"}.get(found[-1], found[-1])
+
+
 def sec_loop(c):
     w = ["\n## 3. The loop\n"]
     lp = c.loop if isinstance(c.loop, dict) else None
@@ -416,8 +433,9 @@ def sec_loop(c):
     else:
         t = lp.get("task") or {}
         hb = lp.get("heartbeatAt")
-        w.append("- loop.json: state %s, holds %s, ownerSid %s, heartbeat %s ago" % (
-            lp.get("state", "-"), lp.get("holds", "-"), lp.get("ownerSid", "-"),
+        owner = lp.get("ownerSid", "-")
+        w.append("- loop.json: state %s, holds %s, ownerSid %s (%s), heartbeat %s ago" % (
+            lp.get("state", "-"), lp.get("holds", "-"), owner, session_app(c, owner),
             age(c.now - hb / 1000) if isinstance(hb, (int, float)) and hb else "-"))
         w.append("- Task %s attempt %s, agentId %s, childBusy %s, stopped %s, recovery %s" % (
             t.get("id", "-"), t.get("attempt", "-"), t.get("agentId", "-"), t.get("childBusy", "-"),
@@ -459,6 +477,7 @@ def sec_inbox(c):
         if not os.path.isdir(inbox):
             continue
         any_inbox = True
+        app = None  # read once per session, only when it has a request to show
         st, _ = load(os.path.join(d, "state.json"))
         router_done = done_ids(st.get("inboxDone") if isinstance(st, dict) else None)
         for name in sorted(os.listdir(inbox)):
@@ -477,8 +496,10 @@ def sec_inbox(c):
                 req, _ = load(os.path.join(inbox, name))
                 inp = req.get("input") if isinstance(req, dict) else None
                 hold = ", hold %s" % inp.get("hold") if isinstance(inp, dict) and inp.get("hold") else ""
-            w.append("- session %s: %s, kind %s%s, age %s" % (os.path.basename(d), rid, kind, hold,
-                                                             age(c.now - int(m.group(1)) / 1000)))
+            if app is None:
+                app = session_app(c, os.path.basename(d))
+            w.append("- session %s (%s): %s, kind %s%s, age %s" % (os.path.basename(d), app, rid, kind, hold,
+                                                                  age(c.now - int(m.group(1)) / 1000)))
     if not any_inbox:
         w.append("- (no inbox under `.run/mod/`, skipped)")
     elif not found:

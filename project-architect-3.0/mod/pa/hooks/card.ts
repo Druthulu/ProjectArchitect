@@ -336,10 +336,11 @@ export function bandStepOf(facts: Record<string, unknown> | null): string | unde
   return typeof last === 'string' ? last : undefined
 }
 
-/** 3.24 T13B: the band's lines and rows: the loop's line and the conversation-only note, the autopilot's rows then the
- * router's (Claude's); none of those while something works: `‹pa› working` with 1-3 cycling dots. */
+/** 3.24 T13B: the band's lines and rows: the loop's line, the autopilot's rows then the router's (Claude's); none of
+ * those while something works: `‹pa› working` with 1-3 cycling dots. 3.33.2: the conversation-only note is gone (a
+ * second window does nothing). */
 export function bandView(band: Band, work: Work): { lines: string[]; rows: BandRow[] } {
-  const lines = [band.line, work.note].filter(l => l !== '')
+  const lines = [band.line].filter(l => l !== '')
   const rows = [...band.rows, ...work.rows]
   if (lines.length === 0 && rows.length === 0 && work.working) {
     lines.push(`‹pa› working${'.'.repeat(Math.min(3, Math.max(1, work.dots)))}`)
@@ -360,11 +361,6 @@ export function claudeRows(agents: readonly BandAgent[], partnerId: string, now:
 /** 3.29 T3: Claude's row while a developer message waits for Claude's turn to start: `received`, with the time since. */
 export const receivedRow = (at: number, now: number): BandRow =>
   ({ role: 'claude', name: 'Claude', task: '', step: 'received', elapsed: elapsedText(now - at) })
-
-/** The conversation-only note (3.23 T5d1, moved from pa-watch's usage line in 3.24 T13B): another session owns the loop
- * with a fresh heartbeat; '' when this session may own it. */
-export const loopNoteOf = (owns: boolean, ownerSid: string): string =>
-  owns || ownerSid === '' ? '' : `conversation only: the loop runs in ${ownerSid.slice(0, 8)}`
 
 /** A role's hex for the band's names (ROLE_HEX; a retriever or another role: none, the default color). */
 export const bandHex = (role: string): string | undefined => (role in ROLE_HEX ? ROLE_HEX[role as CardRole] : undefined)

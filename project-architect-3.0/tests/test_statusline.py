@@ -2232,32 +2232,12 @@ Milestone: the levers are off — verified by: python -m unittest discover tests
         self.assertIn("recipe rung", joined)
         self.assertNotIn("conversation only", joined)
 
-    def test_other_window_says_conversation_only(self):
-        """3.32.22 (GitHub #17): another session's fresh heartbeat: the running line names the loop's task
-        and owner, then its holds; the header and the other task lines stay."""
+    def test_other_window_shows_no_conversation_only_line(self):
+        """3.33.2 (GitHub #22): no conversation-only line: another session's fresh heartbeat changes nothing here
+        (the mod refuses a second window in its chat)."""
         self.make_project(plan=self.PLAN_SIX, status={"task": "T3", "phase": "36",
                                                       "started": "2026-09-12T20:58:00Z"})
-        self._loop("28319876-aaaa-bbbb", 10)
-        lines = self.lines()
-        self.assertIn("Phase 36 · 2/6", lines[0])
-        self.assertEqual(lines[1], "conversation only · the loop runs T3 in 28319876")
-        self.assertNotIn("recipe rung", chr(10).join(lines))
-        self.assertIn("overnight bake", chr(10).join(lines))
         self._loop("28319876-aaaa-bbbb", 10, ["talk", "stopped"])
-        self.assertEqual(self.lines()[1],
-                         "conversation only · the loop runs T3 in 28319876 · held: talk, stopped")
-
-    def test_other_window_no_task(self):
-        """3.32.22: no running task: ``conversation only · the loop runs in <sid8>`` under the header."""
-        self.make_project(plan=self.PLAN_SIX, status={"task": None, "phase": "36"})
-        self._loop("28319876-aaaa-bbbb", 10)
-        self.assertEqual(self.lines()[1], "conversation only · the loop runs in 28319876")
-
-    def test_other_window_stale_heartbeat_unchanged(self):
-        """3.32.22: a heartbeat 45 s or older has no owner (the mod's OWNER_STALE_MS): lines as today."""
-        self.make_project(plan=self.PLAN_SIX, status={"task": "T3", "phase": "36",
-                                                      "started": "2026-09-12T20:58:00Z"})
-        self._loop("28319876-aaaa-bbbb", 50)
         joined = self.render()
         self.assertIn("recipe rung", joined)
         self.assertNotIn("conversation only", joined)
@@ -2278,6 +2258,16 @@ Milestone: the levers are off — verified by: python -m unittest discover tests
         self.assertIn(shells[0][2], statusline.SHELL_SPINNER)
         self.assertRegex(shells[0], r"shell bake_rest\.sh · running 9m 0[4-6]s · coder waiting$")
         self.assertEqual(shells[1], "  ✗ shell make · ended exit 2 · coder waiting")
+
+    def test_a_shell_past_an_hour_reads_in_hours(self):
+        """3.33.2: from an hour on the shell's time reads as the task row's (bfm: ``running 299m 26s``)."""
+        self.make_project(plan=self.PLAN_SIX, status={
+            "task": "T3", "phase": "36", "started": "2026-09-12T20:58:00Z"})
+        at = (time.time() - (4 * 3600 + 59 * 60 + 26)) * 1000
+        write_json(os.path.join(self.project, ".run", "mod", self.sid, "shells.json"), {
+            "C1": [{"id": "b1", "name": "batch.sh", "at": at, "type": "pa-coder"}]})
+        shells = [ln for ln in self.lines() if " shell " in ln]
+        self.assertRegex(shells[0], r"shell batch\.sh · running 4h59m · coder waiting$")
 
     def test_a_red_shell_leaves_two_minutes_after_it_ended(self):
         """3.32.14: as the mod's band (3.32.11): a shell that ended badly stays red for 2 minutes after its end, then

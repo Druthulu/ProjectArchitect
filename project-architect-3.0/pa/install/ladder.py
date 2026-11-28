@@ -47,10 +47,13 @@ def _r(model, effort):
 
 # 3.24 T17f: the planner's effort per tier (developer 2026-10-12): Max 20x max, Max 5x high, Pro medium;
 # 3.32.11 (developer 2026-11-08): Max 5x plans at max too
+# 3.33.2 (developer 2026-11-28): planners xhigh on Ultra and Max (were max), high on Pro (was medium);
+# pa-expert@xhigh on every tier (an `effort: xhigh` task raised nothing before: no variant row)
 # 3.25 T6a: the role rows carry the old agents' values: pa-expert@high was expert-fable (Fable medium on max20,
 # None on max5/pro, now Opus high there), pa-thinker was thinker, pa-thinker@deep was deep-thinker
 def _roles(expert_high, thinker_deep):
     return [("pa-expert", _r(_OPUS, "medium")), ("pa-expert@high", expert_high),
+            ("pa-expert@xhigh", _r(_OPUS, "xhigh")),
             ("pa-coder", _r(_OPUS, "medium")),
             ("pa-thinker", _r(_OPUS, "max")), ("pa-thinker@deep", thinker_deep)]
 
@@ -59,12 +62,12 @@ PRESETS = {
     "max20": dict(_roles(_r(_FABLE, "medium"), _r(_FABLE, "xhigh"))
                   + [(a, _r(_FABLE, "medium")) for a in _JUDGES]
                   + [("memory-curator", _r(_OPUS, "medium"))]
-                  + [("pa-planner", _r(_OPUS, "max"))]),
+                  + [("pa-planner", _r(_OPUS, "xhigh"))]),
     # 3.32 (developer 2026-10-30): no Fable on Max 5x: the auditor runs Opus 5.5 medium; the deep-thinker stays, asked for by name only
     "max5": dict(_roles(_r(_OPUS, "high"), _r(_FABLE, "xhigh"))
                  + [(a, _r(_OPUS, "medium")) for a in _JUDGES]
                  + [("memory-curator", _r(_OPUS, "medium"))]
-                 + [("pa-planner", _r(_OPUS, "max"))]),
+                 + [("pa-planner", _r(_OPUS, "xhigh"))]),
     # 3.27 T11 (developer 2026-10-13, the 3.27 benches): Pro runs pa-expert Opus low, pa-coder Sonnet medium,
     # pa-thinker Opus medium; were Opus medium, Opus medium, Opus max (the base rows)
     "pro": dict(_roles(_r(_OPUS, "high"), None)
@@ -72,7 +75,7 @@ PRESETS = {
                    ("pa-thinker", _r(_OPUS, "medium"))]
                 + [(a, _r(_OPUS, "medium")) for a in _JUDGES]
                 + [("memory-curator", _r(_OPUS, "medium"))]
-                + [("pa-planner", _r(_OPUS, "medium"))]),
+                + [("pa-planner", _r(_OPUS, "high"))]),
 }
 
 

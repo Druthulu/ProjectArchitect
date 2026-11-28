@@ -3,7 +3,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { LoopState, LoopTask } from '../types'
 import {
   agentFor, effortFor, effortHint, bandLine, closeNotice, plannerIdOf, defaultLoop, keepSummary, summariesOf, editIsDecision, FORWARD_TTL_MS, NO_CONTRACT_QUIET_MS, OWNER_STALE_MS, ownsLoop, parseLoop, popHold, pushHold, queuedTo, releaseHold, routeStatus,
-  runEnded, RUN_QUIET_MS, serializeLoop, silenceReleases, takesOver, taskPosIn, taskPosOf, topHold, waitSpec, windowResumes, planCounts, projectName, sessionTitle,
+  desktopText, ownerLive, ownerProcOf, SECOND_WINDOW_TEXT, runEnded, RUN_QUIET_MS, serializeLoop, silenceReleases, takesOver, taskPosIn, taskPosOf, topHold, waitSpec, windowResumes, planCounts, projectName, sessionTitle,
   quietReply, nextPhaseOf, recalcSessions, withPhaseSid, archiveOf, bgJobOf, curateQuestion, firstRunLine, intakeCapNotice, intakeDue, intakeOwed, intakeTriesOf,
   markerOf, modFilesKey, shellsOf, externalReminder, setupNotice, runRunning, runToReport, RUN_REPORT_MS, RUN_STALE_MS, updateDoneNotice, updateOutcome, UPDATE_LOG, UPGRADE_MD,
   extHealthOf, extHealthNotice, generalizableCount, bankQuestion, bankTask, bankNotice, startCheckOffline, startCheckState,
@@ -136,6 +136,32 @@ describe('decisions', () => {
     expect(ownsLoop(s, 'S2', 145_000)).toBe(false)
     expect(ownsLoop(s, 'S2', 145_001)).toBe(true)
     expect(ownsLoop(defaultLoop(), 'S2', 0)).toBe(true)
+  })
+
+  test('3.33.2: by the process when both are known: a /clear keeps it, the same session in a second process is not it', async () => {
+    const s = with_({ ownerSid: 'S1', heartbeatAt: 100_000, ownerProc: 'A' } as Partial<LoopState>)
+    expect(ownerProcOf(s)).toBe('A')
+    expect(ownerProcOf(with_({ ownerSid: 'S1' }))).toBe('')
+    expect(ownsLoop(s, 'S2', 100_001, '', 'A')).toBe(true) // this process after a /clear
+    expect(ownsLoop(s, 'S1', 100_001, '', 'B')).toBe(false) // the same session resumed in a second terminal
+    expect(ownsLoop(s, 'S1', 145_001, '', 'B')).toBe(true) // the other gone: stale
+    expect(ownsLoop(s, 'S1', 100_001, '', '')).toBe(true) // no token here: by the session, as before
+    expect(ownsLoop(with_({ ownerSid: 'S1', heartbeatAt: 100_000 }), 'S2', 100_001, '', 'B')).toBe(false) // an older mod's owner
+    // an older mod's owner in a desktop-app session owns nothing; taking it over runs recovery
+    expect(ownsLoop(with_({ ownerSid: 'S1', heartbeatAt: 100_000 }), 'S2', 100_001, '', 'B', true)).toBe(true)
+    expect(takesOver(with_({ ownerSid: 'S1', heartbeatAt: 100_000 }), 'S1', 100_001, '', 'B', true)).toBe(true)
+    expect(takesOver(s, 'S1', 100_001, '', 'A')).toBe(false)
+    expect(ownerLive(s, 145_000)).toBe(true)
+    expect(ownerLive(s, 145_001)).toBe(false)
+    expect(ownerLive(defaultLoop(), 0)).toBe(false)
+  })
+
+  test('3.33.2: the refusals: the desktop app (open in a terminal, or the two commands) and a second window', async () => {
+    expect(desktopText('Z:/p', false)).toBe('**Project Architect runs in a terminal only. The Claude desktop app is not supported.**\n\n' +
+      'Close this session, open a terminal and run:\n\n```\ncd "Z:/p"\nclaude\n```')
+    expect(desktopText('Z:/p', true)).toContain('already open in a terminal: close this session and continue there.')
+    expect(SECOND_WINDOW_TEXT).toContain('one window per project')
+    expect(SECOND_WINDOW_TEXT).toContain('Close this window and continue working in that one.')
   })
 
   test('after a /clear: the owner is this process\'s previous session, owned at once (T13b.c4)', async () => {

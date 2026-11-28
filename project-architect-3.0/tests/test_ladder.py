@@ -116,7 +116,7 @@ class TestMismatches(unittest.TestCase):
     def test_mismatches(self):
         self.place("max5")
         self.assertEqual(ladder.mismatches(self.dir, "max5"), [])
-        self.assertEqual(ladder.mismatches(self.dir, "max20"), ["auditor"])  # 3.32: auditor; 3.32.11: the planner is max on both
+        self.assertEqual(ladder.mismatches(self.dir, "max20"), ["auditor"])  # 3.32: auditor; 3.32.11: the planner is max on both; 3.33.2: xhigh on both
         self.assertEqual(ladder.mismatches(self.dir, "pro"),   # 3.24 T17e: the curator is Opus at medium on every tier
                          ["pa-expert", "pa-coder", "pa-thinker", "pa-planner"])  # 3.27 T11: Pro's role rows; 3.32: the auditor matches
         self.place("max20")
@@ -148,19 +148,20 @@ class TestThinkerRows(unittest.TestCase):
 
 class TestPlannerRows(unittest.TestCase):
     """3.24 T17f: Opus 5.5 at max on Max 20x, medium on Pro (developer 2026-10-12); 3.32.11: max on Max 5x too
-    (developer 2026-11-08; was high). The file's own default is Opus at high."""
+    (developer 2026-11-08; was high); 3.33.2 (developer 2026-11-28): xhigh on Ultra and Max, high on Pro.
+    The file's own default is Opus at high."""
 
     def test_rows(self):
         opus = "claude-opus-5-5[1m]"
-        self.assertEqual(ladder.row("pa-planner", "max20"), {"model": opus, "effort": "max"})
-        self.assertEqual(ladder.row("pa-planner", "max5"), {"model": opus, "effort": "max"})
-        self.assertEqual(ladder.row("pa-planner", "pro"), {"model": opus, "effort": "medium"})
+        self.assertEqual(ladder.row("pa-planner", "max20"), {"model": opus, "effort": "xhigh"})
+        self.assertEqual(ladder.row("pa-planner", "max5"), {"model": opus, "effort": "xhigh"})
+        self.assertEqual(ladder.row("pa-planner", "pro"), {"model": opus, "effort": "high"})
         text = pkg_text("pa-planner")
         self.assertIn("\nmodel: %s\neffort: high\n" % opus, text)
         for preset in ("max20", "max5"):
             diffs, same = diff_lines(text, ladder.render("pa-planner", text, preset))
             self.assertTrue(same, preset)
-            self.assertEqual(diffs, [("effort: high", "effort: max")], preset)
+            self.assertEqual(diffs, [("effort: high", "effort: xhigh")], preset)
 
 
 class TestLadderRow(unittest.TestCase):
@@ -198,9 +199,9 @@ class TestLadderRow(unittest.TestCase):
         self.pa({"preset": "pro"})
         self.assertEqual(self.resolve("pa-planner"),
                          {"agent": "pa-planner", "managed": True, "model": "claude-opus-5-5[1m]",
-                          "effort": "max", "tier": "max20", "source": "credentials"})
+                          "effort": "xhigh", "tier": "max20", "source": "credentials"})
         self.creds(None, sub="pro")
-        self.assertEqual(self.resolve("pa-planner")["effort"], "medium")  # 3.24 T17f
+        self.assertEqual(self.resolve("pa-planner")["effort"], "high")  # 3.24 T17f; 3.33.2: was medium
 
     def test_preset(self):
         self.pa({"preset": "pro", "ladder": {"pa-planner": {"effort": "medium"}}})
@@ -236,6 +237,17 @@ class TestLadderRow(unittest.TestCase):
         self.assertEqual((got["agent"], got["effort"]), ("pa-thinker@max", "high"))
         self.assertEqual(self.resolve("pa-thinker")["agent"], "pa-thinker")          # no hint: the type
 
+    def test_expert_xhigh(self):
+        """3.33.2: ``effort: xhigh`` raises the expert to Opus 5.5 at xhigh on every tier; high keeps @high."""
+        fable, opus = "claude-fable-5-2[1m]", "claude-opus-5-5[1m]"
+        high = {"max20": (fable, "medium"), "max5": (opus, "high"), "pro": (opus, "high")}
+        for preset in ("max20", "max5", "pro"):
+            self.pa({"preset": preset})
+            got = self.resolve("pa-expert", "xhigh")
+            self.assertEqual((got["agent"], got["model"], got["effort"]), ("pa-expert@xhigh", opus, "xhigh"), preset)
+            got = self.resolve("pa-expert", "high")
+            self.assertEqual((got["agent"], got["model"], got["effort"]), ("pa-expert@high",) + high[preset], preset)
+
     def test_cli_line(self):
         import json
         import subprocess
@@ -247,7 +259,7 @@ class TestLadderRow(unittest.TestCase):
         self.assertEqual(len(out.splitlines()), 1)
         doc = json.loads(out)
         self.assertEqual(list(doc), ["agent", "managed", "model", "effort", "tier", "source"])
-        self.assertEqual((doc["tier"], doc["source"], doc["effort"]), ("max5", "credentials", "max"))  # 3.32.11
+        self.assertEqual((doc["tier"], doc["source"], doc["effort"]), ("max5", "credentials", "xhigh"))  # 3.32.11; 3.33.2
         out = subprocess.run([sys.executable, os.path.join(PKG, "pa_ledger.py"), "ladder-row", "--agent",
                               "pa-thinker", "--effort", "deep", "--project", self.proj, "--json"], env=env,
                              stdout=subprocess.PIPE, timeout=60).stdout.decode("utf-8")
@@ -261,21 +273,21 @@ class TestLadderRow(unittest.TestCase):
 
     def test_planner_effort(self):
         """3.25 T5: the open phase's ``planner-effort`` lowers the planner row, never raises it."""
-        self.creds("default_claude_max_20x")                    # planner row: max
+        self.creds("default_claude_max_20x")                    # planner row: xhigh (3.33.2)
         self.gen("3.1 A | milestone: m | status: closed | planner-effort: low",
                  "3.2 B | milestone: m | status: open | planner-effort: medium",
                  "3.3 C | milestone: m | status: open | planner-effort: high")
         self.assertEqual(self.resolve("pa-planner")["effort"], "medium")   # the first open phase
         self.gen("3.2 B | milestone: m | status: open")
-        self.assertEqual(self.resolve("pa-planner")["effort"], "max")      # no field
+        self.assertEqual(self.resolve("pa-planner")["effort"], "xhigh")    # no field
         self.gen("3.2 B | milestone: m | status: open | planner-effort: lots")
-        self.assertEqual(self.resolve("pa-planner")["effort"], "max")      # bad value
-        self.creds("default_claude_max_5x")                     # planner row: max (3.32.11)
+        self.assertEqual(self.resolve("pa-planner")["effort"], "xhigh")    # bad value
+        self.creds("default_claude_max_5x")                     # planner row: xhigh (3.33.2)
         self.gen("3.2 B | milestone: m | status: open | planner-effort: high")
         self.assertEqual(self.resolve("pa-planner")["effort"], "high")     # lowered
-        self.creds(None, sub="pro")                             # planner row: medium
+        self.creds(None, sub="pro")                             # planner row: high (3.33.2)
         self.gen("3.2 B | milestone: m | status: open | planner-effort: max")
-        self.assertEqual(self.resolve("pa-planner")["effort"], "medium")   # never above the row
+        self.assertEqual(self.resolve("pa-planner")["effort"], "high")     # never above the row
 
 
 class TestOnlyRenderWritesAgents(unittest.TestCase):

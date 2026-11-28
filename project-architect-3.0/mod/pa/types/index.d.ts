@@ -353,7 +353,7 @@ export type BandRow = { role: string; name: string; task: string; step: string; 
 export type Band = { line: string; rows: BandRow[] }
 /** 3.24 T13B: the router's own band part (its work tick): Claude's rows (and its live children's), the conversation-only
  * note, whether anything works, and the cycling dots' count (1-3) of `‹pa› working` when nothing else shows. */
-export type Work = { rows: BandRow[]; note: string; working: boolean; dots: number }
+export type Work = { rows: BandRow[]; working: boolean; dots: number }
 
 /** One agent of the running task, for the running-now note (hooks/digest.ts). */
 export type RunningAgent = AgentFacts & { id: string; role: 'expert' | 'coder'; /** `stopped` or `waiting` (T11-fix2); '' at work. */ state?: string }
@@ -368,6 +368,14 @@ declare module 'claude-code' {
       state: RouterState | null
       /** The conversation route is on: active, and an interactive session or PA_MOD_SDK_AS_USER=1. */
       route: boolean
+      /** 3.33.2 (GitHub #22): why this session does nothing (a Claude desktop app session, a second window), '' none. */
+      refuse: '' | 'desktop' | 'second'
+      /** 3.33.2: this process's token (PA_MOD_PROC), loop.json's `ownerProc` when it owns the loop. */
+      proc: string
+      /** 3.33.2: an older mod's loop owner found in a desktop-app session (its transcript), '' none: no owner. */
+      deskOwner: string
+      /** 3.33.2: how often a second window's refusal lifted (the other window gone); the autopilot arms on a change. */
+      lift: number
       /** PA_MOD_SDK_AS_USER=1: an `sdk` prompt (`-p`) counts as the developer's (trials). */
       sdkAsUser: boolean
       turns: TurnRegistry

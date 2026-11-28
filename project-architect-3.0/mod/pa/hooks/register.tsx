@@ -19,8 +19,9 @@
 // 3.24 T6: an active arm writes `.run/mod/heartbeat.json`; an activation hook that throws writes `.run/mod/error.json`
 // (pa/health.py reads both; an inert session writes neither).
 // 3.24 T13B: every Claude reply is an orange Claude card; a reply with no hand-back goes through the feed while it lives
-// (no "Prompt from the pa plugin" row), the marker prompt otherwise; the band gains Claude's rows, the conversation-only
-// note and `‹pa› working` with cycling dots (the work tick).
+// (no "Prompt from the pa plugin" row), the marker prompt otherwise; the band gains Claude's rows and `‹pa› working`
+// with cycling dots (the work tick). 3.33.2 (GitHub #22): a desktop-app session or a second window does nothing and
+// answers every message with its refusal (refusalOf, turn.step); no conversation-only mode.
 import { atom, read, update } from 'claude-code'
 import type { Elements, EngineInterface, Register, RenderElement } from 'claude-code'
 
@@ -31,7 +32,7 @@ import { armAutopilot, sessionStartPending } from './autopilot'
 import { BUILD } from './build'
 import {
   type BandAgent, bandCells, bandHex, bandIds, bandStepOf, bandView, borderOf, type Card, type CardStyle, cardStyleOf, claudeCard, claudeRows, coderIdOf, finishCardOf,
-  loopNoteOf, noteCardOf, numstatOf, parseCard, receivedRow, ROLE_HEX, type Sender,
+  noteCardOf, numstatOf, parseCard, receivedRow, ROLE_HEX, type Sender,
 } from './card'
 import { parseCoderReturn } from './contract'
 import { clip, eventFile, isStale, PRUNE_DAYS, pruneArgv } from './debug'
@@ -44,7 +45,7 @@ import {
   modelName, switchHeldLines,
 } from './feed'
 import { driveOf, EXT_SEEN, EXT_STATUS, extAt, externalReminder, INTAKE_WAITS, intakeDue, LOOP_FILE, loopAgentIds, nextIdOf, ownsLoop, parseLoop, planPhase, projectName, queuedTo, RESTART_LINE, sessionTitle, setupNotice, SHELLS_FILE, shellsOf, shellsOut, statusWord, talkLine } from './loop'
-import { PARENTS_FILE, parentsOf, RELEASE_CHECK_MS, withParents } from './loop'
+import { desktopText, ownerLive, ownerProcOf, PARENTS_FILE, parentsOf, RELEASE_CHECK_MS, SECOND_WINDOW_TEXT, withParents } from './loop'
 import {
   answerLine, APPROVED, askBody, decisionLine, dialogCopy, DIALOG_FILE, dialogJson, FALLBACK_OPTIONS, FALLBACK_QUESTION, fallbackLine, installs, isReplan,
   dialogKey, dropAgentDialogs, holdingAgent, learnedFile, PLAN_PANE, planBody, planFilePath, planLogLines, presentHold, slugArgv, slugFile, trialLine,
@@ -77,8 +78,8 @@ const ratesAtom = atom({ plugin: 'pa', key: 'rates' } as const, {} as Record<str
 const paneAtom = atom({ plugin: 'pa', key: 'pane' } as const, '')
 const cardsAtom = atom({ plugin: 'pa', key: 'cards' } as const, [] as string[])
 const bandAtom = atom({ plugin: 'pa', key: 'band' } as const, { line: '', rows: [] } as Band)
-// 3.24 T13B: the router's own band part, written by its work tick (Claude's rows, the conversation-only note, the dots).
-const workAtom = atom({ plugin: 'pa', key: 'work' } as const, { rows: [], note: '', working: false, dots: 1 } as Work)
+// 3.24 T13B: the router's own band part, written by its work tick (Claude's rows, the dots).
+const workAtom = atom({ plugin: 'pa', key: 'work' } as const, { rows: [], working: false, dots: 1 } as Work)
 /** 3.29 T3: when the router took a developer message Claude has not started on yet (ms); 0 none. */
 const receivedAtom = atom({ plugin: 'pa', key: 'received' } as const, 0)
 // 3.23 T13d: the feed's records collected at prompt.submit and not yet drawn, the last drawn number and speaker.
@@ -90,6 +91,15 @@ const feedRunsAtom = atom({ plugin: 'pa', key: 'feedRuns' } as const, [] as Feed
 // 3.24 T8 (L18): the open permission dialogs (planview.ts dialogKey), from classic.PermissionRequest to that call's
 // PostToolUse, PostToolUseFailure or PermissionDenied (or its agent's turn end); an open one holds every dialog of ours.
 const dialogsAtom = atom({ plugin: 'pa', key: 'dialogs' } as const, [] as string[])
+// 3.33.2 (GitHub #22): why this session does nothing: `desktop` (a Claude desktop app session), `second` (another
+// window's process owns the loop), '' none; every main-loop turn then answers the refusal (turn.step).
+const refuseAtom = atom({ plugin: 'pa', key: 'refuse' } as const, '' as '' | 'desktop' | 'second')
+// 3.33.2: this process's token (procOf), which autopilot.tsx writes as loop.json's `ownerProc`.
+const procAtom = atom({ plugin: 'pa', key: 'proc' } as const, '')
+// 3.33.2: a loop owner an older mod left in a desktop-app session (its transcript's entrypoint): not an owner.
+const deskOwnerAtom = atom({ plugin: 'pa', key: 'deskOwner' } as const, '')
+// 3.33.2: counts the lifts of a `second` refusal (the other window gone): autopilot.tsx arms at the next prompt.
+const liftAtom = atom({ plugin: 'pa', key: 'lift' } as const, 0)
 
 export const COMPACT_SKIP = 'PA 3.2: the journal replaces compaction'
 const DRAIN_MS = 1_000
@@ -135,6 +145,64 @@ let transcriptSeen = { sid: '', path: '' }
 let rearm: ((why: string, sid: string) => Promise<void>) | null = null
 let feedRestart: ((why: string) => Promise<void>) | null = null // 3.23 T13d.c1c: set by arm, run by a death signal
 let fileAtTurnEnd: (() => Promise<void>) | null = null // 3.31 T2c: set by arm, run at the partner's reply's turn end
+// 3.33.2: this process's token, kept in the process's environment (PA_MOD_PROC) too, so a hot reload keeps it.
+let procTok = ''
+// 3.33.2: what each older owner's transcript said (sid → desktop app or not), read once.
+const ownerApps = new Map<string, boolean>()
+
+/** 3.33.2: an older owner's app, the last `"entrypoint":"…"` in its transcript's tail (a big file: Python reads 256 KiB). */
+const ENTRYPOINT_PY = [
+  'import sys',
+  'f = open(sys.argv[1], "rb"); f.seek(0, 2); n = f.tell(); f.seek(max(0, n - 262144))',
+  `t = f.read().decode("utf-8", "replace"); k = '"entrypoint":"'; i = t.rfind(k)`,
+  `print(t[i + len(k):t.find('"', i + len(k))] if i >= 0 else "")`,
+].join(String.fromCharCode(10))
+
+/** 3.33.2: this process's token: PA_MOD_PROC, else the one made at its first activation (and set in the environment, so
+ * a hot reload and the loop's code read it too). A child process started from this one inherits it. */
+async function procOf($: EngineInterface, sid: string): Promise<string> {
+  const env = (await $.env.get('PA_MOD_PROC')) ?? ''
+  if (env !== '') {
+    procTok = env
+    return env
+  }
+  if (procTok === '') {
+    procTok = `${sid.slice(0, 8)}-${String(await $.clock.now())}`
+  }
+  await $.env.set('PA_MOD_PROC', procTok).catch(() => undefined)
+  return procTok
+}
+
+/** 3.33.2 (GitHub #22): why this session must do nothing: `desktop` in the Claude desktop app; `second` while another
+ * process owns the loop with a live heartbeat. An older mod's owner (no `ownerProc`) in a desktop-app session is no
+ * owner: its transcript's entrypoint says so (read once; unknown until classic.SessionStart names this transcript, so
+ * the first message's check reads it). */
+async function refusalOf($: EngineInterface, root: string, sid: string, paText: string | null): Promise<'' | 'desktop' | 'second'> {
+  if (((await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? '') === 'claude-desktop') {
+    return 'desktop'
+  }
+  const proc = await procOf($, sid)
+  await update($, procAtom, () => proc)
+  const loop = parseLoop(await $.fs.read(`${root}/${LOOP_FILE}`).catch(() => null))
+  const now = await $.clock.now()
+  let desk = false
+  if (ownerLive(loop, now) && ownerProcOf(loop) === '' && loop.ownerSid !== sid) {
+    const known = ownerApps.get(loop.ownerSid)
+    const python = paSetting(paText, 'python')
+    const tp = transcriptSeen.path
+    const cut = Math.max(tp.lastIndexOf('/'), tp.lastIndexOf(String.fromCharCode(92))) // the loader trips on a backslash regex
+    const dir = cut < 0 ? '' : tp.slice(0, cut + 1)
+    if (known !== undefined) {
+      desk = known
+    } else if (python !== '' && dir !== '') {
+      const r = await $.process.run([python, '-c', ENTRYPOINT_PY, `${dir}${loop.ownerSid}.jsonl`], { cwd: root, timeoutMs: 15_000 }).catch(() => null)
+      desk = r !== null && r.exitCode === 0 && r.stdout.trim() === 'claude-desktop'
+      ownerApps.set(loop.ownerSid, desk)
+    }
+  }
+  await update($, deskOwnerAtom, () => (desk ? loop.ownerSid : ''))
+  return ownsLoop(loop, sid, now, '', proc, desk) ? '' : 'second'
+}
 
 /** 3.23 T13d.c6a: drawn.json rewritten with an entry added (read, change, write: the file keeps every session's entries). */
 async function keepDrawn($: Pick<EngineInterface, 'fs' | 'session'>, change: (d: Drawn) => Drawn): Promise<void> {
@@ -408,12 +476,17 @@ export const register: Register = (on, options) => {
       const paText = await $.fs.read(`${root}/.claude/pa.json`).catch(() => null)
       const version = versionOf(await $.session.version())
       const decision = decide(paText, await $.env.get('PA_MOD_OFF'), version)
-      await update($, activeAtom, () => decision.active)
-      const routeOn = decision.active && (interactive || sdkAsUser)
+      // 3.33.2 (GitHub #22): a desktop-app session or a second window does nothing: inactive, no route, no loop (the
+      // autopilot arms only under a router generation), and every main-loop turn answers the refusal (turn.step).
+      const refuse = decision.active && (interactive || sdkAsUser) ? await refusalOf($, root, sidNow, paText) : ''
+      await update($, refuseAtom, () => refuse)
+      const active = decision.active && refuse === ''
+      await update($, activeAtom, () => active)
+      const routeOn = active && (interactive || sdkAsUser)
       await update($, routeAtom, () => routeOn)
       await update($, sdkAtom, () => sdkAsUser)
-      debugBase = debugWanted && decision.active ? base : ''
-      if (!decision.active) {
+      debugBase = debugWanted && active ? base : ''
+      if (!active) {
         return
       }
       // 3.24 T6: the heartbeat pa/health.py checks: this session's mod loaded (the release from the plugin's root, two up).
@@ -1724,8 +1797,7 @@ export const register: Register = (on, options) => {
       })
 
       // 3.24 T13B (decision 2): the router's band part, every WORK_MS. Claude's rows: the partner and its live children
-      // (an agent on a warming ping or the partner's filing turn left out), each with its latest step (the watcher's facts); the conversation-only note
-      // (loop.json, read only; moved from pa-watch's usage line); whether anything works (a live agent, the loop at work
+      // (an agent on a warming ping or the partner's filing turn left out), each with its latest step (the watcher's facts); whether anything works (a live agent, the loop at work
       // in this session, a send or a reply owed); the dots, cycled only while `‹pa› working` shows. Written when changed.
       const workSince = new Map<string, number>()
       const workTimer = $.clock.every(WORK_MS, () => {
@@ -1776,15 +1848,15 @@ export const register: Register = (on, options) => {
           const own = claudeRows(agents, pid, now)
           const rows = received === 0 ? own : [receivedRow(received, now), ...own.filter(r => r.role !== 'claude')]
           const loop = parseLoop(await $.fs.read(`${root}/${LOOP_FILE}`).catch(() => null))
-          const owns = ownsLoop(loop, sidNow, now)
+          const owns = ownsLoop(loop, sidNow, now, '', await read($, procAtom), loop.ownerSid !== '' && loop.ownerSid === (await read($, deskOwnerAtom)))
           const loopWorks = owns && (loop.state === 'running' || loop.state === 'routing' || loop.state === 'closing' ||
             (loop.state === 'boundary' && loop.holds.length === 0))
           const working = rows.length > 0 || listed.some(a => isLive(a.status)) || loopWorks ||
             (st !== null && (st.outbox.length > 0 || st.awaiting !== null || st.pendingMarkers.length > 0))
           const prev = await read($, workAtom)
-          const shown = bandView(await read($, bandAtom), { ...prev, rows, note: loopNoteOf(owns, loop.ownerSid), working })
+          const shown = bandView(await read($, bandAtom), { ...prev, rows, working })
           const dots = working && shown.lines[0]?.startsWith('‹pa› working') === true ? (prev.dots % 3) + 1 : prev.dots
-          const work: Work = { rows, note: loopNoteOf(owns, loop.ownerSid), working, dots }
+          const work: Work = { rows, working, dots }
           if (JSON.stringify(work) !== JSON.stringify(prev)) {
             await update($, workAtom, () => work)
           }
@@ -1865,6 +1937,17 @@ export const register: Register = (on, options) => {
 
   // The route (route.ts). Every prompt is accepted; its routing is recorded in the state and the tick acts on it.
   on('prompt.submit', async ($, e, next) => {
+    // 3.33.2: a second window checks again at each message: the other window gone (closed, or its heartbeat stale), it
+    // arms and this message goes on as any (the autopilot arms on liftAtom). A desktop-app session never lifts.
+    if ((await read($, refuseAtom)) === 'second') {
+      const root = await $.session.root()
+      const sid = await $.session.id()
+      const f = rearm
+      if (f !== null && (await refusalOf($, root, sid, await $.fs.read(`${root}/.claude/pa.json`).catch(() => null))) === '') {
+        await f('lift', sid)
+        await update($, liftAtom, n => n + 1)
+      }
+    }
     if (!(await read($, routeAtom))) {
       return next(e)
     }
@@ -2298,6 +2381,17 @@ export const register: Register = (on, options) => {
 
   // Every main-loop turn is answered here, by construction: `next` is never called, so the main loop makes no API turn.
   on('turn.step', async function* ($, e, next) {
+    // 3.33.2 (GitHub #22): a refused session answers every main-loop turn with its refusal, whatever was asked: no model.
+    const refused = e.agentId === undefined ? await read($, refuseAtom) : ''
+    if (refused !== '') {
+      const root = await $.session.root()
+      const live = ownerLive(parseLoop(await $.fs.read(`${root}/${LOOP_FILE}`).catch(() => null)), await $.clock.now())
+      const said = refused === 'desktop' ? desktopText(root, live) : SECOND_WINDOW_TEXT
+      yield { kind: 'text', index: 0, text: said }
+      const none = { input_tokens: 1, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model: e.model }
+      yield { kind: 'stop', stopReason: 'end_turn', usage: none }
+      return { turnId: e.turnId, index: e.index, answer: said, toolUses: [], stopReason: 'end_turn', usage: none }
+    }
     if (e.agentId !== undefined || !(await read($, routeAtom))) {
       return yield* next(e)
     }

@@ -149,21 +149,51 @@ export function popHold(s: LoopState, hold: HoldName): LoopState {
   return s.holds.includes(hold) ? { ...s, holds: s.holds.filter(h => h !== hold) } : s
 }
 
+/** 3.33.2 (GitHub #22): the process that owns the loop, loop.json's `ownerProc` (register.tsx's procOf); '' when an
+ * older mod wrote the file. */
+export const ownerProcOf = (s: LoopState): string => str((s as { ownerProc?: unknown }).ownerProc)
+
 /**
- * This session runs the loop: it owns it, nobody does, or the owner's heartbeat is older than OWNER_STALE_MS. T13b.c4:
- * or the owner is `prevSid`, this process's session before a `/clear` (its heartbeat is this process's own).
+ * This session runs the loop: nobody owns it, the owner's heartbeat is older than OWNER_STALE_MS, or (3.33.2) the owner
+ * is a desktop-app session an older mod left holding it (`ownerDesktop`). Else, when both are known, by the process
+ * (3.33.2): a `/clear` keeps its process, and the same session resumed in a second terminal is another one. With no
+ * `ownerProc` (an older mod's file), by the session: its own, or T13b.c4's `prevSid`, this process's session before a
+ * `/clear`.
  */
-export function ownsLoop(s: LoopState, sid: string, now: number, prevSid = ''): boolean {
-  return s.ownerSid === sid || s.ownerSid === '' || (prevSid !== '' && s.ownerSid === prevSid) || now - s.heartbeatAt > OWNER_STALE_MS
+export function ownsLoop(s: LoopState, sid: string, now: number, prevSid = '', proc = '', ownerDesktop = false): boolean {
+  if (s.ownerSid === '' || now - s.heartbeatAt > OWNER_STALE_MS || ownerDesktop) {
+    return true
+  }
+  const op = ownerProcOf(s)
+  return op !== '' && proc !== '' ? op === proc : s.ownerSid === sid || (prevSid !== '' && s.ownerSid === prevSid)
 }
 
 /**
- * This session takes the loop over (T5d1): it runs it, and the owner is another session or the heartbeat is stale (a
- * restart under the same id). A takeover with a task running and no stop runs recovery.
+ * This session takes the loop over (T5d1): it runs it, and the owner is another session, the heartbeat is stale (a
+ * restart under the same id) or (3.33.2) the owner was a desktop-app session. A takeover with a task running and no stop
+ * runs recovery.
  */
-export function takesOver(s: LoopState, sid: string, now: number, prevSid = ''): boolean {
-  return ownsLoop(s, sid, now, prevSid) && (s.ownerSid !== sid || now - s.heartbeatAt > OWNER_STALE_MS)
+export function takesOver(s: LoopState, sid: string, now: number, prevSid = '', proc = '', ownerDesktop = false): boolean {
+  return ownsLoop(s, sid, now, prevSid, proc, ownerDesktop) &&
+    (s.ownerSid !== sid || now - s.heartbeatAt > OWNER_STALE_MS || ownerDesktop)
 }
+
+/** 3.33.2: a live owner: its heartbeat is younger than OWNER_STALE_MS. */
+export const ownerLive = (s: LoopState, now: number): boolean => s.ownerSid !== '' && now - s.heartbeatAt <= OWNER_STALE_MS
+
+/** 3.33.2 (GitHub #22): the answer to every message in a Claude desktop app session: PA3 runs in a terminal only. With a
+ * live owner the project is already open in a terminal; else the two commands that open it, one a line (Windows
+ * PowerShell 5 has no `&&`). */
+export function desktopText(root: string, terminalLive: boolean): string {
+  const head = '**Project Architect runs in a terminal only. The Claude desktop app is not supported.**'
+  return terminalLive
+    ? `${head}\n\nThis project is already open in a terminal: close this session and continue there.`
+    : `${head}\n\nClose this session, open a terminal and run:\n\n\`\`\`\ncd "${root}"\nclaude\n\`\`\``
+}
+
+/** 3.33.2 (GitHub #22): the answer to every message in a second window on the project (another process owns the loop). */
+export const SECOND_WINDOW_TEXT = '**Project Architect runs in one window per project, and this project is already open in ' +
+  'another window.**\n\nClose this window and continue working in that one.'
 
 /** 3.28.1 T15: background shells (Bash `run_in_background`), recorded by pa-watch per agent in
  * `.run/mod/<sid>/shells.json` (`{ <agentId>: Shell[] }`) from start to completion notice; `exit` set when it ended badly. */

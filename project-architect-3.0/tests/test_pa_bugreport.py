@@ -133,6 +133,23 @@ class Fixture(unittest.TestCase):
         self.assertIn("%s, kind release, hold update" % self.unanswered, sec)
         self.assertNotIn("hold review", sec)
 
+    def test_session_apps(self):
+        # 3.33.2 (GitHub #22): each session's app, from its own transcript's last entrypoint
+        proj = os.path.join(self.cfg, "projects", re.sub(r"[^A-Za-z0-9]", "-", self.root))
+        put(os.path.join(proj, "sess1.jsonl"), "\n".join(json.dumps({"type": "user", "entrypoint": e}) for e in
+                                                         ("cli", "claude-desktop")) + "\n")
+        put(os.path.join(proj, "sess2.jsonl"), json.dumps({"type": "user", "entrypoint": "cli"}) + "\n")
+        now_ms = int(time.time() * 1000)
+        for sid in ("sess2", "sess3"):
+            put(os.path.join(self.root, ".run", "mod", sid, "inbox", "%d-3-release.json" % (now_ms - 20000)),
+                {"kind": "release", "input": {}})
+        t = self.report()
+        self.assertIn("ownerSid sess1 (desktop app), heartbeat", t)
+        sec = t.split("## 4.")[1].split("## 5.")[0]
+        self.assertIn("- session sess1 (desktop app): %s" % self.unanswered, sec)
+        self.assertIn("- session sess2 (terminal): %d-3-release" % (now_ms - 20000), sec)
+        self.assertIn("- session sess3 (unknown): %d-3-release" % (now_ms - 20000), sec)
+
     def test_scrub(self):
         t = self.report()
         self.assertNotIn("alice", t.lower())
