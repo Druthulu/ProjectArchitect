@@ -45,7 +45,7 @@ import {
   modelName, switchHeldLines,
 } from './feed'
 import { driveOf, EXT_SEEN, EXT_STATUS, extAt, externalReminder, INTAKE_WAITS, intakeDue, LOOP_FILE, loopAgentIds, nextIdOf, ownsLoop, parseLoop, planPhase, projectName, queuedTo, RESTART_LINE, sessionTitle, setupNotice, SHELLS_FILE, shellsOf, shellsOut, statusWord, talkLine } from './loop'
-import { desktopText, ownerLive, ownerProcOf, PARENTS_FILE, parentsOf, RELEASE_CHECK_MS, SECOND_WINDOW_TEXT, withParents } from './loop'
+import { desktopText, expertsOf, ownerLive, ownerProcOf, PARENTS_FILE, parentsOf, redirectOf, RELEASE_CHECK_MS, SECOND_WINDOW_TEXT, taskChild, withParents } from './loop'
 import {
   answerLine, APPROVED, askBody, decisionLine, dialogCopy, DIALOG_FILE, dialogJson, FALLBACK_OPTIONS, FALLBACK_QUESTION, fallbackLine, installs, isReplan,
   dialogKey, dropAgentDialogs, holdingAgent, learnedFile, PLAN_PANE, planBody, planFilePath, planLogLines, presentHold, slugArgv, slugFile, trialLine,
@@ -987,23 +987,30 @@ export const register: Register = (on, options) => {
               }
               if (msg.kind === 'forward') {
                 const list = await listWithParents($)
-                const parent = parentOf(cur.children, msg.child, list)
-                const status = parent === null ? undefined : list.find(a => a.id === parent)?.status
-                if (parent === null || isLive(status)) {
-                  await log('forward.skip', { child: msg.child, parent, status })
+                const own = parentOf(cur.children, msg.child, list)
+                const status = own === null ? undefined : list.find(a => a.id === own)?.status
+                if (own === null || isLive(status)) {
+                  await log('forward.skip', { child: msg.child, parent: own, status })
                   continue
+                }
+                // 3.33.3: a child of an expert its task replaced reports to the task's current expert, never waking the old.
+                const re = redirectOf(parseLoop(await $.fs.read(`${root}/${LOOP_FILE}`).catch(() => null)).task, own, msg.child)
+                const parent = re?.to ?? own
+                const text = re === null ? msg.text : `${re.line}\n\n${msg.text}`
+                if (re !== null) {
+                  await log('forward.redirect', { child: msg.child, from: own, to: parent })
                 }
                 // 3.28.1 T12: never to a cold Claude; a fresh one, seeded from the journal, takes the hand-back.
                 if (parent === cur.partner?.agentId && partnerCold(cur, list, await $.clock.now())) {
-                  await spawnPartner(msg.text, 'cold')
+                  await spawnPartner(text, 'cold')
                   st = await step(x => ({ ...x, sentKind: 'forward', sentAt: x.partner?.spawnedAt ?? 0 }))
                   continue
                 }
                 if (await loopExpertCold(cur, parent, await $.clock.now())) {
-                  await toColdExpert(parent, msg.child, msg.text)
+                  await toColdExpert(parent, msg.child, text)
                   continue
                 }
-                const sent = await $.session.send({ to: { agentId: parent }, text: msg.text })
+                const sent = await $.session.send({ to: { agentId: parent }, text })
                 await log('forward.sent', { child: msg.child, parent, status: status ?? 'unlisted', sent })
                 if (sent.isDelivered && parent === cur.partner?.agentId) {
                   const at = await $.clock.now()
@@ -1475,8 +1482,9 @@ export const register: Register = (on, options) => {
         if (w0.pingInFlight) {
           return skip('in flight')
         }
-        // 3.28.1 T15: `shell`, waiting on a background shell of its own or its children's (pa-watch's shells.json).
-        const kids = (await $.agent.list()).filter(a => a.parentId === id).map(a => a.id)
+        // 3.28.1 T15: `shell`, waiting on a background shell of its own or its children's (pa-watch's shells.json);
+        // 3.33.3: an earlier expert's children are the task's too.
+        const kids = (await $.agent.list()).filter(a => taskChild(t, a)).map(a => a.id)
         const shellOut = shellsOut(shellsOf(await $.fs.read(`${base}/${sidNow}/${SHELLS_FILE}`).catch(() => null)), [id, ...kids]).length > 0
         const kind = t.childBusy === true ? 'child' : shellOut ? 'shell' : loop.holds.includes('question') ? 'question' : ''
         // T13b.c4: an expert dropped from the list while it waits is still pinged (expertStatus; run 8746b004 dropped it).
@@ -1554,7 +1562,7 @@ export const register: Register = (on, options) => {
         }
         const list = await $.agent.list()
         const shells = shellsOf(await $.fs.read(`${base}/${sidNow}/${SHELLS_FILE}`).catch(() => null))
-        for (const a of list.filter(x => x.parentId === t.agentId)) {
+        for (const a of list.filter(x => taskChild(t, x))) { // 3.33.3: an earlier expert's coders too
           if (!['waiting', 'idle', 'completed'].includes(a.status) || shellsOut(shells, [a.id]).length === 0) {
             continue
           }
@@ -2044,9 +2052,10 @@ export const register: Register = (on, options) => {
           const listed = new Map(all.map(a => [a.id, a.status as string]))
           // 3.32.1: the expert gone from the list with a child listed busy is waiting on it (3.28.8), never `stopped`;
           // the list's `parentId` places a child whose facts file lacks one.
-          const child = all.find(a => a.parentId === lt.agentId && ['pending', 'running', 'waiting'].includes(a.status))
+          const child = all.find(a => taskChild(lt, a) && ['pending', 'running', 'waiting'].includes(a.status))
           const parents = new Map(all.filter(a => (a.parentId ?? '') !== '').map(a => [a.id, a.parentId ?? '']))
-          running = runningNow({ id: lt.id, title: lt.title }, taskAgents(lt.agentId, files, parents)
+          running = runningNow({ id: lt.id, title: lt.title }, taskAgents(lt.agentId, files, parents, expertsOf(lt).slice(1),
+            id => ['pending', 'running', 'waiting'].includes(listed.get(id) ?? ''))
             .map(a => ({ ...a, state: a.role === 'expert' && !listed.has(a.id) && child !== undefined
               ? `waiting on its ${/coder/.test(child.type ?? '') ? 'coder' : child.type || 'helper'}`
               : a.role === 'expert' || listed.has(a.id) ? statusWord(listed.get(a.id)) : '' })))
@@ -2194,10 +2203,12 @@ export const register: Register = (on, options) => {
             { session: st?.sid ?? '', agentId: child, ...(parentId === '' ? {} : { parentId }), ...(type === '' ? {} : { role: type }) }, handText)
           change = s => (s.forwarded[child] !== undefined && !newHandback(s, child, handText) ? s : fileEntry(takeHandback(s, child, handText, now), out))
           // 3.23 T5d2a: a forward to the loop's expert is queued to it: the loop's `forward` request (its inbox, a file
-          // of its own) keeps that run from reading as ended before the expert's next turn.complete.
-          if (parentId !== '' && loopTask?.agentId === parentId) {
+          // of its own) keeps that run from reading as ended before the expert's next turn.complete. 3.33.3: a child of
+          // an expert the task replaced is forwarded to the current one (the router's outbox redirects it too).
+          const toId = loopTask !== null && loopTask.agentId !== '' && taskChild(loopTask, { parentId }) ? loopTask.agentId : ''
+          if (toId !== '') {
             fseq += 1
-            const r = forwardRequest(now, fseq, parentId, child)
+            const r = forwardRequest(now, fseq, toId, child)
             const dir = `${await $.session.root()}/.run/mod/${await $.session.id()}/inbox`
             let landedWhole = true // 3.33: written and read back whole, else retried each route tick (a full disk)
             try {
@@ -2206,10 +2217,10 @@ export const register: Register = (on, options) => {
               landedWhole = false
             }
             if (!landedWhole || (await $.fs.read(`${dir}/${r.name}`).catch(() => null)) !== r.body) {
-              const build = (ms: number, seq: number): { name: string; body: string } => forwardRequest(ms, seq, parentId, child)
-              routerPending = [...routerPending, { dir, build, since: now, what: `forward notice of ${child} to ${parentId}` }]
+              const build = (ms: number, seq: number): { name: string; body: string } => forwardRequest(ms, seq, toId, child)
+              routerPending = [...routerPending, { dir, build, since: now, what: `forward notice of ${child} to ${toId}` }]
             }
-            data = { ...data, loopForward: parentId }
+            data = { ...data, loopForward: toId, ...(toId === parentId ? {} : { redirectedFrom: parentId }) }
           }
         }
       } else if (route === 'other') {

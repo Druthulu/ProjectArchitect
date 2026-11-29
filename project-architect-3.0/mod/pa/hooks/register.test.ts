@@ -486,6 +486,29 @@ describe('router route', () => {
     expect(n.sends.map(s => [String(s.to).includes('P1'), s.text.startsWith('Hand-back from your background agent C1:\n')])).toEqual([[true, true]])
   })
 
+  // 3.33.3 (bfm T22): c15's expert went cold and a fresh one took the task; its report must not wake the old one.
+  test('3.33.3: a coder of an expert its task replaced reports to the task\'s current expert, never the old', async ($, on) => {
+    const clock = mock.clock(on, { now: 1_000 })
+    const prior = JSON.stringify({ v: 1, gen: 1, sid: 'S1', partner: { agentId: 'P1' } })
+    const task = { id: 'T22', title: 'typing', agent: 'pa-expert', coder: 'opus55', effort: 'high', attempt: 5, kind: 'relaunch',
+      agentId: 'E5', formerIds: ['E3'], startSha: 'abc', spawnedAt: 500, lastCompleteAt: 0, contract: null }
+    const w = world(on, { [`${ROOT}/.claude/pa.json`]: ON, [`${BASE}/S1/state.json`]: prior,
+      [`${BASE}/loop.json`]: JSON.stringify({ v: 1, ownerSid: 'S1', heartbeatAt: 1_000, state: 'running', holds: [], task }) }, {})
+    const n = net(on)
+    n.list = [{ id: 'P1', status: 'idle' }, { id: 'E3', status: 'completed' }, { id: 'E5', status: 'idle' }, { id: 'C15', status: 'completed', parentId: 'E3' }]
+    await $.session.start(ISTART)
+    await $.prompt.submit({ text: '<task-notification><task-id>C15</task-id>chunk 20 done</task-notification>', origin: { kind: 'task-notification' }, wait: false })
+    await clock.advance(1_000)
+    await clock.advance(1_000)
+    const reports = n.sends.filter(s => s.text.includes('Hand-back from your background agent C15:\n'))
+    expect(reports.map(s => [String(s.to).includes('E5'), String(s.to).includes('E3')])).toEqual([[true, false]])
+    expect(reports[0]?.text.startsWith('‹pa› C15 was started by an earlier T22 expert (E3). You are T22\'s expert now')).toBe(true)
+    // the loop's forward notice names the current expert, so its run waits for the report
+    const notices = [...w.files.entries()].filter(([p]) => p.includes('/inbox/') && p.endsWith('-forward.json')).map(([, b]) => b)
+    expect(notices.length).toBe(1)
+    expect(notices[0]).toContain('"E5"')
+  })
+
   // 3.32.3: Claude Code notifies one task id more than once; a user's planner, resumed by SendMessage for a revision,
   // handed back a second time and the router dropped that as a repeat.
   test('3.32.3: a helper\'s second, different report is forwarded too; a pointer or the same report again is not', async ($, on) => {

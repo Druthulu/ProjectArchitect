@@ -51,8 +51,10 @@ function factsOf(text: string): AgentFacts | null {
 }
 
 /** The running task's agents (T5c): its expert, then its descendants by the facts' `parentId`, from `[agentId, file text]`.
- * 3.32.1: `parents` (id → parentId from `$.agent.list()`) stands in where a facts file has no `parentId`. */
-export function taskAgents(expertId: string, files: readonly [string, string][], parents: ReadonlyMap<string, string> = new Map()): RunningAgent[] {
+ * 3.32.1: `parents` (id → parentId from `$.agent.list()`) stands in where a facts file has no `parentId`.
+ * 3.33.3: and the descendants of the experts a respawn replaced (`former`) that are still at work (`live`). */
+export function taskAgents(expertId: string, files: readonly [string, string][], parents: ReadonlyMap<string, string> = new Map(),
+  former: readonly string[] = [], live: (id: string) => boolean = () => false): RunningAgent[] {
   const all = new Map<string, AgentFacts>()
   for (const [id, text] of files) {
     const f = factsOf(text)
@@ -64,13 +66,23 @@ export function taskAgents(expertId: string, files: readonly [string, string][],
   const ex = all.get(expertId)
   out.push({ model: '', effort: '', ctx: 0, at: 0, ...ex, id: expertId, role: 'expert' })
   const ids = new Set([expertId])
+  const old = new Set(former.filter(x => x !== expertId))
   for (let grew = true; grew;) {
     grew = false
     for (const [id, f] of [...all].sort((a, b) => a[0].localeCompare(b[0]))) {
       const parent = f.parentId || parents.get(id)
-      if (!ids.has(id) && parent !== undefined && ids.has(parent)) {
+      if (ids.has(id) || old.has(id) || parent === undefined) {
+        continue
+      }
+      if (ids.has(parent)) {
         ids.add(id)
         out.push({ ...f, id, role: 'coder' })
+        grew = true
+      } else if (old.has(parent)) {
+        old.add(id)
+        if (live(id)) {
+          out.push({ ...f, id, role: 'coder' })
+        }
         grew = true
       }
     }

@@ -236,6 +236,8 @@ export type LoopTask = {
   /** `task`, `handoff` or `relaunch` (status.py set --kind). */
   kind: string
   agentId: string
+  /** 3.33.3: the experts a respawn of this task replaced (oldest first), whose coders may still work; absent none. */
+  formerIds?: string[]
   startSha: string
   spawnedAt: number
   /** The expert's last turn.complete; 0 before the first. */

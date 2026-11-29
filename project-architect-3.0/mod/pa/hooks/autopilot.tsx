@@ -102,7 +102,7 @@ import {
   UPGRADE_MD, upgradeLeftNotice, upgradeOf, UPGRADE_ROUNDS, FORWARD_TTL_MS, SHELLS_FILE, shellNotice, shellsOf, shellsOut, waitingShell,
   GATE_CHECK, GATE_FAILED, GATE_RUN, GATE_STALE, gateWaitReply,
   noVerdict, SPAWN_RETRIES, SPAWN_RETRY_MS, spawnRetryOf,
-  PARENTS_FILE, parentsOf, withParents,
+  PARENTS_FILE, parentsOf, withParents, expertsOf, formerIdsOf, taskChild,
   bgJobOf, type BgJob, INTAKE_TRIES, INTAKE_WAITS, intakeCapNotice, intakeDue, intakeOwed, type IntakeStep, intakeTriesOf, STATE_PAGE,
 } from './loop'
 import { APPROVED, changesAsked, DIALOG_FILE, dialogKind, planFilePath } from './planview'
@@ -816,7 +816,7 @@ export function armAutopilot(on: On): void {
           const t = s.task
           const list = t === null || t.agentId === '' ? [] : await $.agent.list().catch(() => [])
           for (const q of seen) {
-            const child = list.find(a => a.id === q.agentId && a.parentId === t?.agentId)
+            const child = list.find(a => a.id === q.agentId && taskChild(t, a))
             if (t === null || (q.agentId !== t.agentId && child === undefined)) {
               continue
             }
@@ -1168,9 +1168,11 @@ export function armAutopilot(on: On): void {
           const title = plan.title ?? ''
           const startSha = (await run(['git', 'rev-parse', 'HEAD'])).stdout.trim()
           const spawnedAt = await $.clock.now()
+          // 3.33.3: a respawn of the same task keeps the experts it replaces, whose coders may still work.
+          const formerIds = formerIdsOf(s.task, plan.id)
           const task: LoopTask = {
             id: plan.id, title, agent, coder: plan.coder ?? 'opus55', effort, attempt, kind, agentId: '',
-            startSha, spawnedAt, lastCompleteAt: 0, contract: null,
+            ...(formerIds.length === 0 ? {} : { formerIds }), startSha, spawnedAt, lastCompleteAt: 0, contract: null,
           }
           // 3.29.9: a task's first spawn marks where it began in the main conversation (the display trim's `trimMark`);
           // a relaunch or handoff keeps the mark already there.
@@ -1841,9 +1843,9 @@ ${REPLAN_NOTICE}`)
             }
             entries.push(...entryLinesOf(r.exitCode === 0 ? r.stdout : '').map((l): [string, string] => [l.name, l.text]))
           }
-          // 3.28.1 T12: what it waits on: its children still at work.
+          // 3.28.1 T12: what it waits on: its children still at work (3.33.3: an earlier expert's too).
           const waiting = [
-            ...(await $.agent.list()).filter(a => a.parentId === t.agentId && BUSY.has(a.status)).map(a => `${a.type || 'agent'} ${a.id}: ${a.status}`),
+            ...(await $.agent.list()).filter(a => taskChild(t, a) && BUSY.has(a.status)).map(a => `${a.type || 'agent'} ${a.id}: ${a.status}`),
           ]
           await $.fs.write(`${root}/${PROGRESS}`, recoveryDigest({
             id: t.id, attempt: t.attempt, startSha: t.startSha, since: t.spawnedAt, status: status.stdout,
@@ -2653,7 +2655,7 @@ ${REPLAN_NOTICE}`)
         const rel = releaseOf(s)
         const t1 = s.task
         if (rel !== null && rel.step === 'install' && (t1 === null || (s.holds.some(h => h !== 'talk') &&
-          !(await $.agent.list()).some(a => (a.id === t1.agentId || a.parentId === t1.agentId) && BUSY.has(a.status))))) {
+          !(await $.agent.list()).some(a => (a.id === t1.agentId || taskChild(t1, a)) && BUSY.has(a.status))))) {
           if (!runRunning(markerOf(await $.fs.read(`${root}/${UPDATE_MARKER}`).catch(() => null)), now)) {
             const ok = await runPa3(`PA3 ${rel.version}, the developer's choice`)
             await save({ ...s, release: { ...rel, step: ok ? 'running' : 'done' } } as LoopState, ok ? 'release.run' : 'release.failed')
@@ -3114,7 +3116,8 @@ ${REPLAN_NOTICE}`)
           // 3.32.1: an agent done in all but name (loop.doneInName: handed back, no tool call since) is no longer at work:
           // its busy listing and its live shells, moved or deliberate, are leftovers and hold nothing.
           const shellMap = shellsOf(await $.fs.read(`${root}/.run/mod/${sidNow}/${SHELLS_FILE}`).catch(() => null))
-          const kids = list.filter(a => a.parentId === t.agentId)
+          // 3.33.3: its children and those of the experts a respawn of this task replaced (bfm T22's c15 ran on).
+          const kids = list.filter(a => taskChild(t, a))
           const left = new Map<string, boolean>()
           for (const id of [t.agentId, ...kids.map(a => a.id)]) {
             left.set(id, doneInName(handedAt.get(id) ?? 0, await activityAt(id)))
@@ -3126,7 +3129,7 @@ ${REPLAN_NOTICE}`)
           // 3.32.20: a helper's hand-back since the expert's last turn counts as sent to it from the hand-back itself: the
           // router forwards each one, but its request is read a tick later (bfm T17 and T15: the coder handed back, the
           // tick in between took the absent expert for killed, and the expert was at work on the report seconds later).
-          const kidIds = new Set([...kids.map(a => a.id), ...Object.keys(parents).filter(id => parents[id] === t.agentId)])
+          const kidIds = new Set([...kids.map(a => a.id), ...Object.keys(parents).filter(id => taskChild(t, { parentId: parents[id] ?? '' }))])
           const kidHandedAt = Math.max(0, ...[...kidIds].map(id => handedAt.get(id) ?? 0))
           const sentTo = [t.forwardAt ?? 0, kidHandedAt].some(at => at > t.lastCompleteAt && now - at < FORWARD_TTL_MS)
           // 3.28.8: so does a child still at work (TerrainDiffusion T12: its expert, dropped from the list while its
@@ -3325,7 +3328,8 @@ ${REPLAN_NOTICE}`)
             // 3.30.1: a paused task's hand-back is no go (bfm 3.30: told to stay paused, T11's expert handed back
             // `handoff` and attempt 7 started). Held; its expert is done, so the release respawns with PROGRESS.
             delete facts[t.agentId]
-            await holdPaused(t, 'after its hand-back', { agentId: '', kind: 'handoff', routed: 'handoff' } as Partial<LoopTask>)
+            // 3.33.3: the expert it clears stays one of the task's (its coders may still work).
+            await holdPaused(t, 'after its hand-back', { agentId: '', formerIds: formerIdsOf(t, t.id), kind: 'handoff', routed: 'handoff' } as Partial<LoopTask>)
             pausedAskedSid = sidNow // this notice asks; the session-start one ("before the last session ended") does not fit
             await notice(pausedHandbackNotice(t.id))
             return

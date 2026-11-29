@@ -5,6 +5,7 @@
 // answers the next feed turn with every pending record: a bold title with the role's square when the speaker changes,
 // then each line after an em space. register.tsx spells the `$` calls.
 import { borderOf, type CardRole, type CardStyle, claudeCard, parseCard, ROLE_HEX, type Sender, SQUARE } from './card'
+import { expertsOf } from './loop'
 import { parentOf, xmlText } from './route'
 import type { Child, FeedEdit, FeedLife, FeedPending, FeedRecord, FeedRun, LoopTask } from '../types'
 
@@ -220,20 +221,21 @@ type Listed = { id: string; type?: string; parentId?: string }
 /**
  * Who an agent is to the loop (the cards' sender logic, shared with the feed): the loop task's expert, a coder under it
  * (any depth, a `coder*` or `pa-coder` type), a thinker (`pa-thinker`, or an old `thinker`/`deep-thinker`), else other. `coder` is the coder's
- * `c<k>` the card text names ('' none).
+ * `c<k>` the card text names ('' none). 3.33.3: a coder under an expert the task replaced is the task's coder too.
  */
 export function senderOf(id: string, lt: LoopTask | null, children: Record<string, Child>, list: readonly Listed[], coder = ''): Sender {
   const typeOf = (x: string): string => children[x]?.type ?? list.find(a => a.id === x)?.type ?? ''
   const sender: Sender = { role: 'other', task: lt?.id ?? '', coder }
+  const experts = expertsOf(lt)
   if (lt !== null && lt.agentId !== '' && id === lt.agentId) {
     sender.role = 'expert'
     sender.task = lt.id
-  } else if (lt !== null && lt.agentId !== '') {
+  } else if (lt !== null && experts.length > 0) {
     let p = parentOf(children, id, list)
-    for (let hop = 0; p !== null && p !== lt.agentId && hop < 8; hop += 1) {
+    for (let hop = 0; p !== null && !experts.includes(p) && hop < 8; hop += 1) {
       p = parentOf(children, p, list)
     }
-    sender.role = p === lt.agentId && /^(pa-)?coder/.test(typeOf(id)) ? 'coder' : 'other'
+    sender.role = p !== null && experts.includes(p) && /^(pa-)?coder/.test(typeOf(id)) ? 'coder' : 'other'
   }
   if (sender.role === 'other' && ['pa-thinker', 'thinker', 'deep-thinker'].includes(typeOf(id))) { // 3.25 T6b: one agent per role
     sender.role = 'thinker'

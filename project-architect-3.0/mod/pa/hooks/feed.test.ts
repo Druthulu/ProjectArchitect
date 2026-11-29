@@ -2,10 +2,11 @@
 // feed block on a developer message, the launcher's error, and the restart's wait.
 import { describe, expect, test } from 'claude-code/testing'
 
+import type { LoopTask } from '../types'
 import { ROLE_HEX } from './card'
 import {
   editHead, editOfRecord, editText, emptyLife, FEED_BLOCK_CAP, FEED_BLOCK_MAX, feedBlock, feedErrorLine, feedEvents, feedLook, type FeedRecord, type FeedRun, feedText,
-  announces, modelName, parseFeedLine, quote, replyRecord, shownOf, type Speaker, speakerOf, staleOf, switchHeldLines, unseenFeed,
+  announces, modelName, parseFeedLine, quote, replyRecord, senderOf, shownOf, type Speaker, speakerOf, staleOf, switchHeldLines, unseenFeed,
 } from './feed'
 
 const rec = (n: number, agent: string, text: string, type = 'coder-opus55', at = n): FeedRecord => ({ n, agent, type, desc: 'd', planning: false, text, at })
@@ -261,5 +262,30 @@ describe('edit card counts (3.32.21)', () => {
     expect(editHead({ ...none, add: 4, del: 4, label: 'Changed 2 files: a.c, b.c' }).counts).toBe(' (+4 -4)')
     expect(editHead({ ...none, created: true, add: 58, label: 'Plan drafted' })).toEqual({ verb: 'Plan drafted', counts: ' (58 lines)' })
     expect(editHead({ ...none, label: undefined }).counts).toBe(' (+0 -0)')
+  })
+})
+
+// 3.33.3 (bfm T22): c15, started by an expert the task replaced, was a white `pa-coder` with no task.
+describe('the sender of a coder under an earlier expert', () => {
+  const lt: LoopTask = {
+    id: 'T22', title: 'typing wave B1', agent: 'pa-expert', coder: 'opus55', effort: 'high', attempt: 5, kind: 'relaunch',
+    agentId: 'E5', formerIds: ['E3'], startSha: 'abc', spawnedAt: 1, lastCompleteAt: 0, contract: null,
+  }
+  const list = [{ id: 'E5', type: 'pa-expert' }, { id: 'E3', type: 'pa-expert' }, { id: 'C15', type: 'pa-coder', parentId: 'E3' },
+    { id: 'R1', type: 'retriever-code', parentId: 'C15' }, { id: 'C16', type: 'pa-coder', parentId: 'E5' }, { id: 'X', type: 'pa-coder', parentId: 'P' }]
+  test("the task's coder, titled and green, as its current expert's own", async () => {
+    expect(senderOf('C15', lt, {}, list)).toEqual({ role: 'coder', task: 'T22', coder: '' })
+    expect(senderOf('C16', lt, {}, list).role).toBe('coder')
+    expect(speakerOf(rec(1, 'C15', 'x', 'pa-coder'), 'CL', senderOf('C15', lt, {}, list))).toEqual({ role: 'coder', label: 'Coder · T22' })
+  })
+  test("without the earlier expert on the task (3.33.2 and before) it is nobody's: the bug", async () => {
+    const bare: LoopTask = { ...lt, formerIds: [] }
+    expect(senderOf('C15', bare, {}, list).role).toBe('other')
+    expect(speakerOf(rec(1, 'C15', 'x', 'pa-coder'), 'CL', senderOf('C15', bare, {}, list))).toEqual({ role: null, label: 'pa-coder' })
+  })
+  test('the current expert stays the expert; a retriever and an outside coder stay other', async () => {
+    expect(senderOf('E5', lt, {}, list).role).toBe('expert')
+    expect(senderOf('R1', lt, {}, list).role).toBe('other')
+    expect(senderOf('X', lt, {}, list).role).toBe('other')
   })
 })

@@ -2,6 +2,18 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.33.3 — A coder that outlives its expert stays the task's
+
+- When a task's expert is replaced while one of its coders still works (the expert went cold during a long wait, or
+  handed off, or a restart cut it off), that coder now stays the task's. The feed shows it as the task's coder
+  (`Coder · T22`, green), not a white `pa-coder` with no task, and its finished report gets its card.
+- Its report goes to the task's current expert, with a first line saying an earlier expert started it. Before, it
+  went to the replaced expert, and a report wakes a finished agent from its transcript: two experts on one task, the
+  old one on a cold cache.
+- The task waits for that coder. Before, the new expert's report could be accepted while the coder was still at work.
+  The keep-warm pings, an update's install, Claude's "running now" note and the progress a fresh expert reads count
+  it too. On bfm-decomp a coder ran a chunk loop for hours across its expert's replacement.
+
 ## 3.33.2 — Terminal only, one window per project
 
 - PA3 runs in Claude Code in a terminal only. A session in the Claude desktop app now does nothing: it starts no

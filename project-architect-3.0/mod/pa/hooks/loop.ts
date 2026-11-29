@@ -82,6 +82,43 @@ export function waitSpec(spec: string): { file: string; literal: string } | null
   return literal === '' ? null : { file: m[1] ?? '', literal }
 }
 
+/** 3.33.3: the most former experts a task keeps (a respawn per attempt; the oldest drop first). */
+export const MAX_FORMER = 20
+
+/**
+ * 3.33.3: a task's experts: its current one, then those a respawn of the same task replaced (`formerIds`), whose coders
+ * may still work (bfm T22: coder c15 ran on after its cold expert gave the task to a fresh one, and was nobody's).
+ */
+export function expertsOf(t: LoopTask | null): string[] {
+  return t === null ? [] : [...new Set([t.agentId, ...formerOf(t)])].filter(x => x !== '')
+}
+
+const formerOf = (t: LoopTask): string[] => (Array.isArray(t.formerIds) ? t.formerIds.filter((x): x is string => typeof x === 'string') : [])
+
+/** 3.33.3: whether an agent was started by one of the task's experts (its `parentId` among `expertsOf`). */
+export const taskChild = (t: LoopTask | null, a: { parentId?: string }): boolean =>
+  (a.parentId ?? '') !== '' && expertsOf(t).includes(a.parentId ?? '')
+
+/**
+ * 3.33.3: where a hand-back addressed to `parent` goes instead: the task's current expert when `parent` is an expert the
+ * task replaced (never woken: a send resumes a finished agent from its transcript), with a line saying whose helper it
+ * is; null: to `parent`, as addressed.
+ */
+export function redirectOf(t: LoopTask | null, parent: string, child: string): { to: string; line: string } | null {
+  if (t === null || t.agentId === '' || parent === '' || parent === t.agentId || !expertsOf(t).includes(parent)) {
+    return null
+  }
+  return { to: t.agentId, line: `‹pa› ${child} was started by an earlier ${t.id} expert (${parent}). You are ${t.id}'s expert now, so its report comes to you:` }
+}
+
+/** 3.33.3: the `formerIds` a spawn for task `id` carries: `prev`'s experts, oldest first, when it is the same task. */
+export function formerIdsOf(prev: LoopTask | null, id: string): string[] {
+  if (prev === null || prev.id !== id) {
+    return []
+  }
+  return [...new Set([...formerOf(prev), prev.agentId])].filter(x => x !== '').slice(-MAX_FORMER)
+}
+
 /** 3.24 T17b: whose model and effort an approved plan records (`plan_edit.py approve --planner`): the latest `pa-planner`
  * the presenting caller spawned (Claude briefs it, then presents its draft), else the caller itself. */
 export function plannerIdOf(list: readonly { id: string; type: string; parentId?: string }[], caller: string): string {

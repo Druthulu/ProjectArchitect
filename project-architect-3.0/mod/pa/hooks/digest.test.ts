@@ -43,6 +43,17 @@ describe('the running task\'s agents (T5c)', () => {
     expect(got[0]?.note).toBe('n')
     expect(taskAgents('E9', []).map(a => [a.id, a.role, a.model])).toEqual([['E9', 'expert', '']])
   })
+
+  test("3.33.3: an earlier expert's descendants still at work, not its finished ones nor itself", async () => {
+    const f = (o: Record<string, unknown>): string => JSON.stringify({ model: 'm', effort: '', ctx: 0, at: 0, ...o })
+    const files: [string, string][] = [['E5', f({})], ['E3', f({})], ['C14', f({ parentId: 'E3' })], ['C15', f({})],
+      ['R1', f({ parentId: 'C15' })], ['C16', f({ parentId: 'E5' })]]
+    const parents = new Map([['C15', 'E3']])
+    const live = (id: string): boolean => ['C15', 'R1'].includes(id)
+    expect(taskAgents('E5', files, parents, ['E3'], live).map(a => [a.id, a.role]))
+      .toEqual([['E5', 'expert'], ['C15', 'coder'], ['C16', 'coder'], ['R1', 'coder']])
+    expect(taskAgents('E5', files, parents).map(a => a.id)).toEqual(['E5', 'C16'])
+  })
 })
 
 describe('recovery digest (T5d1)', () => {

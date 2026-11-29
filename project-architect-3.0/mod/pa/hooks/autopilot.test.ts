@@ -1638,6 +1638,7 @@ describe('recovery and loop ownership (T5d1)', () => {
     expect(experts(w)[0]?.prompt).toContain('PROGRESS: phase-ends/current/TASK_PROGRESS.md')
     const l = loop3(w)
     expect([l.state, l.task?.agentId, l.task?.attempt, l.task?.kind, l.task?.recovery ?? null]).toEqual(['running', 'E1', 2, 'relaunch', null])
+    expect(loop33(w).task?.formerIds).toEqual(['E0']) // 3.33.3: the expert it replaced stays the task's
     const digest = w.files.get(PROGRESS_FILE) ?? ''
     expect(digest).toContain('# TASK_PROGRESS: recovery digest for T1 (attempt 1)')
     expect(digest).toContain('## git log --oneline abc..HEAD')
@@ -1732,6 +1733,9 @@ const waitPick = (argv: string[]): { exitCode: number; stdout: string; stderr: s
   argv.slice(1).join(' ').startsWith('tools/plan_edit.py next') ? ok(`${JSON.stringify({ kind: 'task', task: T1W, promoted: null })}\n`) : defaultAnswer(argv)
 type Loop4 = Loop & { waitFor: { task: string; file: string; literal: string; since: number } | null; task: (Loop['task'] & { forwardAt?: number }) | null }
 const loop4 = (w: W): Loop4 => JSON.parse(w.files.get(LOOP) ?? '{}') as Loop4
+/** 3.33.3: the task's earlier experts and its children's busy flag. */
+type Loop33 = Loop & { task: (Loop['task'] & { childBusy?: boolean; formerIds?: string[] }) | null }
+const loop33 = (w: W): Loop33 => JSON.parse(w.files.get(LOOP) ?? '{}') as Loop33
 const HEALTH = `${ROOT}/.run/health.json`
 const flagged = JSON.stringify({ other: { keep: 1 }, savings_missing: { hook_repair: true, row: 'cache_read', session: 'S0' } }, null, 2)
 
@@ -1796,6 +1800,37 @@ describe('forwards, WAIT-FOR and the health note (T5d2a)', () => {
     expect(loop4(w).state).toBe('running') // without the hold: ended at the idle tick, before the forward lands
     await clock.advance(6_000)
     expect(loop4(w).state).not.toBe('running')
+  })
+
+  // 3.33.3 (bfm T22): coder c15 ran on after its cold expert gave the task to a fresh one.
+  const earlier = (formerIds: string[]) => (on: On): W => {
+    const task = (JSON.parse(running()) as { task: Record<string, unknown> }).task
+    const w = world(on, { [`${BASE}/S1/state.json`]: PRIOR,
+      [LOOP]: running({ task: { ...task, formerIds, lastCompleteAt: NOW - 200_000, pendingContract: 'STATUS: done\nCOMMIT: abc1234' } }) })
+    w.list = [{ id: 'P1', status: 'idle', type: 'pa-claude' }, { id: 'E1', status: 'idle', type: 'pa-expert' },
+      { id: 'C15', status: 'running', parentId: 'E0', type: 'pa-coder' }]
+    return w
+  }
+
+  test('3.33.3: a coder an earlier expert of the task started holds the run while it works', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = earlier(['E0'])(on)
+    await $.session.start(ISTART)
+    await clock.advance(2_000)
+    expect(loop33(w).task?.childBusy).toBe(true)
+    for (let m = 0; m < 3; m += 1) {
+      await clock.advance(60_000)
+    }
+    expect([loop33(w).state, loop33(w).holds, loop33(w).task?.childBusy]).toEqual(['running', [], true]) // nothing routed
+  })
+
+  test('3.33.3: the same coder with no earlier expert on the task is nobody\'s: the run ends (the bug)', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = earlier([])(on)
+    await $.session.start(ISTART)
+    await clock.advance(2_000)
+    expect(loop33(w).task?.childBusy ?? false).toBe(false)
+    expect(loop33(w).state).toBe('routing') // its report routed at once, the coder still at work
   })
 
   test('WAIT-FOR: polled every 30 s, no spawn while it waits, waitFor recorded; the file ready, the task runs', async ($, on) => {

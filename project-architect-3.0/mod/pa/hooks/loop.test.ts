@@ -9,6 +9,7 @@ import {
   extHealthOf, extHealthNotice, generalizableCount, bankQuestion, bankTask, bankNotice, startCheckOffline, startCheckState,
   batchDoneNotice, batchOf, driveOf, talkLine, withDrive, doneInName, STALL_NOTICE_MS, proposalOf,
   stopNotice, UNREAD_CHARS, cardMergeOf, openPhaseOf, finishedTaskDirs, catchUpNotice, mergeNotice, mergeText, CATCH_UP_QUESTION, mergeSeenOf, mergeSeenText, unseenMerge,
+  expertsOf, formerIdsOf, MAX_FORMER, redirectOf, taskChild,
 } from './loop'
 
 // 3.32.10: a rules or candidates entry carries the planner's simple-English note under its line (the card's body).
@@ -669,5 +670,48 @@ describe('3.33', () => {
     expect(unseenMerge(merge, seen)).toEqual({ card: ['- Tool data: b'], claudeMd: ['Drive: c'] })
     expect(mergeSeenOf(mergeSeenText(seen, merge))).toEqual(['- Scratch: a', '- Tool data: b', 'Drive: c'])
     expect(mergeSeenOf('{bad')).toEqual([])
+  })
+})
+
+// 3.33.3 (bfm T22): coder c15 ran on after its cold expert gave the task to a fresh one, and was nobody's.
+describe("a task's earlier experts", () => {
+  const T22: LoopTask = { ...TASK, id: 'T22', agentId: 'E5', attempt: 5, kind: 'relaunch', formerIds: ['E3', 'E4'] }
+  test('the experts: the current one, then those a respawn replaced', async () => {
+    expect(expertsOf(T22)).toEqual(['E5', 'E3', 'E4'])
+    expect(expertsOf({ ...T22, agentId: '' })).toEqual(['E3', 'E4'])
+    expect(expertsOf(TASK)).toEqual(['a1'])
+    expect(expertsOf({ ...TASK, formerIds: 'E1' as unknown as string[] })).toEqual(['a1'])
+    expect(expertsOf(null)).toEqual([])
+  })
+  test("a child of any of them is the task's; others and no parent are not", async () => {
+    expect(taskChild(T22, { parentId: 'E5' })).toBe(true)
+    expect(taskChild(T22, { parentId: 'E3' })).toBe(true)
+    expect(taskChild(T22, { parentId: 'P' })).toBe(false)
+    expect(taskChild(T22, { parentId: '' })).toBe(false)
+    expect(taskChild(T22, {})).toBe(false)
+    expect(taskChild(null, { parentId: 'E5' })).toBe(false)
+  })
+  test('a respawn of the same task carries them, oldest first; a new task starts empty', async () => {
+    expect(formerIdsOf(T22, 'T22')).toEqual(['E3', 'E4', 'E5'])
+    expect(formerIdsOf(TASK, 'T4')).toEqual(['a1'])
+    expect(formerIdsOf({ ...TASK, agentId: '' }, 'T4')).toEqual([])
+    expect(formerIdsOf(T22, 'T23')).toEqual([])
+    expect(formerIdsOf(null, 'T22')).toEqual([])
+    const many = { ...T22, formerIds: Array.from({ length: MAX_FORMER + 3 }, (_, i) => `E${String(i)}x`) }
+    const kept = formerIdsOf(many, 'T22')
+    expect(kept.length).toBe(MAX_FORMER)
+    expect(kept[kept.length - 1]).toBe('E5')
+  })
+  test('a hand-back to an earlier expert goes to the current one, with a line; any other as addressed', async () => {
+    expect(redirectOf(T22, 'E3', 'c15')).toEqual({ to: 'E5', line:
+      "‹pa› c15 was started by an earlier T22 expert (E3). You are T22's expert now, so its report comes to you:" })
+    expect(redirectOf(T22, 'E5', 'c15')).toBeNull()
+    expect(redirectOf(T22, 'P', 'c15')).toBeNull()
+    expect(redirectOf(T22, '', 'c15')).toBeNull()
+    expect(redirectOf({ ...T22, agentId: '' }, 'E3', 'c15')).toBeNull()
+    expect(redirectOf(null, 'E3', 'c15')).toBeNull()
+  })
+  test('loop.json keeps them', async () => {
+    expect(parseLoop(serializeLoop(with_({ state: 'running', task: T22 }))).task?.formerIds).toEqual(['E3', 'E4'])
   })
 })
