@@ -28,6 +28,8 @@ starts no task while the marker says running and reads the log once it says done
 3.24 T7b: `--detach` (the mod's launch) checks as a run does (no project, no clone: exit 2; the lock
 held: exit 3), writes the running marker, starts the same run detached (no pipes, its own session)
 and exits 0 at once: a mod `$.process.run` child alive for minutes stalls the session's queue (T10b).
+3.33.4 (GitHub #23): the steps and the detached run start in Python's UTF-8 mode (UTF8_ENV), so the installer's output
+(paths with a letter outside the Windows code page) reaches the log; a run that breaks off ends its marker with rc 1.
 """
 
 import argparse
@@ -40,6 +42,12 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def utf8_env():
+    """This environment with Python's UTF-8 mode on, for the steps and the detached run (3.33.4, GitHub #23): without
+    it Windows writes a piped or discarded stdout in the ANSI code page, and a path's letter outside it breaks the run."""
+    return dict(os.environ, PYTHONUTF8="1")
 
 
 def _fwd(path):
@@ -255,7 +263,7 @@ def _detach(root, run_dir, lock, repair):
         _SPAWNER(argv, root)
     else:
         kwargs = {"cwd": root, "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
-                  "stderr": subprocess.DEVNULL, "close_fds": True}
+                  "stderr": subprocess.DEVNULL, "close_fds": True, "env": utf8_env()}
         if os.name == "nt":
             # a hidden console its children inherit; DETACHED_PROCESS left them none, so each opened a window
             kwargs["creationflags"] = (getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -332,7 +340,7 @@ def main(argv=None, root=None, config_dir=None, pa3_dir=None):
             log.write(text)
             log.flush()
 
-    rc = 0
+    rc = 1          # 3.33.4: a run that breaks off (an exception) ends its marker as a failure, never "done rc 0"
     try:
         for k, cmd in enumerate(cmds, 1):
             why = refusal(k, root, clone, pa3_dir) if k > 1 and not args.repair else None
@@ -341,7 +349,8 @@ def main(argv=None, root=None, config_dir=None, pa3_dir=None):
                 rc = 2
                 break
             out("pa3_update: %d/%d: %s" % (k, n, " ".join(cmd)))
-            r = subprocess.run(cmd, cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            r = subprocess.run(cmd, cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               env=utf8_env())
             said = (r.stdout or "") + (r.stderr or "")
             if said.strip():
                 out(said)
@@ -351,6 +360,7 @@ def main(argv=None, root=None, config_dir=None, pa3_dir=None):
                 break
         else:
             out("pa3_update: done")
+            rc = 0
     finally:
         if log is not None:
             log.close()
@@ -364,4 +374,6 @@ def main(argv=None, root=None, config_dir=None, pa3_dir=None):
 
 
 if __name__ == "__main__":
+    with contextlib.suppress(AttributeError, ValueError, OSError):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")   # run by hand or by Claude: a pipe, not UTF-8
     sys.exit(main())

@@ -254,13 +254,18 @@ export function splitCommand(line: string, python: string, allowed: readonly str
     return { refused: 'an empty command' }
   }
   // The forms Claude writes: `PY <script> …`, `<interpreter> <script> …`, `<script> …`, or bare plan_edit.py args.
-  const rest = isInterpreter(argv[0] ?? '') ? argv.slice(1) : argv
+  // 3.33.4 (GitHub #23): an unquoted interpreter path with a space (`C:/Users/Jean Dupont/…/python.exe`, the phase
+  // close's RUN: line too) arrives as several words: a path's first word through the word naming the interpreter, just
+  // before the allowed script, are that interpreter. Never run: the argv starts with pa.json's `python`.
+  const at = argv.findIndex(t => scriptOf(t, allowed) !== null)
+  const lead = at > 1 && isInterpreter(argv[at - 1] ?? '') && /[\\/]/.test(argv[0] ?? '') ? at : isInterpreter(argv[0] ?? '') ? 1 : 0
+  const rest = argv.slice(lead)
   const first = rest[0] ?? ''
   const script = scriptOf(first, allowed)
   let args: string[]
   if (script !== null) {
     args = [script, ...rest.slice(1)]
-  } else if (rest !== argv || !/^[a-z][a-z-]*$/.test(first)) {
+  } else if (lead > 0 || !/^[a-z][a-z-]*$/.test(first)) {
     return { refused: `not an allowed script: ${first === '' ? '(none)' : first}` }
   } else if (SHELLS.includes(first)) {
     return { refused: `${first} runs nothing here: only tools/plan_edit.py or tools/rules_add.py` }

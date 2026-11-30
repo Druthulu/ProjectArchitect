@@ -920,6 +920,18 @@ class UpdateCheckTest(unittest.TestCase):
         self.assertIn("is behind the clone", result)
         self._assert_steps(result, root)
 
+    def test_commands_quote_a_path_with_a_space(self):
+        """3.33.4 (GitHub #23): a profile folder with a space; the update line names the interpreter as one word, the
+        installer and the project too; a path without one reads as before."""
+        root = self._governed()
+        self._wrapper(root, py="C:\\Users\\Jéan Dupont\\py\\python.exe")
+        from pa.hooks.session_start import _update_steps, _word
+        self.assertEqual(_update_steps(self.clone, root, "ask"),
+                         'Say `update pa3` to run `"C:/Users/Jéan Dupont/py/python.exe" tools/pa3_update.py`, '
+                         "then restart.")
+        self.assertEqual(_word("C:/Py/python.exe"), "C:/Py/python.exe")
+        self.assertEqual(_word("C:/A B/x.py"), '"C:/A B/x.py"')
+
     def test_upgrade_ask_keeps_offer_text(self):
         """T15/T20: pa.json upgrade "ask", no wrapper → the installer once, exactly."""
         root = self._governed()

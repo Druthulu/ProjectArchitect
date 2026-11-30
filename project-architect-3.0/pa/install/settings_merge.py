@@ -4,6 +4,7 @@ Public:
     PA_MARKERS, RETIRED_MARKERS, PROTECTED_KEYS, SPECIAL_KEYS
     snippet_path(name="user"), load_snippet(path=None, name="user")
     fill(obj, py_exe, pa3)              {{PY_EXE}} / {{PA3}} / {{PY}} substitution
+    shell_word(path)                    a path as one shell word ({{PY}}: quoted when it holds a space)
     abs_fwd(path)                       absolute path with forward slashes
     is_pa_command(cmd), is_retired_command(cmd), pa_action(cmd)
     retired_script_token(cmd)
@@ -72,11 +73,19 @@ def abs_fwd(path):
     return p
 
 
+def shell_word(path):
+    """``path`` as one shell word: double-quoted when it holds a space, else as it is (3.33.4, GitHub #23: a profile
+    folder like ``C:/Users/Jean Dupont``; every other user's rules and commands stay byte-identical)."""
+    return '"%s"' % path if any(c.isspace() for c in path) else path
+
+
 def fill(obj, py_exe, pa3):
-    """Replace ``{{PY_EXE}}``/``{{PY}}``/``{{PA3}}`` everywhere in a JSON document."""
+    """Replace ``{{PY_EXE}}``/``{{PY}}``/``{{PA3}}`` everywhere in a JSON document. ``{{PY_EXE}}`` and ``{{PA3}}`` go
+    in raw (the snippet quotes them); ``{{PY}}`` stands bare at a command's start (an allow rule), so it is a
+    shell word: a rule matches the command text Claude writes, which quotes a path with a space."""
     if isinstance(obj, str):
         return (obj.replace("{{PY_EXE}}", py_exe)
-                   .replace("{{PY}}", py_exe)
+                   .replace("{{PY}}", shell_word(py_exe))
                    .replace("{{PA3}}", pa3))
     if isinstance(obj, list):
         return [fill(x, py_exe, pa3) for x in obj]

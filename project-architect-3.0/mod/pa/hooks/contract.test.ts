@@ -181,6 +181,26 @@ describe('splitCommand', () => {
     expect(splitCommand('promote x', PY)).toEqual({ argv: [PY, 'tools/plan_edit.py', 'promote', 'x'] })
   })
 
+  test('3.33.4 (GitHub #23): an unquoted interpreter path with a space, from Claude or the close\'s RUN: line', async () => {
+    const py = 'C:/Users/Jéan Dupont/AppData/Local/Programs/Python/Python314/python.exe'
+    expect(splitCommand(`${py} tools/plan_edit.py set-status T3 done --by developer`, PY)).toEqual({
+      argv: [PY, 'tools/plan_edit.py', 'set-status', 'T3', 'done', '--by', 'developer'],
+    })
+    expect(splitCommand(`${py} tools/plan_edit.py gen-close 3.4`, PY, CHAIN_SCRIPTS)).toEqual({
+      argv: [PY, 'tools/plan_edit.py', 'gen-close', '3.4'],
+    })
+    expect(splitCommand(`${py} tools/genend_index.py assemble 3`, PY, CHAIN_SCRIPTS)).toEqual({
+      argv: [PY, 'tools/genend_index.py', 'assemble', '3'],
+    })
+    expect(splitCommand(`"${py}" tools/plan_edit.py show`, PY)).toEqual({ argv: [PY, 'tools/plan_edit.py', 'show'] })
+    // still refused: not an allowed script, or no interpreter word just before the script
+    expect(splitCommand(`${py} tools/status.py clear`, PY)).toEqual({ refused: 'not an allowed script: C:/Users/Jéan' })
+    expect(splitCommand('C:/Users/Jéan Dupont/run.sh tools/plan_edit.py show', PY)).toEqual({ refused: 'not an allowed script: C:/Users/Jéan' })
+    expect(splitCommand('set-status T3 python tools/plan_edit.py', PY)).toEqual({
+      argv: [PY, 'tools/plan_edit.py', 'set-status', 'T3', 'python', 'tools/plan_edit.py'],
+    })
+  })
+
   test('quoting: single quotes literal, backslashes, rules_add', async () => {
     expect(splitCommand("PY tools/rules_add.py promote 'a `b` $(c) ; d' \"e \\\"f\\\" \\$g\" h\\ i", PY)).toEqual({
       argv: [PY, 'tools/rules_add.py', 'promote', 'a `b` $(c) ; d', 'e "f" $g', 'h i'],

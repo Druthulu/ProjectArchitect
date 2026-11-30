@@ -98,7 +98,7 @@ import {
   genNotice, genStartOf, newGenStart, phaseEndsOf, renewalNotice, type UpdateAsk, updateNotice, updateOf, UPDATE_OPTIONS,
   archiveLines, bandLine, batchDoneNotice, batchOf, CHAIN_STEPS, closeNotice, driveOf, extHealthNotice, extHealthOf, extReviewLine, genEndOf, keepSummary, planPhase, closedLine, recalcSessions, summariesOf, taskPosOf, withDrive, withPhaseSid,
   BANK_MARKER, BANK_OPTIONS, bankNotice, bankQuestion, generalizableCount, SET_BACK, setAsideOf,
-  installingNotice, loadedNotice, olderRunWork, RUN_REVIEW_MARKER, runReviewNotice, CATCH_UP_V, CARD_MERGE_FILE, CARD_MERGE_SEEN, cardMergeOf, mergeSeenOf, mergeSeenText, unseenMerge, openPhaseOf, finishedTaskDirs, CATCH_UP_QUESTION, CATCH_UP_OPTIONS, catchUpNotice, mergeNotice, CLEANUP_ASK, CLEANUP_LIST, CLEANUP_OPTIONS, cleanupQuestion, START_CHECK, startCheckOffline, startCheckState, offlineNotice, manualUpdate, updateFailedNotice, pausedDoneNotice, pausedHandbackNotice, pausedNotice, markerOf, modFilesKey, RELOAD_NOTICE, RELEASE_CHECK_MS, RELEASE_MARKER, releaseNotice, releaseOf, RELEASE_OPTIONS, releaseQuestion, runRunning, runToReport, UPDATE_LOG, UPDATE_MARKER, updateDoneNotice, updateFact, updateOutcome, updateSeenOf,
+  installingNotice, loadedNotice, olderRunWork, RUN_REVIEW_MARKER, runReviewNotice, CATCH_UP_V, CARD_MERGE_FILE, CARD_MERGE_SEEN, cardMergeOf, mergeSeenOf, mergeSeenText, unseenMerge, openPhaseOf, finishedTaskDirs, CATCH_UP_QUESTION, CATCH_UP_OPTIONS, catchUpNotice, mergeNotice, CLEANUP_ASK, CLEANUP_LIST, CLEANUP_OPTIONS, cleanupQuestion, START_CHECK, startCheckOffline, startCheckState, offlineNotice, manualUpdate, UPDATE_ENV, updateFailedNotice, pausedDoneNotice, pausedHandbackNotice, pausedNotice, markerOf, modFilesKey, RELOAD_NOTICE, RELEASE_CHECK_MS, RELEASE_MARKER, releaseNotice, releaseOf, RELEASE_OPTIONS, releaseQuestion, runRunning, runToReport, UPDATE_LOG, UPDATE_MARKER, updateDoneNotice, updateFact, updateOutcome, updateSeenOf,
   UPGRADE_MD, upgradeLeftNotice, upgradeOf, UPGRADE_ROUNDS, FORWARD_TTL_MS, SHELLS_FILE, shellNotice, shellsOf, shellsOut, waitingShell,
   GATE_CHECK, GATE_FAILED, GATE_RUN, GATE_STALE, gateWaitReply,
   noVerdict, SPAWN_RETRIES, SPAWN_RETRY_MS, spawnRetryOf,
@@ -497,10 +497,10 @@ export function armAutopilot(on: On): void {
         }
       }
       type Ran = { exitCode: number; stdout: string; stderr: string }
-      const run = async (argv: string[], timeoutMs = PROC_MS): Promise<Ran> => {
+      const run = async (argv: string[], timeoutMs = PROC_MS, env?: Record<string, string>): Promise<Ran> => {
         const t0 = Date.now() // 3.24 T10b: each call's start and duration, so a stall shows in the debug log
         try {
-          const r = await $.process.run(argv, { cwd: root, timeoutMs })
+          const r = await $.process.run(argv, env === undefined ? { cwd: root, timeoutMs } : { cwd: root, timeoutMs, env })
           await log('run', { argv: argv.slice(1, 4), exitCode: r.exitCode, t0, durMs: Date.now() - t0 })
           return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr }
         } catch (err) {
@@ -2508,7 +2508,7 @@ ${REPLAN_NOTICE}`)
         // session's queue, one delivery per 60 s; the marker's `done` brings the report, as the hook's detached run's.
         const runPa3 = async (why: string): Promise<boolean> => {
           const before = markerOf(await $.fs.read(`${root}/${UPDATE_MARKER}`).catch(() => null))?.atMs ?? 0
-          const r = await run([python, 'tools/pa3_update.py', '--detach'])
+          const r = await run([python, 'tools/pa3_update.py', '--detach'], PROC_MS, UPDATE_ENV) // 3.33.4: UTF-8 mode
           const after = markerOf(await $.fs.read(`${root}/${UPDATE_MARKER}`).catch(() => null))
           const whole = [r.stdout.trim(), r.stderr.trim()].filter(x => x !== '').join('\n')
           await log('update.ran', { why, exitCode: r.exitCode, output: whole })

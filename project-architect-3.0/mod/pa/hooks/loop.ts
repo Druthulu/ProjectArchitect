@@ -1054,8 +1054,13 @@ export function startCheckOffline(text: string | null, sid: string, startAt: num
   const at = typeof o['at'] === 'number' ? o['at'] * 1000 : 0
   return o['session'] === sid && at >= startAt - START_CHECK_SKEW_MS && o['state'] === 'offline'
 }
-/** 3.32.5: the command that updates PA3 by hand, run in the project (the prompt's `!` runs it there). */
-export const manualUpdate = (python: string): string => `${python === '' ? 'python' : python} tools/pa3_update.py`
+/** 3.32.5: the command that updates PA3 by hand, run in the project (the prompt's `!` runs it there). 3.33.4 (GitHub
+ * #23): an interpreter path with a space is quoted, one shell word. */
+export const manualUpdate = (python: string): string =>
+  `${python === '' ? 'python' : /\s/.test(python) ? `"${python}"` : python} tools/pa3_update.py`
+/** 3.33.4 (GitHub #23): the update run's environment over the session's: Python's UTF-8 mode, which the detached run
+ * and its installer steps inherit, so a profile path's letter outside the Windows code page cannot break it. */
+export const UPDATE_ENV: Readonly<Record<string, string>> = { PYTHONUTF8: '1' }
 
 /** 3.30.2: said once when this start's update check got no answer, so the statusline's vanished line is no mystery.
  * 3.32.5: the 8-hour check says it too (`check`), and both give the command that updates PA3 by hand. */

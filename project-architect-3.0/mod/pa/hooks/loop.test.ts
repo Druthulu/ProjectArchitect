@@ -9,7 +9,7 @@ import {
   extHealthOf, extHealthNotice, generalizableCount, bankQuestion, bankTask, bankNotice, startCheckOffline, startCheckState,
   batchDoneNotice, batchOf, driveOf, talkLine, withDrive, doneInName, STALL_NOTICE_MS, proposalOf,
   stopNotice, UNREAD_CHARS, cardMergeOf, openPhaseOf, finishedTaskDirs, catchUpNotice, mergeNotice, mergeText, CATCH_UP_QUESTION, mergeSeenOf, mergeSeenText, unseenMerge,
-  expertsOf, formerIdsOf, MAX_FORMER, redirectOf, taskChild,
+  expertsOf, formerIdsOf, MAX_FORMER, redirectOf, taskChild, manualUpdate, UPDATE_ENV,
 } from './loop'
 
 // 3.32.10: a rules or candidates entry carries the planner's simple-English note under its line (the card's body).
@@ -713,5 +713,14 @@ describe("a task's earlier experts", () => {
   })
   test('loop.json keeps them', async () => {
     expect(parseLoop(serializeLoop(with_({ state: 'running', task: T22 }))).task?.formerIds).toEqual(['E3', 'E4'])
+  })
+})
+
+describe('the manual update command (3.33.4, GitHub #23)', () => {
+  test('an interpreter path with a space is one quoted word; any other reads as before; the run is in UTF-8 mode', async () => {
+    expect(manualUpdate('C:/Users/Jéan Dupont/py/python.exe')).toBe('"C:/Users/Jéan Dupont/py/python.exe" tools/pa3_update.py')
+    expect(manualUpdate('C:/Py/python.exe')).toBe('C:/Py/python.exe tools/pa3_update.py')
+    expect(manualUpdate('')).toBe('python tools/pa3_update.py')
+    expect(UPDATE_ENV).toEqual({ PYTHONUTF8: '1' })
   })
 })

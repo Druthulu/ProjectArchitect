@@ -416,6 +416,7 @@ class HealthFixtureTest(unittest.TestCase):
             self.assertGreater(key("3.33.1"), key("3.33.0"), key)
             self.assertGreater(key("3.33.2"), key("3.33.1"), key)
             self.assertGreater(key("3.33.3"), key("3.33.2"), key)
+            self.assertGreater(key("3.33.4"), key("3.33.3"), key)
         self.bump("3.30.1")
         self.assertEqual(health.newer_release(self.pa3, self.clone), "3.30.1")
 
@@ -510,6 +511,27 @@ def ss_upd():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+class StartRunEnvTest(unittest.TestCase):
+    """3.33.4 (GitHub #23): the hook's detached update run starts in Python's UTF-8 mode, which its steps inherit, so
+    a project whose own pa3_update.py predates the fix is healed from the machine install."""
+
+    def test_start_run_sets_utf8_mode(self):
+        root = tempfile.mkdtemp(prefix="pa3-startrun-")
+        try:
+            os.makedirs(os.path.join(root, "tools"))
+            os.makedirs(os.path.join(root, ".run", "mod"))
+            with open(os.path.join(root, "tools", "pa3_update.py"), "w", encoding="utf-8") as fh:
+                fh.write("# stub\n")
+            seen = []
+            with mock.patch.object(health, "_SPAWNER", None), \
+                    mock.patch.object(health.subprocess, "Popen", lambda argv, **kw: seen.append(kw)):
+                self.assertTrue(health.start_run(root, False, "test"))
+            self.assertEqual(seen[0]["env"].get("PYTHONUTF8"), "1")
+            self.assertEqual(seen[0]["env"].get("PATH"), os.environ.get("PATH"))
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":

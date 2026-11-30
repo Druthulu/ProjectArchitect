@@ -175,9 +175,12 @@ export const DIALOG_CHARS = 200_000
 export const DIALOG_LINE = 4096
 export const DIALOG_SQUARES = 4 * 4096 * 4096
 const WRAP_AT = 4000
+// 3.33.4 (GitHub #24): the width of the second pass, when lines under 4096 still fail the squared sum: at most 320 a
+// line keeps any plan within the chars limit under it (320 × 200,000 = 64M < 4·4096² = 67.1M).
+const WRAP_SQUARES = 320
 const ZERO_RUN = /[\p{M}\p{Cf}]{9,}/u
 // A continuation line starting so would open a new Markdown block instead of joining its paragraph.
-const OPENS_BLOCK = /^(?:[-*+>#|=]|\d+[.)](?:\s|$)|```|~~~)/
+const OPENS_BLOCK = /^(?:[-*+>#|=<]|\d+[.)](?:\s|$)|```|~~~)/
 
 /** Why the dialog would withhold approval of `text`; '' when it would not. */
 export function dialogFault(text: string): string {
@@ -197,21 +200,32 @@ export function dialogFault(text: string): string {
   return squares > DIALOG_SQUARES ? `squared line lengths ${String(squares)} (over ${String(DIALOG_SQUARES)})` : ''
 }
 
-// A paragraph line over the limit as pieces of at most WRAP_AT, cut after `;` or a sentence's end; null: no such cut.
-function wrapLine(line: string): string[] | null {
+// A paragraph line over `width` as pieces of at most `width`, cut after `;` or a sentence's end, else (3.33.4) at the
+// last space in reach; null: no such cut. A piece never ends in a backslash (a hard line break).
+function wrapLine(line: string, width = WRAP_AT): string[] | null {
   if (/^(?: {4}|\t|#|\|)/.test(line)) {
     return null // code, a heading or a table row: a newline would change it
   }
   const out: string[] = []
   let rest = line
-  while (rest.length > WRAP_AT) {
+  while (rest.length > width) {
     let cut = -1
     let next = -1
-    for (const m of rest.slice(0, WRAP_AT + 1).matchAll(/[;.!?] +(?=\S)/g)) {
+    const reach = rest.slice(0, width + 1)
+    for (const m of reach.matchAll(/[;.!?] +(?=\S)/g)) {
       const after = m.index + m[0].length
       if (!OPENS_BLOCK.test(rest.slice(after))) {
         cut = m.index + 1
         next = after
+      }
+    }
+    if (cut < 0) {
+      for (const m of reach.matchAll(/ +(?=\S)/g)) {
+        const after = m.index + m[0].length
+        if (m.index > 0 && rest[m.index - 1] !== '\\' && !OPENS_BLOCK.test(rest.slice(after))) {
+          cut = m.index
+          next = after
+        }
       }
     }
     if (cut < 0) {
@@ -225,18 +239,26 @@ function wrapLine(line: string): string[] | null {
 
 /**
  * The copy of a plan the dialog is shown: each line over its limit soft-wrapped (Markdown joins the pieces back, so
- * it reads the same), outside code fences. `why`: the copy still fails a limit ('' when it passes).
+ * it reads the same), outside code fences; when the copy still fails the squared sum (lines under 4096, GitHub #24),
+ * every paragraph line over WRAP_SQUARES is wrapped at that width. Only the dialog's copy: the loop installs the
+ * draft. `why`: the copy still fails a limit ('' when it passes).
  */
 export function dialogCopy(text: string): { copy: string; why: string } {
-  let fence = false
-  const lines: string[] = []
-  for (const l of text.split('\n')) {
-    if (/^ {0,3}(?:```|~~~)/.test(l)) {
-      fence = !fence
+  const pass = (over: number, width: number): string => {
+    let fence = false
+    const lines: string[] = []
+    for (const l of text.split('\n')) {
+      if (/^ {0,3}(?:```|~~~)/.test(l)) {
+        fence = !fence
+      }
+      lines.push(...(l.length > over && !fence ? wrapLine(l, width) ?? [l] : [l]))
     }
-    lines.push(...(l.length > DIALOG_LINE && !fence ? wrapLine(l) ?? [l] : [l]))
+    return lines.join('\n')
   }
-  const copy = lines.join('\n')
+  let copy = pass(DIALOG_LINE, WRAP_AT)
+  if (dialogFault(copy).startsWith('squared line lengths')) {
+    copy = pass(WRAP_SQUARES, WRAP_SQUARES)
+  }
   return { copy, why: dialogFault(copy) }
 }
 

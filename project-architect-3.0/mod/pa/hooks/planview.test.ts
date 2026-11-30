@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import {
-  agentsHold, answerLine, decisionLine, dialogKey, dropAgentDialogs, fallbackLine, holdingAgent, isReplan, learnedFile, planFilePath, planLogLines, presentHold, presentOf, slugArgv, slugFile,
+  agentsHold, answerLine, decisionLine, dialogCopy, dialogFault, dialogKey, dropAgentDialogs, fallbackLine, holdingAgent, isReplan, learnedFile, planFilePath, planLogLines, presentHold, presentOf, slugArgv, slugFile,
 } from './planview'
 
 const FILE = 'C:\\Users\\you\\.claude\\plans\\wild-petting-raccoon.md'
@@ -143,5 +143,44 @@ describe('queue items and deferral', () => {
     expect(phase !== null && isReplan(phase, true, '# Phase 3.5\nApproved: —   Planner: —   Plan-hash: —\n')).toBe(false)
     expect(phase !== null && isReplan(phase, true, '')).toBe(false)
     expect(gen !== null && isReplan(gen, true, approved)).toBe(false)
+  })
+})
+
+describe('dialogCopy', () => {
+  // GitHub #24's shape: no line over 4096, but long task lines (` | ` fields, few sentence ends) past the squared sum.
+  const task = (n: number): string => `- T${String(n)} | title: step ${String(n)} | done-when: ${Array.from({ length: 52 }, (_, i) => `field ${String(i)} holds the value for row ${String(n)}`).join(' and ')} | verify: python -m unittest`
+  const join = (t: string): string => t.replace(/\n/g, ' ')
+
+  test('3.33.4 (GitHub #24): lines under 4096 past the squared sum are wrapped at 320; the copy reads the same', async () => {
+    const draft = ['# Phase 9', 'Milestone: every step passes.', '', '## Tasks', ...Array.from({ length: 30 }, (_, i) => task(i + 1)), ''].join('\n')
+    expect(Math.max(...draft.split('\n').map(l => l.length))).toBeLessThan(4096)
+    expect(dialogFault(draft).startsWith('squared line lengths')).toBe(true)
+    const { copy, why } = dialogCopy(draft)
+    expect(why).toBe('')
+    expect(dialogFault(copy)).toBe('')
+    expect(Math.max(...copy.split('\n').map(l => l.length))).toBeLessThanOrEqual(320)
+    expect(join(copy)).toBe(join(draft))
+    expect(copy.split('\n').slice(0, 2)).toEqual(['# Phase 9', 'Milestone: every step passes.'])
+    expect(copy.split('\n').every(l => !/^(?:[-*+>#|=<]|\d+[.)]\s)/.test(l) || /^(?:- T\d+ |# Phase|## Tasks)/.test(l))).toBe(true)
+  })
+
+  test('3.33.4: a plan within the squared sum is left as it was; a heading or code block is never cut', async () => {
+    const small = `# Phase\n${task(1)}\n`
+    expect(dialogCopy(small)).toEqual({ copy: small, why: '' })
+    const heading = `# ${'word '.repeat(700)}`
+    const fence = ['```', 'x'.repeat(3000), '```'].join('\n')
+    const big = [heading, fence, ...Array.from({ length: 30 }, (_, i) => task(i + 1))].join('\n')
+    expect(dialogFault(big).startsWith('squared line lengths')).toBe(true)
+    const { copy, why } = dialogCopy(big)
+    expect(why).toBe('')
+    expect(copy.split('\n')[0]).toBe(heading)
+    expect(copy).toContain(fence)
+    expect(join(copy)).toBe(join(big))
+  })
+
+  test('3.33.4: a piece never ends in a backslash (Markdown would break the line there)', async () => {
+    const line = `${'a\\ '.repeat(200)}end`
+    const copy = dialogCopy([...Array.from({ length: 30 }, (_, i) => task(i + 1)), line].join('\n')).copy
+    expect(copy.split('\n').every(l => !l.endsWith('\\'))).toBe(true)
   })
 })

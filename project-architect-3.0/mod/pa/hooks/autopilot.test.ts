@@ -31,6 +31,8 @@ type Agent = { id: string; status: 'running' | 'pending' | 'waiting' | 'idle' | 
 type W = {
   files: Map<string, string>
   runs: string[][]
+  /** 3.33.4: each run's `init.env`, by its argv joined with spaces (the last run of that argv). */
+  runEnv: Map<string, Record<string, string> | undefined>
   spawns: { type: string; prompt: string; description: string }[]
   sends: string[]
   /** `$.session.send` delivers (default) or not (T5d1). */
@@ -110,7 +112,7 @@ function world(on: On, files: Record<string, string>, env: Record<string, string
   const w: W = {
     // 3.29.1 T8: the start hook's check has answered (no update) unless a test says otherwise
     files: new Map(Object.entries({ [`${ROOT}/.claude/pa.json`]: PA, [`${ROOT}/${PLAN}`]: '# plan\n', [`${ROOT}/${START_CHECK}`]: START_DONE, ...files })),
-    runs: [], spawns: [], sends: [], list: [], entryReads: [], reads: [],
+    runs: [], runEnv: new Map(), spawns: [], sends: [], list: [], entryReads: [], reads: [],
     answer: argv => defaultAnswer(argv),
   }
   // T11-fix2: a seeded running loop.json's agent is listed (idle) unless a test clears the list: absent, it counts as killed.
@@ -162,6 +164,7 @@ function world(on: On, files: Record<string, string>, env: Record<string, string
     }
     if (e.argv[1] !== '-c' && e.argv[1] !== 'tools/journal_rollup.py') {
       w.runs.push([...e.argv]) // the router's prune (python -c) and journal roll-up (3.23 T7) are not the loop's
+      w.runEnv.set(e.argv.join(' '), e.init?.env)
     }
     await w.hold?.([...e.argv])
     const di = e.argv.indexOf('--done-file') // 3.24 T10b: the detached recalc, done at once unless recalcDone is false
@@ -2922,6 +2925,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     }
     expect(asked).toEqual([{ q: `${UPDATE_LINE}\nUpdate PA3 now?`, spawns: 0 }])
     expect(ran(w, 'tools/pa3_update.py')).toEqual([['py', 'tools/pa3_update.py', '--detach']]) // 3.24 T7b
+    expect(w.runEnv.get('py tools/pa3_update.py --detach')).toEqual({ PYTHONUTF8: '1' }) // 3.33.4 (GitHub #23)
     expect(notices(w).filter(n => n.input.text.startsWith('‹pa› PA3 says:')).length).toBe(0)
     const done = notices(w).filter(n => n.input.text.startsWith('‹pa› PA3 updated from 3.23.0 (aaaa1111) to 3.24.0 (bbbb2222). Read /.claude/pa3/CHANGES.md'))
     expect(done.length).toBe(1)

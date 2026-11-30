@@ -49,6 +49,8 @@ the title says the work first: a task from an inbox item puts its id last, `titl
 (I4)`, never `I4: …`. The rest is added when it helps the expert: files and methods, a `verify:` command, the `coder:` tier, `effort:`
 (medium by default), the task summaries to read, dependencies, an `est-ctx`, and `review: yes` when the developer must
 sift results.
+Tasks run one at a time, in plan order once their dependencies are done. A `review: yes` task ends in a stop that waits
+for the developer, and no task starts until they answer; an expert's question waits the same way.
 When `.claude/pa.json` has `external.coder` (external coders are set up), give each task that a coder will do a
 recommended `coder:` with a one-line reason in its `note:`, read against the card's `## External coders` section
 when it has one. Monotonous, well-tested work goes to the external coder (`coder: <config>/<alias>`, e.g. "47

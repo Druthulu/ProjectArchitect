@@ -132,6 +132,41 @@ class Pa3UpdateTest(unittest.TestCase):
         finally:
             upd._SPAWNER = None
 
+    def test_steps_and_detached_run_in_utf8_mode(self):
+        """3.33.4 (GitHub #23): every step and the detached run get PYTHONUTF8=1; a run that breaks off ends its
+        marker with rc 1, never "done rc 0"."""
+        from unittest import mock
+        envs = []
+
+        def fake_run(cmd, cwd=None, **kw):
+            envs.append(kw.get("env") or {})
+            if len(envs) == 2:
+                raise UnicodeEncodeError("charmap", "\ufffd", 0, 1, "character maps to <undefined>")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(upd.subprocess, "run", fake_run):
+            with self.assertRaises(UnicodeEncodeError):
+                self.run_main()
+        self.assertEqual([e.get("PYTHONUTF8") for e in envs], ["1", "1"])
+        with open(os.path.join(self.root, ".run", "mod", "update.json"), encoding="utf-8") as fh:
+            m = json.load(fh)
+        self.assertEqual((m["state"], m["rc"]), ("done", 1))
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".run", "mod", "update.lock")))
+        started = []
+        with mock.patch.object(upd.subprocess, "Popen", lambda argv, **kw: started.append(kw)):
+            rc, out = self.run_main("--detach")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(started[0]["env"].get("PYTHONUTF8"), "1")
+
+    def test_utf8_env_makes_a_childs_piped_output_utf8(self):
+        """3.33.4: a child Python under utf8_env() writes a path outside cp1252 to a pipe as UTF-8 (on Windows the
+        default is the ANSI code page, strict: the installer broke on such a path)."""
+        import subprocess
+        path = "C:/Users/\u0141ukasz D\u00e9 Dupont/.claude/pa3"
+        r = subprocess.run([sys.executable, "-c", "import sys; print(sys.argv[1])", path], capture_output=True,
+                           encoding="utf-8", errors="strict", env=upd.utf8_env())
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, path), r.stderr)
+
     def test_repair_step_reads_a_clone_source(self):
         """3.32.19: VERSION ``source:`` names the clone (every install from it) or the package; both reinstall."""
         pa3 = os.path.join(self.dir, "pa3")

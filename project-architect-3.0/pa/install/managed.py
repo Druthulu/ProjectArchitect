@@ -529,7 +529,8 @@ class Refresh(object):
             text = skill_text(self.env, self.rules, text=blob.decode("utf-8", "replace"))
             return text.encode("utf-8")
         if rel.startswith(".claude/commands/"):
-            return _fill(blob.decode("utf-8", "replace"), {"PY": self.env.py_exe}).encode("utf-8")
+            from .settings_merge import shell_word     # 3.33.4: as copy_files fills a command's `{{PY}}`
+            return _fill(blob.decode("utf-8", "replace"), {"PY": shell_word(self.env.py_exe)}).encode("utf-8")
         if rel.startswith(".claude/agents/") and rel.endswith(".md"):   # 3.10.6 T2: current preset
             from . import ladder
             text = ladder.render(rel.rsplit("/", 1)[1][:-3], blob.decode("utf-8", "replace"),

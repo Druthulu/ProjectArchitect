@@ -601,8 +601,8 @@ class RunTest(_RunBase):
         self.assertEqual(st["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "1000000")
         self.assertEqual(st["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "65536")
         self.assertEqual(sorted(st["hooks"]), sorted(pa_ext.HOOK_EVENTS + ("PermissionRequest",)))
-        self.assertIn("pa_hook.py session_start", json.dumps(st["hooks"]))
-        self.assertIn("pa_hook.py permission_request", json.dumps(st["hooks"]["PermissionRequest"]))
+        self.assertIn('pa_hook.py\\" session_start', json.dumps(st["hooks"]))
+        self.assertIn('pa_hook.py\\" permission_request', json.dumps(st["hooks"]["PermissionRequest"]))
         self.assertEqual(st["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"], 180)
         self.assertEqual(st["permissions"], {"blockReadsOutsideWorkingDirectories": True})   # 3.30.1: the read fence
         self.assertIn("/x/py3", json.dumps(st["hooks"]))

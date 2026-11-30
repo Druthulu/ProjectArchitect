@@ -1,6 +1,6 @@
 # Installing Project Architect 3.0
 
-Project Architect 3.0, version 3.33.3: PA 3.3 (the version is the phase that published it).
+Project Architect 3.0, version 3.33.4: PA 3.3 (the version is the phase that published it).
 
 PA 3.2 is one session: you open a bare `claude` and talk with Claude, your partner. When you
 approve a plan, the mod (a Claude Code plugin the installer sets up) runs its tasks inside that
@@ -302,7 +302,8 @@ at `/reload-plugins`, and no task starts on the old code until then. The first i
 it at both levels (`~/.claude/settings.json` allows `Bash(<python> tools/pa3_update.py)`, the
 project's `.claude/settings.json` allows `Bash(<python> tools/*)`). If a hand-edited
 `settings.json` lost those rules and the update is denied, the session asks once; you can also run it
-yourself at the prompt: `! <python> tools/pa3_update.py`.
+yourself at the prompt: `! <python> tools/pa3_update.py` (in quotes when the interpreter's path has a space,
+as PA3 writes it in those rules and its hook commands).
 
 If an update fails, Claude says "Automatic update failed: manual update required" and gives that
 command; the statusline shows the same in red, and no task starts until PA3 is updated (tell Claude to

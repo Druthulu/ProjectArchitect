@@ -813,9 +813,8 @@ def _offer_model_line(parts):
     if setup_offer.state(top_fwd).get("never"):
         return None
     return ("PA3: this repository is not governed. Say `install pa3` to set it up "
-            "with defaults; the session runs `%s %s/project-architect-3.0/pa_install.py "
-            "--project %s --yes` and then says: exit and run claude again."
-            % (py, clone_fwd, top_fwd))
+            "with defaults; the session runs `%s %s --project %s --yes` and then says: exit and run claude again."
+            % (_word(py), _word(clone_fwd + "/project-architect-3.0/pa_install.py"), _word(top_fwd)))
 
 
 def _offer_user_line(parts):
@@ -1218,11 +1217,17 @@ def _upgrade_mode(root):
     return "ask" if isinstance(doc, dict) and doc.get("upgrade") == "ask" else "auto"
 
 
+def _word(path):
+    """A path as one shell word: double-quoted when it holds a space (3.33.4, GitHub #23: a profile folder like
+    ``C:/Users/Jean Dupont``), else as it is, so every other user's command reads as before (the user's offer line)."""
+    return '"%s"' % path if any(c.isspace() for c in path) else path
+
+
 def _installer(clone):
-    """``<py> <clone>/project-architect-3.0/pa_install.py`` with forward slashes."""
+    """``<py> <clone>/project-architect-3.0/pa_install.py`` with forward slashes, each a shell word."""
     import sys as _sys
     py = _sys.executable.replace("\\", "/")
-    return "%s %s/project-architect-3.0/pa_install.py" % (py, clone.replace("\\", "/"))
+    return "%s %s" % (_word(py), _word("%s/project-architect-3.0/pa_install.py" % clone.replace("\\", "/")))
 
 
 def _wrapper_cmd(root):
@@ -1241,7 +1246,7 @@ def _wrapper_cmd(root):
             py = str(doc.get("python") or "")
     except (OSError, ValueError):
         pass
-    return "%s tools/pa3_update.py" % (py or _sys.executable).replace("\\", "/")
+    return "%s tools/pa3_update.py" % _word((py or _sys.executable).replace("\\", "/"))
 
 
 def _project_steps(clone, root, mode):
@@ -1253,7 +1258,7 @@ def _project_steps(clone, root, mode):
             return ("Upgrade: auto: before the first task run `%s` (one command, never chained); "
                     "then announce from %s/project-architect-3.0/CHANGES.md." % (wrap, clone_fwd))
         return "Say `update pa3` to run `%s`, then restart." % wrap
-    cmd = "%s --project %s --yes" % (_installer(clone), str(root).replace("\\", "/"))
+    cmd = "%s --project %s --yes" % (_installer(clone), _word(str(root).replace("\\", "/")))
     if mode == "auto":
         return ("Upgrade: auto: before the first task run `%s` once (this project predates "
                 "tools/pa3_update.py); then announce from %s/project-architect-3.0/CHANGES.md."
@@ -1272,7 +1277,7 @@ def _update_steps(clone, root, mode):
     clone_fwd = clone.replace("\\", "/")
     inst = _installer(clone)
     return ("Say `update pa3` to run `git -C %s pull --ff-only` and `%s --root --yes`, "
-            "then restart." % (clone_fwd, inst))
+            "then restart." % (_word(clone_fwd), inst))
 
 
 def _record_behind(inp, cfg):
@@ -1326,7 +1331,7 @@ def _record_behind(inp, cfg):
             return None
         if r.returncode != 0:
             return None
-    cmd = "%s --project %s --yes" % (_installer(clone), str(root).replace("\\", "/"))
+    cmd = "%s --project %s --yes" % (_installer(clone), _word(str(root).replace("\\", "/")))
     if _wrapper_cmd(root):                                  # T20: the wrapper texts
         steps = _project_steps(clone, root, _upgrade_mode(root))
     elif _upgrade_mode(root) == "auto":
@@ -1361,8 +1366,9 @@ def _agent_not_loaded(inp):
         import sys as _sys
         py = _sys.executable.replace("\\", "/")
         clone = paths.package_clone_dir().replace("\\", "/")
-        line += (" (the file has CRLF line endings); run %s %s/project-architect-3.0/pa_install.py"
-                 " --project %s --yes, then restart." % (py, clone, str(root).replace("\\", "/")))
+        line += (" (the file has CRLF line endings); run %s %s --project %s --yes, then restart."
+                 % (_word(py), _word(clone + "/project-architect-3.0/pa_install.py"),
+                    _word(str(root).replace("\\", "/"))))
     return line
 
 

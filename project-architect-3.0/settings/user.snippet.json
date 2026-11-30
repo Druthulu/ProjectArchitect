@@ -41,7 +41,7 @@
 
   "statusLine": {
     "type": "command",
-    "command": "\"{{PY_EXE}}\" -I -X utf8 {{PA3}}/pa_statusline.py",
+    "command": "\"{{PY_EXE}}\" -I -X utf8 \"{{PA3}}/pa_statusline.py\"",
     "refreshInterval": 5
   },
 
@@ -49,14 +49,14 @@
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 {{PA3}}/pa_hook.py session_start", "timeout": 15 }
+          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 \"{{PA3}}/pa_hook.py\" session_start", "timeout": 15 }
         ]
       }
     ],
     "UserPromptSubmit": [
       {
         "hooks": [
-          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 {{PA3}}/pa_hook.py user_prompt_submit", "timeout": 5 }
+          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 \"{{PA3}}/pa_hook.py\" user_prompt_submit", "timeout": 5 }
         ]
       }
     ],
@@ -64,42 +64,42 @@
       {
         "matcher": "Read|Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell",
         "hooks": [
-          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 {{PA3}}/pa_hook.py pre_tool_use", "timeout": 5 }
+          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 \"{{PA3}}/pa_hook.py\" pre_tool_use", "timeout": 5 }
         ]
       }
     ],
     "PostToolUse": [
       {
         "hooks": [
-          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 {{PA3}}/pa_hook.py post_tool_use", "timeout": 5, "statusMessage": "pa ledger" }
+          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 \"{{PA3}}/pa_hook.py\" post_tool_use", "timeout": 5, "statusMessage": "pa ledger" }
         ]
       }
     ],
     "SubagentStart": [
       {
         "hooks": [
-          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 {{PA3}}/pa_hook.py subagent_start", "timeout": 5 }
+          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 \"{{PA3}}/pa_hook.py\" subagent_start", "timeout": 5 }
         ]
       }
     ],
     "SubagentStop": [
       {
         "hooks": [
-          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 {{PA3}}/pa_hook.py subagent_stop", "timeout": 20 }
+          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 \"{{PA3}}/pa_hook.py\" subagent_stop", "timeout": 20 }
         ]
       }
     ],
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 {{PA3}}/pa_hook.py stop", "timeout": 10 }
+          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 \"{{PA3}}/pa_hook.py\" stop", "timeout": 10 }
         ]
       }
     ],
     "StopFailure": [
       {
         "hooks": [
-          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 {{PA3}}/pa_hook.py stop_failure", "timeout": 5 }
+          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 \"{{PA3}}/pa_hook.py\" stop_failure", "timeout": 5 }
         ]
       }
     ],
@@ -107,21 +107,21 @@
       {
         "matcher": "idle_prompt|permission_prompt|agent_needs_input|elicitation_dialog",
         "hooks": [
-          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 {{PA3}}/pa_hook.py notification", "timeout": 5 }
+          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 \"{{PA3}}/pa_hook.py\" notification", "timeout": 5 }
         ]
       }
     ],
     "PostModelSwitch": [
       {
         "hooks": [
-          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 {{PA3}}/pa_hook.py model_switch", "timeout": 5 }
+          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 \"{{PA3}}/pa_hook.py\" model_switch", "timeout": 5 }
         ]
       }
     ],
     "SessionEnd": [
       {
         "hooks": [
-          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 {{PA3}}/pa_hook.py session_end", "timeout": 20 }
+          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 \"{{PA3}}/pa_hook.py\" session_end", "timeout": 20 }
         ]
       }
     ]

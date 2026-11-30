@@ -2,6 +2,19 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.33.4 — A user folder with a space works, and long plans open in the plan view
+
+- On Windows, a user folder whose name has a space or an accented letter (`C:/Users/Jéan Dupont`) broke PA3. Updates
+  stopped after their second step but said they were done, so the project stayed on its old version. Hooks failed on
+  every tool call, and some of Claude's plan changes and the phase close were refused. Now updates run to the end,
+  hook and statusline commands quote their paths, and those commands are accepted. A project left behind by this
+  catches up at its next start. Nothing changes for a folder without a space.
+- A plan with many long lines (none over the plan view's 4,096-character limit) could still be too heavy for the plan
+  view. It then fell back to a pane and a picker. The plan view's copy is now wrapped until it fits, so such plans open
+  in the plan view. The plan itself stays as written.
+- The planner now knows that tasks run one at a time, and that a task marked for review holds the next one until you
+  answer. A plan no longer promises work going on behind such a stop.
+
 ## 3.33.3 — A coder that outlives its expert stays the task's
 
 - When a task's expert is replaced while one of its coders still works (the expert went cold during a long wait, or

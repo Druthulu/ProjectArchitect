@@ -1049,7 +1049,7 @@ def skill_text(env, rules=None, text=None):
             text = fh.read()
     if rules is None:
         rules = project_rules(env)
-    return _fill(text, {"PY": env.py_exe, "PROJECT_RULES": rules})
+    return _fill(text, {"PY": sm.shell_word(env.py_exe), "PROJECT_RULES": rules})   # 3.33.4: a command's first word
 
 
 def _pruned_files(env, rel):
@@ -1114,7 +1114,8 @@ def copy_files(env):
     """P3: agents, skill, commands, tools, templates, rules, cookbook, docs."""
     mark = env.man.mark()
     pkg = env.pkg
-    fill_py = lambda text: _fill(text, {"PY": env.py_exe})               # noqa: E731
+    # 3.33.4 (GitHub #23): `{{PY}}` starts a command (`!` lines, allowed-tools rules): one shell word
+    fill_py = lambda text: _fill(text, {"PY": sm.shell_word(env.py_exe)})               # noqa: E731
     rules = project_rules(env)              # section 11, read before the legacy prune below
     up = managed.Refresh(env)               # the prior record, loaded once (T8)
     up.rules = rules                        # past skill versions are filled with it (T15)

@@ -209,11 +209,11 @@ class RootWindowsTest(unittest.TestCase):
         for event, action in sorted(PA_EVENTS.items()):
             entries = hook_entries(self.merged, event)
             commands = [e["command"] for _m, e in entries]
-            wanted = [c for c in commands if c.endswith("pa_hook.py " + action)]
+            wanted = [c for c in commands if c.endswith('pa_hook.py" ' + action)]
             self.assertEqual(len(wanted), 1, "%s: %r" % (event, commands))
             cmd = wanted[0]
             self.assertTrue(cmd.startswith('"%s" -I -X utf8 ' % self.py), cmd)
-            self.assertIn(self.pa3.replace("\\", "/") + "/pa_hook.py", cmd)
+            self.assertIn('"%s/pa_hook.py"' % self.pa3.replace("\\", "/"), cmd)   # 3.33.4: quoted (GitHub #23)
             self.assertEqual(entries[0][1]["type"], "command")
 
     def test_quoted_interpreter_exists_on_this_machine(self):
@@ -228,7 +228,7 @@ class RootWindowsTest(unittest.TestCase):
     def test_statusline_points_at_the_installed_renderer(self):
         cmd = self.merged["statusLine"]["command"]
         self.assertTrue(cmd.startswith('"%s" -I -X utf8 ' % self.py), cmd)
-        self.assertTrue(cmd.endswith(self.pa3.replace("\\", "/") + "/pa_statusline.py"), cmd)
+        self.assertTrue(cmd.endswith('"%s/pa_statusline.py"' % self.pa3.replace("\\", "/")), cmd)
 
     def test_old_statusline_kept_as_pa2(self):
         pa2 = os.path.join(self.cfg, "statusline.sh.pa2")
@@ -293,11 +293,11 @@ class RootWindowsTest(unittest.TestCase):
             text = fh.read()
         from pa import __version__
         self.assertIn("version: %s" % __version__, text)
-        self.assertEqual(text.splitlines()[0], "version: 3.33.3")  # I11
+        self.assertEqual(text.splitlines()[0], "version: 3.33.4")  # I11
         self.assertRegex(text, r"git: [0-9a-f]{6,40}")
 
     def test_version_parse_forms_and_fallback(self):
-        """I11: ``pa.__version__`` reads a bare or ``version:`` first line, else ``3.33.3``."""
+        """I11: ``pa.__version__`` reads a bare or ``version:`` first line, else ``3.33.4``."""
         import pa
         self.assertEqual(pa.parse_version("3.11\n"), "3.11")
         self.assertEqual(pa.parse_version("version: 3.12\ngit: abc\n"), "3.12")
@@ -320,8 +320,8 @@ class RootWindowsTest(unittest.TestCase):
                                   text=True, check=True).stdout.strip()
         self.assertEqual(ver("3.12\n"), "3.12")
         self.assertEqual(ver("version: 3.15.3\ngit: abc\n"), "3.15.3")
-        self.assertEqual(ver(None), "3.33.3")
-        self.assertEqual(ver("garbage: x\n"), "3.33.3")
+        self.assertEqual(ver(None), "3.33.4")
+        self.assertEqual(ver("garbage: x\n"), "3.33.4")
 
     def test_ledger_has_every_table(self):
         conn = db.connect(os.path.join(self.ledger, "ledger.sqlite"), create=False)
@@ -690,7 +690,7 @@ class DryRunTest(unittest.TestCase):
     def test_plan_names_every_hook_command_and_key_change(self):
         self.assertIn("dry run -- nothing was written", self.out)
         for action in PA_EVENTS.values():
-            self.assertIn("pa_hook.py " + action, self.out)
+            self.assertIn('pa_hook.py" ' + action, self.out)
         self.assertIn("-I -X utf8", self.out)
         self.assertIn("~ todoFeatureEnabled", self.out)
         self.assertIn("+ env", self.out)
@@ -730,7 +730,7 @@ class SwitchesTest(unittest.TestCase):
         merged = self.merged()
         self.assertEqual(merged["statusLine"], read_json(WIN_FIXTURE)["statusLine"])
         self.assertFalse(os.path.exists(os.path.join(self.cfg, "statusline.sh.pa2")))
-        self.assertIn("pa_hook.py session_start", json.dumps(merged))
+        self.assertIn('pa_hook.py\\" session_start', json.dumps(merged))
 
     def test_flags_pre_answer_the_config_prompts(self):
         rc, out = run_install(["--root", "--config-dir", self.cfg, "--pa3-dir", self.pa3,
@@ -1011,6 +1011,26 @@ class SettingsMergeTest(unittest.TestCase):
     def test_protected_keys_raise(self):
         self.assertRaises(sm.MergeError, sm.merge, {}, {"model": "x"})
         self.assertRaises(sm.MergeError, sm.merge, {}, {"modelSettings": {}})
+
+    def test_commands_split_right_with_spaces_in_both_paths(self):
+        """3.33.4 (GitHub #23): a profile path with a space and a non-ASCII letter; a shell reads the interpreter and
+        the script as one word each, in all 11 hook commands and the statusline."""
+        import shlex
+        py, pa3 = "C:/Users/Jéan Dupont/AppData/Local/Programs/Python/Python314/python.exe", "C:/Users/Jéan Dupont/.claude/pa3"
+        snippet = sm.fill(sm.load_snippet(), py, pa3)
+        commands = [h["command"] for entries in snippet["hooks"].values() for e in entries for h in e["hooks"]]
+        commands.append(snippet["statusLine"]["command"])
+        self.assertEqual(len(commands), 12)
+        for cmd in commands:
+            words = shlex.split(cmd)
+            self.assertEqual(words[:4], [py, "-I", "-X", "utf8"], cmd)
+            self.assertIn(words[4], (pa3 + "/pa_hook.py", pa3 + "/pa_statusline.py"), cmd)
+            self.assertIsNotNone(sm.pa_action(cmd), cmd)
+        # the `update pa3` allow rule matches the command as Claude writes it: quoted only for a path with a space
+        self.assertIn('Bash("%s" tools/pa3_update.py)' % py, snippet["permissions"]["allow"])
+        plain = sm.fill(sm.load_snippet(), "C:/Py/python.exe", "C:/h/.claude/pa3")
+        self.assertIn("Bash(C:/Py/python.exe tools/pa3_update.py)", plain["permissions"]["allow"])
+        self.assertEqual(sm.shell_word("/usr/bin/python3"), "/usr/bin/python3")
 
     def test_pa_action_and_retired_token(self):
         self.assertEqual(sm.pa_action('"py" -I -X utf8 /p/pa_hook.py subagent_stop'),

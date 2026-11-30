@@ -261,8 +261,11 @@ def start_run(root, repair, why):
     if _SPAWNER is not None:
         _SPAWNER(argv, root)
         return True
+    # 3.33.4 (GitHub #23): in Python's UTF-8 mode, inherited by the run and its installer steps: a discarded or piped
+    # stdout on Windows is the ANSI code page, and a profile path's letter outside it broke the run after step 2.
+    # Set here, in the machine install, so a project whose own pa3_update.py predates the fix heals too.
     kwargs = {"cwd": root, "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
-              "stderr": subprocess.DEVNULL, "close_fds": True}
+              "stderr": subprocess.DEVNULL, "close_fds": True, "env": dict(os.environ, PYTHONUTF8="1")}
     if os.name == "nt":
         # a hidden console its children inherit (DETACHED_PROCESS overrode CREATE_NO_WINDOW: the installer it
         # starts opened a visible python window)

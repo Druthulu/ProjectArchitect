@@ -495,7 +495,7 @@ FILE_RULE_RE = re.compile(r"(Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob|LS
 HOOK_EVENTS = ("SessionStart", "PreToolUse", "PostToolUse", "Stop", "SessionEnd")
 # 3.30.1: the judge, in the coder's own settings only (pa/hooks/permission_request.py); its 150 s judge fits.
 PERM_HOOK = {"PermissionRequest": [{"hooks": [{"type": "command", "timeout": 180,
-                                               "command": "\"{{PY_EXE}}\" -I -X utf8 {{PA3}}/pa_hook.py permission_request"}]}]}
+                                               "command": "\"{{PY_EXE}}\" -I -X utf8 \"{{PA3}}/pa_hook.py\" permission_request"}]}]}
 FENCE = {"blockReadsOutsideWorkingDirectories": True}
 EXT_WINDOW = "1000000"      # the context window Claude Code is told for an external model (child_settings)
 EXT_MAX_OUTPUT = "65536"    # output per request (Claude Code's default is 32000): room for max effort's reasoning
