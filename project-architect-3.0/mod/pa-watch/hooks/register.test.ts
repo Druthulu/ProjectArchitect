@@ -1014,6 +1014,47 @@ describe('background shells (3.28.1 T15)', () => {
     await $.turn.start({ text: '', turnId: 'U2' })
     expect(Object.keys(shells(m))).toEqual(['C3'])
   })
+
+  test('3.33.5: records another process started (or a mod before 3.33.5) go at the next turn\'s start; this process\'s stay', async ($, on) => {
+    mock.clock(on)
+    const old = JSON.stringify({
+      C8: [{ id: 'bcswowin1', name: 'loop.sh', at: 1, type: 'pa-coder' }],
+      C9: [{ id: 'q1', name: 'make', at: 2, type: 'pa-coder', proc: 'S0-1' }],
+    })
+    const m = world(on, { [`${ROOT}/.claude/pa.json`]: ON, [SHELLS]: old }, {}, LIST)
+    on('tool.call', { tool: 'Bash' }, async () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b5' } }) as never)
+    on('turn.start', async ($, e) => ({ turnId: e.turnId }))
+    await $.session.start(START)
+    await $.tool.call({ tool: 'Bash', command: 'bash .run/3.45/t22/c18/loop.sh 3 region', run_in_background: true, agentId: 'C1' } as never)
+    expect(Object.keys(shells(m))).toEqual(['C8', 'C9', 'C1'])
+    await $.turn.start({ text: '', turnId: 'U1' })
+    expect(Object.entries(shells(m)).map(([a, l]) => [a, l.map(s => [s.id, s.name])])).toEqual([['C1', [['b5', 'loop.sh']]]])
+  })
+
+  test('3.33.5: a final hand-back drops its agent\'s live shells once it is listed completed; a WAITING: shell one and a resumed agent keep theirs', async ($, on) => {
+    mock.clock(on)
+    const list = ['C1', 'C2', 'C3'].map(id => ({ id, description: 'T22.c15', type: 'pa-coder', status: 'running', parentId: 'E1' }))
+    const m = world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {}, list as Row[])
+    let n = 0
+    on('tool.call', { tool: 'Bash' }, async () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: `h${String(n += 1)}` } }) as never)
+    on('tool.call', { tool: 'SubagentHandback' }, async () => ({ result: { success: true } }) as never)
+    on('turn.start', async ($, e) => ({ turnId: e.turnId }))
+    await $.session.start(START)
+    for (const agentId of ['C1', 'C2', 'C3']) {
+      await $.tool.call({ tool: 'Bash', command: 'bash .run/3.45/t22/c15/loop.sh 22 31 shared', run_in_background: true, agentId } as never)
+    }
+    await $.tool.call({ tool: 'SubagentHandback', message: 'blocked — the kill was denied, chunk 23 is still running', agentId: 'C1' } as never)
+    await $.tool.call({ tool: 'SubagentHandback', message: 'WAITING: shell loop.sh (chunks 22-31)', agentId: 'C2' } as never)
+    await $.tool.call({ tool: 'SubagentHandback', message: 'done', agentId: 'C3' } as never)
+    await $.tool.call({ tool: 'Bash', command: 'git status', agentId: 'C3' } as never) // resumed: at work again
+    await $.turn.start({ text: '', turnId: 'U1' })
+    expect(Object.keys(shells(m))).toEqual(['C1', 'C2', 'C3']) // a held hand-back: still listed running
+    for (const a of list) {
+      a.status = 'completed'
+    }
+    await $.turn.start({ text: '', turnId: 'U2' })
+    expect(Object.keys(shells(m))).toEqual(['C2', 'C3'])
+  })
 })
 
 // 3.29.9: the router's display trim: the watcher answers the router's `pa-trim` compaction of the main conversation with

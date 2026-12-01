@@ -78,8 +78,8 @@ const quiet = (): undefined => undefined
  * SHELLS_FILE, shellsOf): `{ <agentId>: [{ id, name, at, type, exit?, moved? }] }`, from the call to its completion notice;
  * 3.32.1 T3: `moved` when Claude Code pushed a foreground call into the background at its time limit; 3.32.11 T2:
  * `ended` (ms) beside a failed shell's `exit`: the band drops its red row 2 minutes after it; 3.32.17: a stopped agent's
- * records go at the next turn's start (shellsPrune). */
-type ShellRec = { id: string; name: string; at: number; type: string; exit?: number; ended?: number; moved?: boolean }
+ * records go at the next turn's start (shellsPrune); 3.33.5: `proc`, the Claude Code process that started it (procOf). */
+type ShellRec = { id: string; name: string; at: number; type: string; exit?: number; ended?: number; moved?: boolean; proc?: string }
 let shellsChain: Promise<unknown> = Promise.resolve() // one read-modify-write at a time
 /** A shell's name: the last script-like token's basename (`bake_rest.sh`), else the last command's first word; 3.3 T7:
  * a `pa_ext.py run` is `external <stem>`, its brief's basename without the extension (`external T4.c1`). 3.32.8: the
@@ -131,12 +131,34 @@ const shellsEdit = async ($: Pick<EngineInterface, 'fs' | 'session'>, f: (s: Rec
  * shells and no completion notice comes for them (bfm, 2026-11-13: a stopped coder's `type_census.py` stayed on the
  * status line 13 hours, under every later task). */
 const STOPPED: ReadonlySet<string> = new Set(['killed', 'failed'])
-const shellsPrune = async ($: Pick<EngineInterface, 'fs' | 'session' | 'agent'>): Promise<void> => {
-  const stopped = new Set((await $.agent.list().catch(() => [])).filter(a => STOPPED.has(a.status)).map(a => a.id))
-  if (stopped.size > 0) {
-    await shellsEdit($, s => (Object.keys(s).some(a => stopped.has(a))
-      ? Object.fromEntries(Object.entries(s).filter(([a]) => !stopped.has(a))) : null))
+/** 3.33.5: the agents whose last call was a hand-back other than `WAITING: shell` (bfm, 2026-12-01: T22's c15, stopped,
+ * handed back "blocked" first, so listed `completed`; Claude Code killed its shell 24 s later and no notice came: its row
+ * stayed 2.5 days). Once listed `completed`, its hand-back is delivered and nothing of its runs on. */
+const handed = new Set<string>()
+const WAITING_SHELL = /^\s*WAITING:\s*shell\b/i
+/** 3.33.5: this Claude Code process's token (PA_WATCH_PROC; pa's PA_MOD_PROC is pa's own): kept in the process's
+ * environment, so a lost hooks worker keeps it. A shell's notice reaches only the process that started it, so a record
+ * of another process (or of a mod before 3.33.5, which loads only at a start) can never clear: it goes. */
+let procTok = ''
+const procOf = async ($: Pick<EngineInterface, 'env' | 'session' | 'clock'>): Promise<string> => {
+  const env = (await $.env.get('PA_WATCH_PROC').catch(() => undefined)) ?? ''
+  if (env !== '') {
+    procTok = env
+    return env
   }
+  if (procTok === '') {
+    procTok = `${(await $.session.id()).slice(0, 8)}-${String(await $.clock.now())}`
+  }
+  await $.env.set('PA_WATCH_PROC', procTok).catch(quiet)
+  return procTok
+}
+const shellsPrune = async ($: Pick<EngineInterface, 'fs' | 'session' | 'agent' | 'env' | 'clock'>): Promise<void> => {
+  const list = await $.agent.list().catch(() => [])
+  const gone = new Set(list.filter(a => STOPPED.has(a.status) || (a.status === 'completed' && handed.has(a.id))).map(a => a.id))
+  const proc = await procOf($)
+  const keep = (a: string, x: ShellRec): boolean => !gone.has(a) && x.proc === proc
+  await shellsEdit($, s => (Object.entries(s).some(([a, l]) => l.some(x => !keep(a, x)))
+    ? Object.fromEntries(Object.entries(s).map(([a, l]) => [a, l.filter(x => keep(a, x))])) : null))
 }
 
 /** 3.32.1 T5: each helper's parent, `.run/mod/<sid>/parents.json` (pa loop.ts PARENTS_FILE, parentsOf): `{ <child>: <parent> }`,
@@ -522,6 +544,12 @@ export const register: Register = on => {
       if (me !== undefined) {
         me.planning = planningAfter(me.planning === true, e.tool, args) // the Skill line before, the plan line in planning
       }
+      // 3.33.5: a final hand-back marks its agent for shellsPrune; any other call (a resumed agent at work) lifts it.
+      if (e.tool === HANDBACK && !WAITING_SHELL.test(String(args['message'] ?? ''))) {
+        handed.add(e.agentId)
+      } else {
+        handed.delete(e.agentId)
+      }
       const f0 = factsOf(e.agentId)
       // T5c: the last three steps, `Tool short-arg`, into the facts file at once (the step's own write came before its calls).
       const steps = e.tool === HANDBACK ? f0.steps : [...f0.steps, `${e.tool} ${argLine(args, 60)}`.trim()].slice(-3)
@@ -546,7 +574,7 @@ export const register: Register = on => {
         if (id !== '') {
           const agent = e.agentId
           const type = f.type !== '' ? f.type : ((await $.agent.list().catch(() => [])).find(a => a.id === agent)?.type ?? '')
-          const rec: ShellRec = { id, name: shellName(String(args['command'] ?? '')), at: Date.now(), type, ...(bg ? {} : { moved: true }) }
+          const rec: ShellRec = { id, name: shellName(String(args['command'] ?? '')), at: Date.now(), type, ...(bg ? {} : { moved: true }), proc: await procOf($) }
           await shellsEdit($, s => ({ ...s, [agent]: [...(s[agent] ?? []).filter(x => x.id !== id), rec] }))
         }
         // 3.32.20: the files the command changed (Claude Code's `bashEditDiff`), one card (edit.bashEditOf).
@@ -645,6 +673,7 @@ export const register: Register = on => {
   })
 
   // 3.32.17: each turn's start drops the shell records of stopped agents (shellsPrune); by then the list shows the stop.
+  // 3.33.5: and those of an agent whose final hand-back was delivered, and those another Claude Code process started.
   on('turn.start', async ($, e, next) => {
     const r = await next(e)
     if (await read($, activeAtom).catch(() => false)) {

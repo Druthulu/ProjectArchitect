@@ -2,6 +2,14 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.33.5 — No old shell lines on the statusline
+
+- A shell line could stay on the statusline long after its shell had ended (bfm: `shell loop.sh · running 2d12h ·
+  coder waiting`, from a coder stopped two days before). It happened when a coder handed back while its shell still
+  ran: Claude Code then ended the shell and sent no notice, and nothing cleared the line, not even a restart. Now the
+  line goes once the coder's report is delivered, and every line from before a restart of Claude Code goes at the
+  first turn after it. A coder that says it waits on its shell keeps its line until the shell ends, as before.
+
 ## 3.33.4 — A user folder with a space works, and long plans open in the plan view
 
 - On Windows, a user folder whose name has a space or an accented letter (`C:/Users/Jéan Dupont`) broke PA3. Updates
