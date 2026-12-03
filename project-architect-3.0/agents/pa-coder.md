@@ -1,7 +1,7 @@
 ---
 name: pa-coder
 role: coder
-version: 3.34.11
+version: 3.34.12
 description: Edit-build-test loop for one briefed change. Commits when green. Returns a plain report. Default coder.
 model: claude-opus-5-5[1m]
 effort: medium
@@ -41,7 +41,7 @@ back your report. A run expected to take more than about 10 minutes runs under P
 --log <file> --estimate <seconds> -- <command>`: it writes the output to the log, stops a run that stalls (never one
 that only runs long), and shows progress on the statusline; when the work has a count, the script prints
 `PROGRESS: <what> <n>/<m>` or `PROGRESS: <count> <unit> left` lines. That holds for a script you start again too: if it prints no `PROGRESS:` line,
-add one per step of its count first. The call's description is the run's title on the statusline: say what the run
+add one per step of its count first. Nested work (batches of keys) prints both counts, each with its own word (`PROGRESS: batches 2/7`, `PROGRESS: keys 41/187`), the inner one at least every few minutes; when the inner work writes its own output file, its `PROGRESS:` lines go into the guard's log too. A background shell's output file ends with Claude Code's own `[exited with code N]` line: the command's last line is the one before it. The call's description is the run's title on the statusline: say what the run
 does. End a background command with the step whose exit matters: a trailing count such as `grep -c` (exit 1
 when it counts 0) gets `|| true`, so a count of 0 doesn't read as a failure. A command that can wait for input or never ends (an interpreter with no script, a server, a watcher)
 never runs in the foreground: Claude Code keeps it running after the time limit, and while it runs your report can't

@@ -2385,6 +2385,21 @@ Milestone: the levers are off — verified by: python -m unittest discover tests
         shells = self._guarded("run.sh", None, rel="unused", guard=None, log=None, out=out)
         self.assertRegex(shells[0], r"· running 2m 0[4-6]s · chunk 3/9 · ~10m left · 2\.0 cores · coder waiting$")
 
+    def test_nested_counts_show_the_outer_and_inner_level(self):
+        """3.34.4 (bfm: `batches 0/3 · ~18h32m left` for hours): two or more levels show the outermost and the
+        innermost; one level reads as before."""
+        status = {"v": 1, "state": "running", "cores": 13.5, "eta_s": 4000,
+                  "progress": {"text": "keys 41/187", "n": 41, "m": 187},
+                  "levels": [{"label": "batches", "text": "batches 0/3", "n": 0, "m": 3},
+                             {"label": "keys", "text": "keys 41/187", "n": 41, "m": 187}]}
+        shells = self._guarded("loop.sh", status)
+        self.assertRegex(shells[0], r"· running 2m 0[4-6]s · batches 0/3 · keys 41/187 · ~1h06m left · 13\.5 cores · "
+                                    r"coder waiting$")
+        status["levels"] = status["levels"][:1]
+        status["progress"] = {"text": "batches 0/3", "n": 0, "m": 3}
+        shells = self._guarded("loop.sh", status)
+        self.assertRegex(shells[0], r"· running 2m 0[4-6]s · batches 0/3 · ~1h06m left · 13\.5 cores · coder waiting$")
+
     def test_a_guarded_shell_under_a_minute_left_reads_lt_1m(self):
         """3.34: under a minute left reads `<1m left`, never `~0m left` (the end-to-end check's row)."""
         shells = self._guarded("work.py", {"v": 1, "state": "running", "cores": 0.0, "eta_s": 58,

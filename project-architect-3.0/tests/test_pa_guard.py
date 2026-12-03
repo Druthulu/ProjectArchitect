@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(PKG, "tools"))
 import pa_guard as G  # noqa: E402
 
 FIELDS = {"v", "cmd", "log", "pid", "started", "estimate", "updated", "state", "rc", "cores", "log_bytes",
-          "progress", "eta_s", "eta_basis", "last_line", "ended", "reason"}
+          "progress", "levels", "eta_s", "eta_basis", "last_line", "ended", "reason"}
 
 
 class ParseTest(unittest.TestCase):
@@ -62,6 +62,46 @@ class EtaTest(unittest.TestCase):
     def test_no_pace_falls_back(self):
         pts = [{"at": 0, "n": 5, "m": 10, "left": None}, {"at": 120, "n": 5, "m": 10, "left": None}]
         self.assertEqual(G.compute_eta(pts, 600, 100), (500, "estimate"))
+
+    def test_nested_pace_from_the_overall_fraction(self):
+        """3.34.4 (bfm: `batches 0/3` and 18 h of estimate): the inner count's pace gives the time left."""
+        fr = [{"at": 0, "f": 0.10}, {"at": 600, "f": 0.15}]            # 5 % in 10 min
+        self.assertEqual(G.compute_eta([], 99999, 600, fr), (10200, "progress"))  # 85 % at 0.5 %/min
+        self.assertEqual(G.compute_eta([], 600, 100, fr[:1]), (500, "estimate"))
+
+
+class LevelTest(unittest.TestCase):
+    """3.34.4: nested PROGRESS counts, a level per label, outermost first."""
+
+    def test_labels(self):
+        self.assertEqual(G.parse_progress("PROGRESS: batches 2/7")["label"], "batches")
+        self.assertEqual(G.parse_progress("PROGRESS: keys: 41/187")["label"], "keys")
+        self.assertEqual(G.parse_progress("PROGRESS: 3/9 files")["label"], "files")
+        self.assertEqual(G.parse_progress("PROGRESS: 300 rows left")["label"], "rows")
+        self.assertEqual(G.parse_progress("PROGRESS: warming up")["label"], "")
+
+    def test_levels_and_fraction(self):
+        levels = []
+        for line in ("PROGRESS: batches 1/4", "PROGRESS: keys 50/100"):
+            G.take_level(levels, G.parse_progress(line))
+        self.assertEqual([lv["label"] for lv in levels], ["batches", "keys"])
+        self.assertAlmostEqual(G.overall_fraction(levels), 1.5 / 4)
+        G.take_level(levels, G.parse_progress("PROGRESS: keys 100/100"))
+        self.assertAlmostEqual(G.overall_fraction(levels), 2.0 / 4)
+        # the outer count moves: the finished inner count is cleared until it prints again
+        G.take_level(levels, G.parse_progress("PROGRESS: batches 2/4"))
+        self.assertIsNone(levels[1]["n"])
+        self.assertIsNone(G.overall_fraction(levels))                   # one counted level: no nested fraction
+        G.take_level(levels, G.parse_progress("PROGRESS: keys 10/200"))
+        self.assertAlmostEqual(G.overall_fraction(levels), 2.05 / 4)
+        self.assertIsNone(G.overall_fraction(levels[:1]))
+
+    def test_at_most_three_levels(self):
+        levels = []
+        for line in ("PROGRESS: a 1/2", "PROGRESS: b 1/2", "PROGRESS: c 1/2", "PROGRESS: d 1/2"):
+            G.take_level(levels, G.parse_progress(line))
+        self.assertEqual([lv["label"] for lv in levels], ["a", "b", "c"])
+        self.assertAlmostEqual(G.overall_fraction(levels), (1 + (1 + 0.5) / 2) / 2)
 
 
 class RunTest(unittest.TestCase):
@@ -127,6 +167,16 @@ class RunTest(unittest.TestCase):
         self.assertEqual((st["progress"]["n"], st["progress"]["m"]), (2, 10))
         self.assertEqual(st["progress"]["text"], "2/10 files")
         self.assertIsNotNone(st["progress"]["at"])
+
+    def test_nested_levels_in_status(self):
+        """3.34.4: a run printing two counts keeps both, outermost first, in the status file's `levels`."""
+        code = ("import time\nfor b in range(2):\n    print('PROGRESS: batches %d/2' % b)\n"
+                "    for k in range(3):\n        print('PROGRESS: keys %d/3' % k); time.sleep(0.15)\n"
+                "print('PROGRESS: batches 2/2')")
+        _, st, _ = self.guard(code, "--estimate", "60", "--sample", "0.2")
+        self.assertEqual([lv["label"] for lv in st["levels"]], ["batches"])      # keys cleared by the last batches line
+        self.assertEqual(st["levels"][0]["text"], "batches 2/2")
+        self.assertEqual(st["progress"]["label"], "batches")
 
     def test_stall(self):
         p, st, text = self.guard("import time; time.sleep(30)",

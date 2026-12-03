@@ -2242,6 +2242,10 @@ def _shell_lines(ctx, now, max_w, colors):
                 if guard:           # 3.34 (C3): the guard's status file
                     prog = guard.get("progress")
                     pieces = [_shell_text(prog.get("text")) if isinstance(prog, dict) else ""]   # 3.34.1: no last_line
+                    # 3.34.4 (bfm: `batches 0/3` for 18 h): nested counts show the outermost and the innermost level
+                    levels = [lv for lv in guard.get("levels") or [] if isinstance(lv, dict) and _text(lv.get("text"))]
+                    if len(levels) >= 2:
+                        pieces = [_shell_text(levels[0].get("text")), _shell_text(levels[-1].get("text"))]
                     eta = _num(guard.get("eta_s"), None)
                     if eta is not None:   # under a minute: "<1m", never "~0m"
                         pieces.append("~%s left" % fmt_elapsed(eta) if eta >= 60 else "<1m left")

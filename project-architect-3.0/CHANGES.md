@@ -2,6 +2,14 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.34.4 — Long nested runs show both counts
+
+- A long run that works through batches of items now shows both counts on its statusline line, such as
+  `batches 0/3 · keys 41/187`, and its time left follows the finer count, so it gets a real estimate within minutes
+  instead of hours of guessing. Experts and coders print both counts for such runs from now on.
+- Experts and coders no longer mistake Claude Code's closing `[exited with code 0]` line for the last thing a script
+  printed.
+
 ## 3.34.3 — Every long run's line shows its progress
 
 - A long run's statusline line now shows its progress, time left and processor use when its command builds the log
