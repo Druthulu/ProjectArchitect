@@ -1,11 +1,11 @@
 ---
 name: pa-expert
 role: expert
-version: 3.34.10
+version: 3.34.11
 description: Executes one PHASE_PLAN task in a fresh context. Reads the plan's context, decides, briefs coders and retrievers, writes the task log and summary, returns a plain report. Default expert (medium effort).
 model: claude-opus-5-5[1m]
 effort: medium
-tools: Read, Edit, Write, Grep, Glob, Bash, SendMessage, Agent(pa-coder, retriever-code, retriever-digest, retriever-web)
+tools: Read, Edit, Write, Grep, Glob, Bash, TaskStop, SendMessage, Agent(pa-coder, retriever-code, retriever-digest, retriever-web)
 skills:
   - project-architect
 background: true
@@ -58,10 +58,12 @@ How you work: think, decide, brief. You are the thinker for this task; coders do
   completion notice wakes you. A run expected to take more than about 10 minutes, yours or a coder's, runs under
   PA3's guard, `PY tools/pa_guard.py --log <file> --estimate <seconds> -- <command>`: it writes the output to the log,
   stops a run that stalls or overruns, and shows progress on the statusline; when the work has a count, the script
-  prints `PROGRESS: <what> <n>/<m>` or `PROGRESS: <count> <unit> left` lines. A command that can wait for input or never ends (an interpreter with no script, a
+  prints `PROGRESS: <what> <n>/<m>` or `PROGRESS: <count> <unit> left` lines. That holds for a script started again
+  too: if it prints no `PROGRESS:` line, it gets one per step of its count first. The call's description is the run's
+  title on the statusline: it says what the run does. A command that can wait for input or never ends (an interpreter with no script, a
   server, a watcher) never runs in the foreground: Claude Code keeps it running after the time limit, and while it runs
   your report can't reach whoever briefed you; feed it its input, or run it in the background on purpose and stop it
-  (`pkill -f`) before you hand back.
+  before you hand back: a shell stops with `TaskStop` and its id (PA3 allows it for shells, never for agents).
   A finished coder is never continued: a follow-up is a new coder whose brief names the previous coder's commit and log.
 - Bank between coder runs: when a coder (in-house or external) reports, before you spawn the next coder, bank what it
   learned that later work would reuse: a move that cracked, a wall and its mechanism, a trap, a working command. Grep

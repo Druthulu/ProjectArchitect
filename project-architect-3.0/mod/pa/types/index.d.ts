@@ -327,8 +327,9 @@ export type LoopState = {
 
 /** 3.28.1 T15: a background shell (Bash `run_in_background`) an agent started (`.run/mod/<sid>/shells.json`): Claude
  * Code's task id, its command's script or first word, its start (ms), the agent's type, and its exit code once it ended
- * badly (it stays listed, shown dead, until the agent reports). */
-export type Shell = { id: string; name: string; at: number; type: string; exit?: number; moved?: boolean }
+ * badly (it stays listed, shown dead, until the agent reports).
+ * 3.34.1: `desc`, the Bash call's description (the run's title), when it had one. */
+export type Shell = { id: string; name: string; at: number; type: string; exit?: number; moved?: boolean; desc?: string }
 
 /** The watcher's facts of one agent (`.run/mod/<sid>/agents/<id>.json`, 3.22 T8f), extended in 3.23 T5c with its type,
  * spawn description, parent, latest approach note (≤ 2 lines), its last three steps (`Tool short-arg`, oldest first)

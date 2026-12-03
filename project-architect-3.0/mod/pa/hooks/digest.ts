@@ -2,7 +2,8 @@
 // Claude with the running task, its expert and coders, and each one's latest approach note, from the watcher's facts
 // files (`.run/mod/<sid>/agents/<id>.json`, extended). Pure, no `$`. 3.23 T13d.c2: no tool steps (the feed block on the
 // message carries what the agents said).
-import type { AgentFacts, RunningAgent } from '../types'
+import type { AgentFacts, RunningAgent, Shell } from '../types'
+import { elapsedText } from './card'
 
 export const DIGEST_CAP = 800
 const NOTE_LINES = 2
@@ -38,6 +39,22 @@ export function idleNow(last: { id: string; hm: string } | null, next: string, h
     parts.push(`waiting on: ${holds.join(', ')}`)
   }
   return parts.join(' · ')
+}
+
+const SHELLS_SHOWN = 6
+
+/** 3.34.1: the note's `shells:` line, every running shell of the session (any agent's; running: no `exit`), oldest first:
+ * its title (`desc` less a trailing "in (the) background", else `name`), its id and elapsed time; at most 6, then `+N more`;
+ * '' when none runs. */
+export function shellsLine(shells: Readonly<Record<string, readonly Shell[]>>, now: number): string {
+  const live = Object.values(shells).flat().filter(s => s.exit === undefined).sort((a, b) => a.at - b.at || a.id.localeCompare(b.id))
+  if (live.length === 0) {
+    return ''
+  }
+  const title = (s: Shell): string => (s.desc ?? '').replace(/\s+in (the )?background\s*$/i, '').trim() || s.name
+  const shown = live.slice(0, SHELLS_SHOWN).map(s => `${oneLine(title(s), 80)} (${s.id}, ${elapsedText(now - s.at)})`)
+  const more = live.length > SHELLS_SHOWN ? ` · +${String(live.length - SHELLS_SHOWN)} more` : ''
+  return `shells: ${shown.join(' · ')}${more}`
 }
 
 /** One facts file's text as AgentFacts, or null when it does not parse. */

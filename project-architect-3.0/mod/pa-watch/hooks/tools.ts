@@ -171,13 +171,35 @@ export function requestBody(id: string, kind: string, caller: string, input: unk
   return JSON.stringify({ id, kind, caller, input, at }, null, 1)
 }
 
-/** The tool's answer to a queued request. */
-export function queuedReply(kind: string, id: string): string {
+/** The tool's answer to a queued request. 3.34.1: a release names the holds left after it (`left`, from loop.json at the
+ * call; undefined when unread): bfm 2026-12-02, Claude released `question` to resume work, missed `talk`, and nothing ran. */
+export function queuedReply(kind: string, id: string, left?: readonly string[]): string {
+  if (kind === 'release' && left !== undefined) {
+    return left.length === 0
+      ? `queued ${kind} ${id}; no hold is left after it; a message follows only if it is refused or changes the outcome — end your turn now`
+      : `queued ${kind} ${id}; holds left after it: ${left.join(', ')}; a message follows only if it is refused or changes the outcome — ` +
+        `release a hold left too if the work should go on, else end your turn now`
+  }
   return kind === 'topic'
     ? `queued ${kind} ${id}; no reply will follow`
     : QUIET_KINDS.includes(kind)
       ? `queued ${kind} ${id}; a message follows only if it is refused or changes the outcome — end your turn now`
       : `queued ${kind} ${id}; the answer arrives later as a message — end your turn now`
+}
+
+/** 3.34.1: the holds loop.json lists (`.run/mod/loop.json`, pa loop.ts LOOP_FILE), less the one released; undefined
+ * when the file can't be read. */
+export function holdsLeft(loopText: string | null, released: unknown): string[] | undefined {
+  if (loopText === null) {
+    return undefined
+  }
+  try {
+    const o = JSON.parse(loopText) as { holds?: unknown }
+    const holds = Array.isArray(o.holds) ? o.holds.filter((h): h is string => typeof h === 'string') : []
+    return holds.filter(h => h !== released)
+  } catch {
+    return undefined
+  }
 }
 
 /** A tool call's arguments in at most `n` characters, for the stream facts. */

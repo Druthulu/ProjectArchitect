@@ -38,7 +38,7 @@ import { parseCoderReturn } from './contract'
 import { clip, eventFile, isStale, PRUNE_DAYS, pruneArgv } from './debug'
 import { forwardRequest, handle, isLoopKind, type Land, noAnswer, parseRequest, type PendingRequest, pendingRequests, requestFile, retryRequests, RETRIEVE_TYPE, retrievePrompt } from './inbox'
 import { type Entry, entriesOf, ENTRIES_TOOL, filedThroughOf, parseEntryPath, stamp, TOPICS_PATH } from './journal'
-import { idleNow, runningNow, taskAgents } from './digest'
+import { idleNow, runningNow, shellsLine, taskAgents } from './digest'
 import {
   addRecords, beatOf, deathOf, emptyFeed, emptyLife, FEED_BEAT_MS, FEED_DESC, FEED_STALE_MS, FEED_TIMEOUT_MS, feedBlock, feedCommand, feedErrorLine, feedEvents,
   announces, editHead, feedLook, type FeedRecord, feedText, fromLog, missingNs, NUDGE, nudgeName, replyRecord, restartGate, seenBeat, senderOf, shownOf, speakerOf, staleOf, unseenFeed,
@@ -2068,6 +2068,10 @@ export const register: Register = (on, options) => {
           const last = typeof ld?.id === 'string' && ld.id !== ''
             ? { id: ld.id, hm: typeof ld.at === 'number' ? localStamp(new Date(ld.at).toISOString()).hm : '' } : null
           running = idleNow(last, nextIdOf(loop), loop.holds)
+        }
+        if (running !== '') { // 3.34.1: the running shells with their ids, for Claude's TaskStop
+          const sh = shellsLine(shellsOf(await $.fs.read(`${root}/.run/mod/${await $.session.id()}/${SHELLS_FILE}`).catch(() => null)), Date.now())
+          running = sh === '' ? running : `${running}\n${sh}`
         }
         // 3.23 T13d.c2: what the developer saw, Claude sees: the feed lines drawn since Claude's last answer (loop.json's
         // lastAnswerAt), not its own, the latest 40, read from the feed log.

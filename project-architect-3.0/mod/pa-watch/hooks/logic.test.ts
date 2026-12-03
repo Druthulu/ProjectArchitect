@@ -4,7 +4,7 @@ import { decide, errorText, ledgerPath, paSetting, releaseOf, heartbeatText, ver
 import { clip, eventFile } from './debug'
 import { isNarration, startsLine, startText } from './feed'
 import { displayWho, entryPath, entryText, filingOf, noteLines, noteWho, partnerIdOf, stepFactsText, whoOf } from './journal'
-import { argSummary, queuedReply, requestName, validateInput } from './tools'
+import { argSummary, holdsLeft, queuedReply, requestName, validateInput } from './tools'
 
 // The same vectors as mod/pa/hooks/logic.test.ts: the two copies of activation.ts must agree.
 const ON = '{"mod":"on","warmer":"off","upgrade":"ask"}'
@@ -138,6 +138,16 @@ describe('tools', () => {
     expect(queuedReply('plan', '5-1-plan')).toBe('queued plan 5-1-plan; the answer arrives later as a message — end your turn now')
     expect(queuedReply('release', '5-2-release')).toBe('queued release 5-2-release; a message follows only if it is refused or changes the outcome — end your turn now')
     expect(queuedReply('topic', '5-3-topic')).toBe('queued topic 5-3-topic; no reply will follow')
+    // 3.34.1: a release names the holds left after it (bfm: `question` released, `talk` missed, nothing ran)
+    expect(queuedReply('release', '5-4-release', ['talk'])).toBe('queued release 5-4-release; holds left after it: talk; ' +
+      'a message follows only if it is refused or changes the outcome — release a hold left too if the work should go on, else end your turn now')
+    expect(queuedReply('release', '5-5-release', [])).toBe('queued release 5-5-release; no hold is left after it; ' +
+      'a message follows only if it is refused or changes the outcome — end your turn now')
+    expect(holdsLeft('{"holds":["question","talk"]}', 'question')).toEqual(['talk'])
+    expect(holdsLeft('{"holds":["talk"]}', 'session')).toEqual(['talk'])
+    expect(holdsLeft('{}', 'talk')).toEqual([])
+    expect(holdsLeft(null, 'talk')).toBeUndefined()
+    expect(holdsLeft('not json', 'talk')).toBeUndefined()
     expect(argSummary({ command: 'x'.repeat(300) }).length).toBe(120)
   })
 })

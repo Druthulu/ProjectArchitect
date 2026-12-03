@@ -2337,12 +2337,23 @@ Milestone: the levers are off — verified by: python -m unittest discover tests
                                            "progress": {"text": "chunk 5/10", "n": 5, "m": 10}})
         self.assertRegex(shells[0], r"· chunk 5/10 · <1m left · 0\.0 cores · coder waiting$")
 
-    def test_a_guarded_shell_without_progress_shows_its_last_line(self):
-        """3.34 (C3): no progress: the guard's last_line, cut to 40 characters; no ETA without eta_s."""
+    def test_a_guarded_shell_without_progress_shows_no_raw_line(self):
+        """3.34.1: no progress: no text from the log (its last_line is not shown), only the cores; no ETA without eta_s."""
         shells = self._guarded("bake.sh", {"v": 1, "state": "running", "cores": 0.94, "progress": None,
                                            "last_line": "linking " + "x" * 60})
-        self.assertRegex(shells[0], r"· running 2m 0[4-6]s · linking x{31}… · 0\.9 cores · coder waiting$")
+        self.assertRegex(shells[0], r"· running 2m 0[4-6]s · 0\.9 cores · coder waiting$")
+        self.assertNotIn("linking", shells[0])
         self.assertNotIn("left", shells[0])
+
+    def test_a_shell_is_titled_by_its_calls_description(self):
+        """3.34.1 (bfm: `shell loop.sh · … · batch T22c18-pass01 …`): the coder's description titles the row, a
+        trailing "in background" dropped; without one, `shell <name>`; a stopped row keeps the title."""
+        titled = lambda: [ln for ln in self.lines() if "Run pass-1" in ln]     # the row has no "shell" in it now
+        self._guarded("loop.sh", None, rel="unused", guard=None, log=None, desc="Run pass-1 batch md_01 via loop in background")
+        self.assertRegex(titled()[0], r"^  . Run pass-1 batch md_01 via loop · running 2m 0[4-6]s · coder waiting$")
+        guard = {"v": 1, "state": "stalled", "reason": "no CPU and no output for 10 min"}
+        self._guarded("loop.sh", guard, desc="Run pass-1 batch md_01 via loop", exit=124, ended=(time.time() - 30) * 1000)
+        self.assertEqual(titled(), ["  ✗ Run pass-1 batch md_01 via loop · stopped: no CPU and no output for 10 min · coder waiting"])
 
     def test_a_stalled_guarded_shell_is_red_with_its_reason(self):
         """3.34 (C3): a stalled (or slow) guard state: the red stopped row with the guard's reason; it leaves 2 minutes
@@ -2365,13 +2376,13 @@ Milestone: the levers are off — verified by: python -m unittest discover tests
         shells = self._guarded("bake.sh", None, rel="unused", guard=None, log="out/bake.log")
         self.assertRegex(shells[0], r"· running 2m 0[4-6]s · 12/90 rows · coder waiting$")
 
-    def test_an_unguarded_shell_shows_its_outputs_last_line(self):
-        """3.34 (C3): no PROGRESS: line: the last non-empty line, here of Claude Code's output file (absolute path)."""
+    def test_an_unguarded_shell_without_progress_lines_shows_none(self):
+        """3.34.1: no PROGRESS: line in Claude Code's output file (absolute path): no text from it, never a raw line."""
         out = os.path.join(self.project, "task-out.txt")
         with open(out, "w", encoding="utf-8", newline="\n") as handle:
             handle.write("step one\r\nstep two\r\n\r\n")
         shells = self._guarded("bake.sh", None, rel="unused", guard=None, log=None, out=out)
-        self.assertRegex(shells[0], r"· running 2m 0[4-6]s · step two · coder waiting$")
+        self.assertRegex(shells[0], r"^  . shell bake\.sh · running 2m 0[4-6]s · coder waiting$")
 
     def test_a_shell_record_without_the_new_fields_renders_as_before(self):
         """3.34: a record with no cmd/out/log/guard reads as before."""

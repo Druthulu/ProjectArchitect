@@ -39,6 +39,10 @@ WINDOWS = os.name == "nt"
 RC_STALL = 124
 RC_SLOW = 125
 KEEP_POINTS = 20
+# Signals that stop the guard's whole run (TaskStop sends TERM/KILL to the shell on POSIX). On Windows TaskStop
+# terminates the guard outright and the job object (KILL_ON_JOB_CLOSE) takes the children with it; a Ctrl+C or
+# Ctrl+Break the guard receives is handled like POSIX SIGINT.
+STOP_SIGNALS = ("SIGINT", "SIGBREAK") if WINDOWS else ("SIGTERM", "SIGINT", "SIGHUP")
 PACE_SPAN_S = 60
 READ_CAP = 1 << 20            # new log text read per sample at most (the newest MiB)
 PROGRESS_RE = re.compile(r"^\s*PROGRESS:\s*(.*)")
@@ -347,6 +351,26 @@ def append_log(path, text):
 
 # --- main ------------------------------------------------------------------------------------------------------
 
+class _Stopped(Exception):
+    """Raised by the stop-signal handler to break the sampling loop out of `proc.wait`."""
+
+
+def _arm_stop_signals(caught):
+    """Installs the stop handlers: the first signal is recorded in `caught` and raises _Stopped; later ones and any
+    after `caught.append(None)` (disarmed) are ignored, so the group's stop is never cut short."""
+    def on_signal(signum, frame):
+        if not caught:
+            caught.append(signum)
+            raise _Stopped()
+    for name in STOP_SIGNALS:
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, on_signal)
+            except (OSError, ValueError):
+                pass
+
+
 def parse_args(argv):
     if "--" not in argv:
         sys.stderr.write("pa_guard: usage: pa_guard.py --log <file> --estimate <s> [options] -- <cmd> [args...]\n")
@@ -430,40 +454,50 @@ def main(argv=None):
         status["last_line"] = last_line(log)
         status["updated"] = now
 
-    while proc is not None:
-        try:
-            rc = proc.wait(timeout=a.sample)
-            break
-        except subprocess.TimeoutExpired:
-            pass
-        now = time.time()
-        cpu = group_cpu(proc.pid, job)
-        cores = None
-        if cpu is not None and cpu_prev is not None:
-            cores = max(0.0, cpu - cpu_prev) / max(1e-6, now - t_prev)
-        cpu_prev, t_prev = cpu, now
-        size = _size(log)
-        if cores is None or cores >= a.cpu_pct / 100.0 or size != size_prev:
-            last_active = now
-        size_prev = size
-        status["cores"] = None if cores is None else round(cores, 3)
-        take_sample(now)
-        elapsed = now - started
-        # The log keeps the greppable `PA_GUARD STALL|SLOW <elapsed>s: …` line; `reason` (the statusline's red row and
-        # the conversation's stop line) is the plain part.
-        if now - last_active >= a.stall_min * 60:
-            state, rc = "stalled", RC_STALL
-            reason = "no CPU and no output for %g min" % a.stall_min
-            tag = "STALL"
-        elif elapsed > 2 * a.estimate:
-            state, rc = "slow", RC_SLOW
-            reason = "ran past twice its estimate of %s" % fmt_elapsed(a.estimate)
-            tag = "SLOW"
-        if reason:
-            append_log(log, "PA_GUARD %s %ds: %s" % (tag, elapsed, reason))
-            stop_group(proc, job, a.grace)
-            break
-        write_status(spath, status)
+    caught = []
+    if proc is not None:
+        _arm_stop_signals(caught)
+    try:
+        while proc is not None:
+            try:
+                rc = proc.wait(timeout=a.sample)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            now = time.time()
+            cpu = group_cpu(proc.pid, job)
+            cores = None
+            if cpu is not None and cpu_prev is not None:
+                cores = max(0.0, cpu - cpu_prev) / max(1e-6, now - t_prev)
+            cpu_prev, t_prev = cpu, now
+            size = _size(log)
+            if cores is None or cores >= a.cpu_pct / 100.0 or size != size_prev:
+                last_active = now
+            size_prev = size
+            status["cores"] = None if cores is None else round(cores, 3)
+            take_sample(now)
+            elapsed = now - started
+            # The log keeps the greppable `PA_GUARD STALL|SLOW <elapsed>s: …` line; `reason` (the statusline's red row
+            # and the conversation's stop line) is the plain part.
+            if now - last_active >= a.stall_min * 60:
+                state, rc = "stalled", RC_STALL
+                reason = "no CPU and no output for %g min" % a.stall_min
+                tag = "STALL"
+            elif elapsed > 2 * a.estimate:
+                state, rc = "slow", RC_SLOW
+                reason = "ran past twice its estimate of %s" % fmt_elapsed(a.estimate)
+                tag = "SLOW"
+            if reason:
+                append_log(log, "PA_GUARD %s %ds: %s" % (tag, elapsed, reason))
+                stop_group(proc, job, a.grace)
+                break
+            write_status(spath, status)
+    except _Stopped:
+        state, rc, reason = "stopped", 128 + caught[0], "stopped by a request"
+        append_log(log, "PA_GUARD STOPPED %ds: stopped by a signal (%s)" % (time.time() - started,
+                                                                          signal.Signals(caught[0]).name))
+        stop_group(proc, job, a.grace)
+    caught.append(None)           # disarmed: a signal from here on is ignored
 
     ended = time.time()
     if state == "running":

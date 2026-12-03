@@ -36,7 +36,7 @@ import { hintOf, keepRow, ladderArgv, PLANNER, rowKey, rowOf, spawnFields, spawn
 import type { LadderRow } from './ladder'
 import { argLine, depthOf, HANDBACK, isPingStep, planningAfter, ctxOf } from './stream'
 import type { StepUsage } from './stream'
-import { argsOf, argSummary, queuedReply, requestBody, requestName, TOOL_NAMES, TOOL_SPECS, validateInput } from './tools'
+import { argsOf, argSummary, holdsLeft, queuedReply, requestBody, requestName, TOOL_NAMES, TOOL_SPECS, validateInput } from './tools'
 import { trimCut } from './trim'
 
 const activeAtom = atom({ plugin: 'pa-watch', key: 'active' } as const, false)
@@ -81,10 +81,11 @@ const quiet = (): undefined => undefined
  * records go at the next turn's start (shellsPrune); 3.33.5: `proc`, the Claude Code process that started it (procOf).
  * 3.34: where its output goes (shellPaths): `cmd` (at most 300 chars), `out` (Claude Code's output file), `log` (the last
  * stdout redirect target), `guard` (a `pa_guard.py` run's status file); paths as written, a relative one joined to a
- * leading `cd <dir> &&`'s folder, else relative to the project root. */
+ * leading `cd <dir> &&`'s folder, else relative to the project root. 3.34.1: `desc`, the Bash call's own description
+ * (the coder's title for the run; bfm: "Run pass-1 batch md_01 via loop in background"), at most 120 chars. */
 type ShellRec = {
   id: string; name: string; at: number; type: string; exit?: number; ended?: number; moved?: boolean; proc?: string
-  cmd?: string; out?: string; log?: string; guard?: string
+  cmd?: string; out?: string; log?: string; guard?: string; desc?: string
 }
 let shellsChain: Promise<unknown> = Promise.resolve() // one read-modify-write at a time
 /** A shell's name: the last script-like token's basename (`bake_rest.sh`), else the last command's first word; 3.3 T7:
@@ -119,7 +120,9 @@ const shellPaths = (command: string, resultText: string): { cmd: string; out?: s
   const li = rest.findIndex(w => w === '--log' || w.startsWith('--log='))
   const lw = li < 0 ? '' : (rest[li] ?? '')
   const glog = li < 0 ? '' : (lw.startsWith('--log=') ? lw.slice(6) : (rest[li + 1] ?? ''))
-  const out = /Output is being written to: ([^\n]+)/.exec(resultText)?.[1]?.trim().replace(/\.$/, '')
+  // 3.34.1: the path alone (it has no spaces), its sentence's final dot stripped; the sentences after it are not part
+  // of it (bfm: "….output. You will be notified when it completes …" was taken whole).
+  const out = /Output is being written to: (\S+)/.exec(resultText)?.[1]?.replace(/\.$/, '')
   return {
     cmd: command.slice(0, 300), ...(out ? { out } : {}), ...(log === undefined ? {} : { log: at(log) }),
     ...(glog === '' ? {} : { guard: `${at(glog)}.guard.json` }),
@@ -609,7 +612,9 @@ export const register: Register = on => {
           const said = [r.text ?? '', typeof r.result === 'string' ? r.result : ''].join('\n') // 3.34: the output file's sentence
           // 3.34: a guarded run is named by its command, the text after the guard's `--`.
           const guarded = /pa_guard\.py["']?\s.*?\s--\s+(.+)$/s.exec(command)?.[1]
-          const rec: ShellRec = { id, name: shellName(guarded ?? command), at: Date.now(), type, ...(bg ? {} : { moved: true }), proc: await procOf($), ...shellPaths(command, said) }
+          // 3.34.1: the call's own description is the run's title on the statusline row.
+          const desc = String(args['description'] ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+          const rec: ShellRec = { id, name: shellName(guarded ?? command), at: Date.now(), type, ...(bg ? {} : { moved: true }), proc: await procOf($), ...shellPaths(command, said), ...(desc === '' ? {} : { desc }) }
           await shellsEdit($, s => ({ ...s, [agent]: [...(s[agent] ?? []).filter(x => x.id !== id), rec] }))
         }
         // 3.32.20: the files the command changed (Claude Code's `bashEditDiff`), one card (edit.bashEditOf).
@@ -727,7 +732,8 @@ export const register: Register = on => {
           const desc = row === null ? f.description : hintOf(row?.description ?? '').desc
           const at = Date.now()
           feedSeq += 1
-          const text = `‹pa› ${stop.rec.name} stopped by PA3's guard: ${reason !== '' ? reason : (GUARD_REASON[end.exit] ?? '')}`
+          // 3.34.1: the run's own title (its call's description) when it has one, else its name.
+          const text = `‹pa› ${stop.rec.desc ?? stop.rec.name} stopped by PA3's guard: ${reason !== '' ? reason : (GUARD_REASON[end.exit] ?? '')}`
           const body = feedRecord({ agent: stop.agent, type, desc, planning: agents.get(stop.agent)?.planning === true, text, at, kind: 'text' })
           await $.fs.write(`${feedDirOf(stateText, root, sid)}/in/${feedName(at, feedSeq)}`, body).catch(quiet)
         }
@@ -735,6 +741,38 @@ export const register: Register = on => {
     } catch {
       // best effort: the row is kept whatever the record does
     }
+    return r
+  })
+
+  // 3.34.1: Claude, experts and coders have TaskStop for shells only (bfm 2026-12-02: "pause all work" left a loop
+  // running, Claude Code's auto mode refusing the `kill`). A TaskStop on a shell of this session runs and its record
+  // goes at once (no completion notice comes for a stopped shell); on anything else (an agent) it is refused: PA3 never
+  // stops an agent, corrections are messages.
+  on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
+    if (!(await read($, activeAtom).catch(() => false))) {
+      return next(e)
+    }
+    const args = argsOf(e as unknown as Record<string, unknown>)
+    const id = String(args['task_id'] ?? args['shell_id'] ?? '').trim()
+    const path = `${await $.session.root()}/.run/mod/${await $.session.id()}/shells.json`
+    let recs: Record<string, ShellRec[]> = {}
+    try {
+      const v = JSON.parse((await $.fs.read(path).catch(() => null)) ?? '{}') as unknown
+      recs = typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, ShellRec[]>) : {}
+    } catch {
+      recs = {}
+    }
+    const all = Object.values(recs).flatMap(l => (Array.isArray(l) ? l : []))
+    if (id === '' || !all.some(x => x.id === id)) {
+      const live = all.filter(x => x.exit === undefined).map(x => `${x.desc ?? x.name} (${x.id})`)
+      return {
+        result: `Refused by PA3: ${id === '' ? 'no task id' : id} is not a shell of this session. PA3 never stops an agent: ` +
+          `send it a message (SendMessage). ${live.length > 0 ? `Running shells: ${live.join(', ')}.` : 'No shell is running.'}`,
+      } as never
+    }
+    const r = await next(e)
+    await shellsEdit($, s => (Object.values(s).some(l => l.some(x => x.id === id))
+      ? Object.fromEntries(Object.entries(s).map(([a, l]) => [a, l.filter(x => x.id !== id)])) : null))
     return r
   })
 
@@ -772,7 +810,11 @@ export const register: Register = on => {
       if (debugDir !== '') {
         await $.fs.write(...ev('request', { id, kind: name, caller: e.agentId ?? '' })).catch(quiet)
       }
-      return { result: queuedReply(name, id) }
+      // 3.34.1: a release names the holds left after it, so a resume that misses one (bfm: `talk`) is seen at once.
+      const left = name === 'release'
+        ? holdsLeft(await $.fs.read(`${await $.session.root()}/.run/mod/loop.json`).catch(() => null), (input as { hold?: unknown }).hold)
+        : undefined
+      return { result: queuedReply(name, id, left) }
     })
   }
 }

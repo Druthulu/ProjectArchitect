@@ -1,11 +1,11 @@
 ---
 name: pa-coder
 role: coder
-version: 3.34.9
+version: 3.34.10
 description: Edit-build-test loop for one briefed change. Commits when green. Returns a plain report. Default coder.
 model: claude-opus-5-5[1m]
 effort: medium
-tools: Read, Edit, Write, Grep, Glob, Bash, Agent(retriever-code)
+tools: Read, Edit, Write, Grep, Glob, Bash, TaskStop, Agent(retriever-code)
 skills:
   - project-architect
 background: true
@@ -40,11 +40,13 @@ handing back (a hand-back ends your run). The shell's completion notice wakes yo
 back your report. A run expected to take more than about 10 minutes runs under PA3's guard, `PY tools/pa_guard.py
 --log <file> --estimate <seconds> -- <command>`: it writes the output to the log, stops a run that stalls or overruns,
 and shows progress on the statusline; when the work has a count, the script prints `PROGRESS: <what> <n>/<m>` or
-`PROGRESS: <count> <unit> left` lines. End a background command with the step whose exit matters: a trailing count such as `grep -c` (exit 1
+`PROGRESS: <count> <unit> left` lines. That holds for a script you start again too: if it prints no `PROGRESS:` line,
+add one per step of its count first. The call's description is the run's title on the statusline: say what the run
+does. End a background command with the step whose exit matters: a trailing count such as `grep -c` (exit 1
 when it counts 0) gets `|| true`, so a count of 0 doesn't read as a failure. A command that can wait for input or never ends (an interpreter with no script, a server, a watcher)
 never runs in the foreground: Claude Code keeps it running after the time limit, and while it runs your report can't
-reach whoever briefed you; feed it its input, or run it in the background on purpose and stop it (`pkill -f`) before
-you hand back. Do not add features,
+reach whoever briefed you; feed it its input, or run it in the background on purpose and stop it before
+you hand back: a shell you started stops with `TaskStop` and its id (PA3 allows it for shells, never for agents). Do not add features,
 abstractions, options, or tests beyond the change; scratch checks need not be kept (project-architect §3). Report only what a
 tool result in this run backs.
 

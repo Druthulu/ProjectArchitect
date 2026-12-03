@@ -135,6 +135,53 @@ class RunTest(unittest.TestCase):
             pid = int(fh.read())
         self.assertTrue(_gone(pid), "grandchild %d still running" % pid)
 
+    def start_and_signal(self, code, sig, **kw):
+        """Starts the guard on `code`, waits for the child's pid file, sends `sig` to the guard; returns its result."""
+        pidfile = os.path.join(self.dir, "pids")
+        code = code % {"pidfile": pidfile}
+        args = [sys.executable, TOOL, "--log", self.log, "--grace", "1", "--estimate", "60", "--sample", "0.2",
+                "--", sys.executable, "-c", code]
+        p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
+        deadline = time.time() + 20
+        while not (os.path.exists(pidfile) and os.path.getsize(pidfile)) and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(pidfile), "the child never started")
+        os.kill(p.pid, sig)
+        out, _ = p.communicate(timeout=30)
+        with open(self.log + ".guard.json", encoding="utf-8") as fh:
+            st = json.load(fh)
+        with open(self.log, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        with open(pidfile) as fh:
+            pids = [int(x) for x in fh.read().split()]
+        return p.returncode, st, text, pids
+
+    @unittest.skipIf(os.name == "nt", "POSIX signals and process groups")
+    def test_sigterm_stops_the_group(self):
+        import signal
+        code = ("import os, subprocess, time; c = subprocess.Popen(['sleep', '30']); "
+                "open(%(pidfile)r + '.tmp', 'w').write('%%d %%d' %% (os.getpid(), c.pid)); "
+                "os.replace(%(pidfile)r + '.tmp', %(pidfile)r); time.sleep(30)")
+        rc, st, text, pids = self.start_and_signal(code, signal.SIGTERM)
+        self.assertEqual(rc, 143)
+        self.assertEqual((st["state"], st["rc"], st["reason"]), ("stopped", 143, "stopped by a request"))
+        self.assertIsNotNone(st["ended"])
+        self.assertRegex(text, r"PA_GUARD STOPPED \d+s: stopped by a signal \(SIGTERM\)")
+        for pid in pids:
+            self.assertTrue(_gone(pid), "process %d still running" % pid)
+
+    @unittest.skipIf(os.name != "nt", "Windows Ctrl+Break")
+    def test_ctrl_break_stops_the_run(self):
+        import signal
+        code = ("import os, time; open(%(pidfile)r + '.tmp', 'w').write(str(os.getpid())); "
+                "os.replace(%(pidfile)r + '.tmp', %(pidfile)r); time.sleep(30)")
+        rc, st, text, _ = self.start_and_signal(code, signal.CTRL_BREAK_EVENT,
+                                                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        self.assertEqual(rc, 128 + signal.SIGBREAK)
+        self.assertEqual((st["state"], st["rc"], st["reason"]), ("stopped", rc, "stopped by a request"))
+        self.assertIn("PA_GUARD STOPPED ", text)
+        self.assertIn("(SIGBREAK)", text)
+
 
 def _gone(pid):
     deadline = time.time() + 3

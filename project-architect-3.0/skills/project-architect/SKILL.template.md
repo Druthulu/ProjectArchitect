@@ -133,11 +133,13 @@ A command that may run longer than a few minutes (a bake, a backtest, a batch) r
 completion notice wakes you: read its output, finish, and hand back your report. A run expected to take more than
 about 10 minutes runs under PA3's guard, `{{PY}} tools/pa_guard.py --log <file> --estimate <seconds> -- <command>`
 (log, stall and overrun stop, statusline progress; a counted job prints `PROGRESS: <what> <n>/<m>` or
-`PROGRESS: <count> <unit> left` lines). Shorter commands run in the
+`PROGRESS: <count> <unit> left` lines; a script started again without them gets one first; the call's description,
+the run's title on the statusline, says what it does). Shorter commands run in the
 foreground with a raised timeout (`BASH_MAX_TIMEOUT_MS` is set). A command that can wait for input or never ends (an
 interpreter with no script, a server, a watcher) never runs in the foreground: Claude Code keeps it running after the
 time limit, and while it runs your report can't reach whoever briefed you; feed it its input, or run it in the
-background on purpose and stop it (`pkill -f`) before you hand back. Never
+background on purpose and stop it before you hand back: a shell stops with `TaskStop` and its id (PA3 allows it
+for shells, never for agents). Never
 hand-write a sleep-poll loop. Long gates run
 in the foreground with a timeout (the low-memory guard kills background jobs mid-report). `pkill -f` with a literal from
 your own command line kills your own shell: kill by pid. Windows: the Python is the one named in `HOW_WE_WORK.md`

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import type { RunningAgent } from '../types'
-import { DIGEST_CAP, idleNow, recoveryDigest, runningNow, taskAgents } from './digest'
+import type { RunningAgent, Shell } from '../types'
+import { DIGEST_CAP, idleNow, recoveryDigest, runningNow, shellsLine, taskAgents } from './digest'
 
 const at = 1_000
 const expert: RunningAgent = {
@@ -32,6 +32,26 @@ describe('running now', () => {
   test('no task runs: the last done, the next, the holds (3.24 T17p)', async () => {
     expect(idleNow({ id: 'T1', hm: '18:37' }, 'T2', ['talk'])).toBe('‹pa› running now: no task · T1 done at 18:37 · next: T2 · waiting on: talk')
     expect(idleNow(null, '', [])).toBe('‹pa› running now: no task · next: none listed')
+  })
+
+  describe('3.34.1: the shells: line', () => {
+    const now = 100 * 60_000
+    const sh = (id: string, minsAgo: number, o: Partial<Shell> = {}): Shell => ({ id, name: 'make', at: now - minsAgo * 60_000, type: 'pa-coder', ...o })
+    test('every agent\'s running shells, oldest first: desc less "in background", else name; id and elapsed', async () => {
+      expect(shellsLine({ C1: [sh('bo6gtz80d', 13, { desc: 'Run pass-1 batch md_01 via loop in background' })], C2: [sh('b2k9x1', 2)] }, now))
+        .toBe('shells: Run pass-1 batch md_01 via loop (bo6gtz80d, 13m) · make (b2k9x1, 2m)')
+      expect(shellsLine({ C1: [sh('b1', 5, { desc: 'bake in the background' })] }, now)).toBe('shells: bake (b1, 5m)')
+    })
+    test('an ended shell is left out; none running, no line', async () => {
+      expect(shellsLine({ C1: [sh('b1', 5, { exit: 2 }), sh('b2', 1)] }, now)).toBe('shells: make (b2, 1m)')
+      expect(shellsLine({ C1: [sh('b1', 5, { exit: 1 })] }, now)).toBe('')
+      expect(shellsLine({}, now)).toBe('')
+    })
+    test('more than 6: +N more', async () => {
+      const line = shellsLine({ C1: Array.from({ length: 9 }, (_, i) => sh(`b${String(i)}`, 20 - i)) }, now)
+      expect(line.split(' · ')).toHaveLength(7)
+      expect(line.endsWith('make (b5, 15m) · +3 more')).toBe(true)
+    })
   })
 })
 

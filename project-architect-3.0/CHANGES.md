@@ -2,6 +2,18 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.34.1 — Shell lines that read well, shells agents can stop, and work that resumes
+
+- A shell's line on the statusline now carries the coder's own title for the run, such as `Run pass-1 batch md_01 via
+  loop`, not just the script's name. Its progress comes only from the `PROGRESS:` lines the run prints; a raw line of
+  its output is never shown, so the line no longer fills with internal noise. Coders add a `PROGRESS:` line to an
+  existing script they start again when it has none.
+- Claude, experts and coders can stop a running shell themselves, so when you ask Claude to pause all work, the
+  shells stop too. Claude's note of what is running lists each running shell for this. An agent is still never
+  stopped: it gets a message instead. A run under PA3's guard stops whole, its child processes included.
+- When you tell Claude to resume work, it releases everything holding the queue. Before, it could miss the hold your
+  own message sets, and nothing ran until you asked again.
+
 ## 3.34.0 — Long runs show their progress, and plans carry fuller titles
 
 - Coders now put any run expected to take more than about 10 minutes under PA3's guard. Its shell line on the

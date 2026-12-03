@@ -94,6 +94,18 @@ describe('watcher tools and thinking', () => {
     expect(r.result).toBe(`queued plan ${id}; the answer arrives later as a message — end your turn now`)
   })
 
+  test('3.34.1: a release names the holds loop.json still lists after it (bfm: `talk` missed on a resume)', async ($, on) => {
+    mock.clock(on)
+    const m = world(on, { [`${ROOT}/.claude/pa.json`]: ON, [`${ROOT}/.run/mod/loop.json`]: '{"holds":["question","talk"]}' }, {})
+    await $.session.start(START)
+    const r = await $.tool.call({ tool: 'mcp__pa-watch__release', hold: 'question', note: 'go on', agentId: 'A1' } as never)
+    expect(inbox(m).length).toBe(1)
+    expect(String(r.result)).toContain('; holds left after it: talk; ')
+    m.set(`${ROOT}/.run/mod/loop.json`, '{"holds":["talk"]}')
+    const r2 = await $.tool.call({ tool: 'mcp__pa-watch__release', hold: 'talk', agentId: 'A1' } as never)
+    expect(String(r2.result)).toContain('; no hold is left after it; ')
+  })
+
   test('bad input writes nothing', async ($, on) => {
     mock.clock(on)
     const m = world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {})
@@ -1100,6 +1112,40 @@ describe('background shells (3.28.1 T15)', () => {
     await $.session.start(START)
     await $.tool.call({ tool: 'Bash', command: 'make gate', run_in_background: true, agentId: 'C1' } as never)
     expect(((shells(m)['C1'] ?? []) as Paths[]).map(s => s.out)).toEqual(['/tmp/claude/tasks/q1.output'])
+  })
+
+  test('3.34.1: TaskStop runs on a shell of this session and drops its record; on an agent it is refused', async ($, on) => {
+    mock.clock(on)
+    const m = world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {}, LIST)
+    on('tool.call', { tool: 'Bash' }, async () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b9' } }) as never)
+    let stops = 0
+    on('tool.call', { tool: 'TaskStop' }, async () => { stops += 1; return ({ result: 'Successfully stopped task: b9' }) as never })
+    await $.session.start(START)
+    await $.tool.call({ tool: 'Bash', command: 'bash loop.sh 22', description: 'Run the region loop', run_in_background: true, agentId: 'C1' } as never)
+    const refused = await $.tool.call({ tool: 'TaskStop', task_id: 'C1', agentId: 'A1' } as never)
+    expect(String(refused.result)).toContain('Refused by PA3: C1 is not a shell of this session')
+    expect(String(refused.result)).toContain('Running shells: Run the region loop (b9).')
+    expect(stops).toBe(0)
+    const ok = await $.tool.call({ tool: 'TaskStop', task_id: 'b9', agentId: 'A1' } as never)
+    expect(String(ok.result)).toBe('Successfully stopped task: b9')
+    expect(stops).toBe(1)
+    expect(shells(m)).toEqual({})
+  })
+
+  test('3.34.1: out stops at the path (bfm: the sentences after it were taken); desc is the call\'s description', async ($, on) => {
+    mock.clock(on)
+    const m = world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {}, LIST)
+    let n = 0
+    const res = (id: string): string => `Command running in background with ID: ${id}. Output is being written to: /tmp/claude/tasks/${id}.output. ` +
+      'You will be notified when it completes — do not poll that file or sleep while waiting.'
+    on('tool.call', { tool: 'Bash' }, async () => { n += 1; const t = res(`q${String(n)}`); return ({ result: t, text: t }) as never })
+    await $.session.start(START)
+    await $.tool.call({ tool: 'Bash', command: 'bash loop.sh 1 pass md_01.txt > loop_01.txt 2>&1', description: 'Run pass-1 batch md_01 via loop in background',
+      run_in_background: true, agentId: 'C1' } as never)
+    await $.tool.call({ tool: 'Bash', command: 'make gate', run_in_background: true, agentId: 'C1' } as never)
+    const recs = (shells(m)['C1'] ?? []) as (Paths & { desc?: string })[]
+    expect(recs.map(s => s.out)).toEqual(['/tmp/claude/tasks/q1.output', '/tmp/claude/tasks/q2.output'])
+    expect(recs.map(s => s.desc)).toEqual(['Run pass-1 batch md_01 via loop in background', undefined])
   })
 
   test('3.34: a guard stop posts one line under the shell\'s agent: the status file\'s reason, else the fallback', async ($, on) => {

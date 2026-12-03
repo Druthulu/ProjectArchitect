@@ -2029,9 +2029,23 @@ def _shell_text(text):
     return text[:SHELL_TEXT_MAX - 1] + "…" if len(text) > SHELL_TEXT_MAX else text
 
 
+SHELL_TITLE_MAX = 60    # 3.34.1: a shell row's title (its call's description)
+
+
+def _shell_title(desc):
+    """3.34.1: the run's title from its Bash call's description (pa-watch's ``desc``), a trailing "in (the)
+    background" dropped (every such call runs there), at most SHELL_TITLE_MAX; ``""`` without one."""
+    text = " ".join(_text(desc).split())
+    for tail in (" in the background", " in background"):
+        if text.lower().endswith(tail):
+            text = text[:-len(tail)].rstrip()
+    return text[:SHELL_TITLE_MAX - 1] + "…" if len(text) > SHELL_TITLE_MAX else text
+
+
 def _log_tail_text(path):
-    """3.34 (C3): the last ``PROGRESS:`` line's text in the file's last 4 KB, else its last non-empty
-    line, else ``""``. A seek and one small read: the render runs every few seconds."""
+    """3.34 (C3): the last ``PROGRESS:`` line's text in the file's last 4 KB, else ``""``. 3.34.1: never a
+    plain line (bfm: ``batch T22c18-pass01 .run/3.45/t22/c20/p…`` read as gibberish). A seek and one small
+    read: the render runs every few seconds."""
     try:
         with open(path, "rb") as handle:
             handle.seek(0, os.SEEK_END)
@@ -2044,16 +2058,11 @@ def _log_tail_text(path):
     rows = data.decode("utf-8", "replace").split("\n")
     if start > 0 and len(rows) > 1:
         rows = rows[1:]         # the first row may be cut mid-line
-    last = ""
     for row in reversed(rows):
         frame = row.rstrip("\r").split("\r")[-1].strip()     # a progress bar's last frame
-        if not frame:
-            continue
         if frame.startswith("PROGRESS:"):
             return _shell_text(frame[9:])
-        if not last:
-            last = _shell_text(frame)
-    return last
+    return ""
 
 
 def _shell_lines(ctx, now, max_w, colors):
@@ -2069,11 +2078,15 @@ def _shell_lines(ctx, now, max_w, colors):
 
     3.34 (contract C3, pa-watch's ``cmd``/``out``/``log``/``guard`` fields): a guarded shell (its
     ``<log>.guard.json`` reads) runs as ``◐ shell <name> · running <t> · <progress> · ~<eta> left ·
-    <cores> cores · coder waiting`` (progress text, else the log's last line, at most 40 characters;
-    the ETA only with ``eta_s``); stalled or overrun, ``✗ shell <name> · stopped: <reason> · coder
-    waiting`` (red, the 2-minute rule by the record's ``ended``). An unguarded shell with a ``log`` or
-    ``out`` shows the last ``PROGRESS:`` line of the file's last 4 KB, else its last non-empty line.
-    Paths are absolute or relative to the project root."""
+    <cores> cores · coder waiting`` (progress text at most 40 characters; the ETA only with ``eta_s``);
+    stalled or overrun, ``✗ shell <name> · stopped: <reason> · coder waiting`` (red, the 2-minute rule
+    by the record's ``ended``). An unguarded shell with a ``log`` or ``out`` shows the last ``PROGRESS:``
+    line of the file's last 4 KB. Paths are absolute or relative to the project root.
+
+    3.34.1 (bfm: ``shell loop.sh · … · batch T22c18-pass01 .run/3.45/t22/c20/p…``): the row's title is
+    the coder's own description of the run (pa-watch's ``desc``: ``◐ Run pass-1 batch md_01 via loop ·
+    running …``), ``shell <name>`` only without one; progress comes from ``PROGRESS:`` lines alone,
+    never a raw log line (the guard's ``last_line`` included)."""
     sid, project = ctx.get("sid") or "", ctx.get("project") or ""
     if not sid or not project:
         return []
@@ -2100,7 +2113,7 @@ def _shell_lines(ctx, now, max_w, colors):
                 who = "pa-coder %s%s" % (label, " · " + model if model else "")
                 tail = " · %s tokens" % fmt_tokens(tokens) if tokens > 0 else ""   # none before its first request
             else:
-                who = "shell " + name
+                who = _shell_title(s.get("desc")) or "shell " + name     # 3.34.1: the coder's title for the run
             guard = None
             if not label and s.get("guard"):
                 guard = _read_json(_shell_path(project, s.get("guard")), None)
@@ -2125,9 +2138,7 @@ def _shell_lines(ctx, now, max_w, colors):
                 detail = ""
                 if guard:           # 3.34 (C3): the guard's status file
                     prog = guard.get("progress")
-                    pieces = [_shell_text(prog.get("text")) if isinstance(prog, dict) else ""]
-                    if not pieces[0]:
-                        pieces = [_shell_text(guard.get("last_line"))]
+                    pieces = [_shell_text(prog.get("text")) if isinstance(prog, dict) else ""]   # 3.34.1: no last_line
                     eta = _num(guard.get("eta_s"), None)
                     if eta is not None:   # under a minute: "<1m", never "~0m"
                         pieces.append("~%s left" % fmt_elapsed(eta) if eta >= 60 else "<1m left")

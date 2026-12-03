@@ -273,6 +273,7 @@ export function shellsOf(text: string | null): Record<string, Shell[]> {
       if (typeof j['exit'] === 'number') sh.exit = j['exit']
       if (typeof j['ended'] === 'number') (sh as Shell & { ended?: number }).ended = j['ended'] // 3.32.11 T2: when a failed shell ended
       if (j['moved'] === true) sh.moved = true // 3.32.1 T3: Claude Code pushed it into the background at its time limit
+      if (str(j['desc']) !== '') sh.desc = str(j['desc']) // 3.34.1: the Bash call's description, the run's title
       return [sh]
     })
     if (shells.length > 0) out[agentId] = shells
