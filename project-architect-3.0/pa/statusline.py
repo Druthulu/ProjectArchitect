@@ -2012,7 +2012,7 @@ SHELL_SPINNER = ("◐", "◓", "◑", "◒")
 RED_ROW_S = 120     # 3.32.14: as the mod's band (card.ts RED_ROW_MS): a red shell goes 2 minutes after it ended
 SHELL_TEXT_MAX = 40     # 3.34 (C3): a shell row's progress or last-line text
 SHELL_TAIL_BYTES = 4096     # 3.34 (C3): an unguarded shell's log is read from its last 4 KB only
-GUARD_REASONS = {"stalled": "no CPU and no output for 10 min", "slow": "over twice its estimate"}
+GUARD_REASONS = {"stalled": "no CPU and no output for 10 min"}     # 3.34.2: a stall is the guard's only stop
 
 
 def _shell_path(project, value):
@@ -2065,6 +2065,43 @@ def _log_tail_text(path):
     return ""
 
 
+GUARD_ANNOUNCE = "pa_guard: status "     # 3.34.2: the guard's first output line names its status file
+SHELL_HEAD_BYTES = 16384    # 3.34.2: the head of a shell's output file read for it (a command may print first)
+
+
+def _guard_announced(path):
+    """3.34.2 (bfm: ``--log $P/x13/loopA.log`` recorded as written, the row lost its progress): the status file
+    the last ``pa_guard: status <path>`` line in the head of a shell's output file names, else ``""``."""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(SHELL_HEAD_BYTES)
+    except OSError:
+        return ""
+    found = ""
+    for row in head.decode("utf-8", "replace").split("\n"):
+        row = row.strip()
+        if row.startswith(GUARD_ANNOUNCE):
+            found = row[len(GUARD_ANNOUNCE):].strip()
+    return found
+
+
+def _shell_guard(project, s):
+    """A shell's guard status (C1) or None: the record's ``guard`` path, else (3.34.2) the file the guard named in
+    the shell's output (``out``, then ``log``), so a path written with a variable, after a ``cd`` or inside a
+    script still finds it."""
+    paths = [_shell_path(project, s.get("guard"))] if s.get("guard") else []
+    for key in ("out", "log"):
+        path = _shell_path(project, s.get(key))
+        named = _guard_announced(path) if path else ""
+        if named:
+            paths.append(_shell_path(project, named))
+    for path in paths:
+        guard = _read_json(path, None)
+        if isinstance(guard, dict):
+            return guard
+    return None
+
+
 def _shell_lines(ctx, now, max_w, colors):
     """3.28.1 T15: one line per background shell of an expert or a coder (the mod's
     ``.run/mod/<sid>/shells.json``, pa-watch's record from the Bash call to its completion
@@ -2079,14 +2116,17 @@ def _shell_lines(ctx, now, max_w, colors):
     3.34 (contract C3, pa-watch's ``cmd``/``out``/``log``/``guard`` fields): a guarded shell (its
     ``<log>.guard.json`` reads) runs as ``◐ shell <name> · running <t> · <progress> · ~<eta> left ·
     <cores> cores · coder waiting`` (progress text at most 40 characters; the ETA only with ``eta_s``);
-    stalled or overrun, ``✗ shell <name> · stopped: <reason> · coder waiting`` (red, the 2-minute rule
+    stalled, ``✗ shell <name> · stopped: <reason> · coder waiting`` (red, the 2-minute rule
     by the record's ``ended``). An unguarded shell with a ``log`` or ``out`` shows the last ``PROGRESS:``
     line of the file's last 4 KB. Paths are absolute or relative to the project root.
 
     3.34.1 (bfm: ``shell loop.sh · … · batch T22c18-pass01 .run/3.45/t22/c20/p…``): the row's title is
     the coder's own description of the run (pa-watch's ``desc``: ``◐ Run pass-1 batch md_01 via loop ·
     running …``), ``shell <name>`` only without one; progress comes from ``PROGRESS:`` lines alone,
-    never a raw log line (the guard's ``last_line`` included)."""
+    never a raw log line (the guard's ``last_line`` included).
+
+    3.34.2: a guard whose recorded path does not read (bfm's ``$P/x13/loopA.log``) is found through the
+    ``pa_guard: status <path>`` line it prints first to the shell's output (``_shell_guard``)."""
     sid, project = ctx.get("sid") or "", ctx.get("project") or ""
     if not sid or not project:
         return []
@@ -2114,10 +2154,7 @@ def _shell_lines(ctx, now, max_w, colors):
                 tail = " · %s tokens" % fmt_tokens(tokens) if tokens > 0 else ""   # none before its first request
             else:
                 who = _shell_title(s.get("desc")) or "shell " + name     # 3.34.1: the coder's title for the run
-            guard = None
-            if not label and s.get("guard"):
-                guard = _read_json(_shell_path(project, s.get("guard")), None)
-                guard = guard if isinstance(guard, dict) else None
+            guard = None if label else _shell_guard(project, s)
             gstate = _text(guard.get("state")) if guard else ""
             ended = _num(s.get("ended"), None)
             if gstate in GUARD_REASONS:

@@ -1,4 +1,5 @@
-"""Tests for tools/pa_guard.py -- the guard (3.34 C1): progress, ETA, the status file, stall and overrun stops."""
+"""Tests for tools/pa_guard.py -- the guard (3.34 C1): progress, ETA, the status file, the stall stop (3.34.2: no
+overrun stop)."""
 
 import json
 import os
@@ -43,7 +44,7 @@ class ParseTest(unittest.TestCase):
 class EtaTest(unittest.TestCase):
     def test_estimate_without_points(self):
         self.assertEqual(G.compute_eta([], 600, 100), (500, "estimate"))
-        self.assertEqual(G.compute_eta([], 600, 900), (0, "estimate"))
+        self.assertEqual(G.compute_eta([], 600, 900), (None, None))     # 3.34.2: past it, no countdown
 
     def test_estimate_under_span(self):
         pts = [{"at": 1000, "n": 1, "m": 10, "left": None}, {"at": 1059, "n": 5, "m": 10, "left": None}]
@@ -91,14 +92,16 @@ class RunTest(unittest.TestCase):
         self.assertIsNone(st["reason"])
         self.assertGreaterEqual(st["ended"], st["started"])
         self.assertIn("-c", st["cmd"])
-        self.assertTrue(p.stdout.startswith("pa_guard: rc 3 · "), p.stdout)
+        status, rest = p.stdout.split("\n", 1)
+        self.assertEqual(status, "pa_guard: status " + os.path.abspath(self.log) + ".guard.json")   # 3.34.2
+        self.assertTrue(rest.startswith("pa_guard: rc 3 · "), p.stdout)
         self.assertIn("· done\n", p.stdout)
         self.assertIn("hello\nlast one\n", p.stdout)
 
     def test_tail_lines(self):
         p, _, _ = self.guard("print('\\n'.join('line%d' % i for i in range(50)))",
                              "--estimate", "60", "--sample", "0.2", "--tail", "3")
-        self.assertEqual(p.stdout.splitlines()[1:], ["line47", "line48", "line49"])
+        self.assertEqual(p.stdout.splitlines()[2:], ["line47", "line48", "line49"])
 
     def test_progress_in_status(self):
         _, st, _ = self.guard("import time; print('PROGRESS: 2/10 files'); time.sleep(1)",
@@ -116,12 +119,14 @@ class RunTest(unittest.TestCase):
         self.assertEqual(st["reason"], "no CPU and no output for 0.02 min")
         self.assertIn("· stalled\n", p.stdout)
 
-    def test_overrun(self):
-        p, st, text = self.guard("while True: pass", "--estimate", "1", "--sample", "0.2")
-        self.assertEqual(p.returncode, 125)
-        self.assertIn("PA_GUARD SLOW ", text)
-        self.assertEqual((st["state"], st["rc"]), ("slow", 125))
-        self.assertEqual(st["reason"], "ran past twice its estimate of 1s")
+    def test_a_run_past_its_estimate_goes_on(self):
+        """3.34.2 (the developer: "not force timelimits"): no overrun stop; a busy run three times its estimate ends
+        on its own, with no ETA once the estimate is used up."""
+        p, st, text = self.guard("import time\nt = time.time()\nwhile time.time() - t < 3: pass",
+                                 "--estimate", "1", "--sample", "0.2")
+        self.assertEqual(p.returncode, 0, text)
+        self.assertNotIn("PA_GUARD", text)
+        self.assertEqual((st["state"], st["rc"], st["reason"], st["eta_s"]), ("done", 0, None, None))
         self.assertGreater(st["cores"], 0.05)
 
     @unittest.skipIf(os.name == "nt", "POSIX process groups")
@@ -134,6 +139,29 @@ class RunTest(unittest.TestCase):
         with open(pidfile) as fh:
             pid = int(fh.read())
         self.assertTrue(_gone(pid), "grandchild %d still running" % pid)
+
+    @unittest.skipIf(os.name == "nt", "POSIX sessions (Windows: the job object holds every descendant)")
+    def test_a_busy_child_in_its_own_session_is_no_stall(self):
+        """3.34.2 (bfm: its watchdog.py starts each batch with start_new_session=True, the guard read 0.001 cores
+        and stopped the run as a stall): the grandchild's CPU counts, so a silent busy run goes on to its end."""
+        code = ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time\\nt = time.time()\\n"
+                "while time.time() - t < 3: pass'], start_new_session=True).wait()")
+        p, st, text = self.guard(code, "--estimate", "60", "--stall-min", "0.02", "--sample", "0.2")
+        self.assertEqual(p.returncode, 0, text)
+        self.assertNotIn("PA_GUARD STALL", text)
+        self.assertGreater(st["cores"], 0.3)
+
+    @unittest.skipIf(os.name == "nt", "POSIX sessions (Windows: the job object holds every descendant)")
+    def test_a_child_in_its_own_session_is_stopped_with_the_run(self):
+        """3.34.2: a stop (here TaskStop's TERM) reaches the run's process outside its group too."""
+        import signal
+        code = ("import os, subprocess, time; c = subprocess.Popen(['sleep', '30'], start_new_session=True); "
+                "open(%(pidfile)r + '.tmp', 'w').write('%%d %%d' %% (os.getpid(), c.pid)); "
+                "os.replace(%(pidfile)r + '.tmp', %(pidfile)r); time.sleep(30)")
+        rc, st, _, pids = self.start_and_signal(code, signal.SIGTERM)
+        self.assertEqual((rc, st["state"]), (143, "stopped"))
+        for pid in pids:
+            self.assertTrue(_gone(pid), "process %d still running" % pid)
 
     def start_and_signal(self, code, sig, **kw):
         """Starts the guard on `code`, waits for the child's pid file, sends `sig` to the guard; returns its result."""

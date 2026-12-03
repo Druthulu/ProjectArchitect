@@ -1163,11 +1163,45 @@ describe('background shells (3.28.1 T15)', () => {
     await append($, notice('g1', 'failed', 'Background command "a" failed with exit code 124'))
     expect(lines().map(r => [r['agent'], r['kind'], r['text']])).toEqual([['C1', 'text', '‹pa› a.py stopped by PA3\'s guard: no CPU and no output for 12 min']])
     await append($, notice('g1', 'failed', 'Background command "a" failed with exit code 124')) // the same notice again: no second line
-    await append($, notice('g2', 'failed', 'Background command "b" failed with exit code 125'))
+    await append($, notice('g2', 'failed', 'Background command "b" failed with exit code 125')) // 3.34.2: no overrun stop, no line
     await append($, notice('g3', 'failed', 'Background command "c" failed with exit code 124')) // unguarded: none
     expect(lines().map(r => r['text'])).toEqual([
       '‹pa› a.py stopped by PA3\'s guard: no CPU and no output for 12 min',
-      '‹pa› b.py stopped by PA3\'s guard: over twice its estimate',
+    ])
+  })
+
+  test('3.34.2: the stop line finds the status file the guard named in its output: a path with a variable, a guard in a script', async ($, on) => {
+    mock.clock(on)
+    const REAL = `${ROOT}/.run/3.45/t22/x13/loopA.log.guard.json`
+    const SCRIPTED = `${ROOT}/logs/inner.log.guard.json`
+    const m = world(on, {
+      [`${ROOT}/.claude/pa.json`]: ON,
+      [REAL]: JSON.stringify({ v: 1, state: 'stalled', reason: 'no CPU and no output for 420 min' }),
+      [SCRIPTED]: JSON.stringify({ v: 1, state: 'stalled', reason: 'no CPU and no output for 30 min' }),
+      '/tmp/claude/tasks/h1.output': `12\npa_guard: status ${REAL}\npa_guard: rc 124 · 7h 00m · stalled\n`,
+      '/tmp/claude/tasks/h2.output': 'pa_guard: status logs/inner.log.guard.json\n',
+      '/tmp/claude/tasks/h3.output': 'timed out\n',
+    }, {}, LIST)
+    let n = 0
+    on('tool.call', { tool: 'Bash' }, async () => {
+      n += 1
+      const id = `h${String(n)}`
+      return ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: id },
+        text: `Command running in background with ID: ${id}. Output is being written to: /tmp/claude/tasks/${id}.output.` }) as never
+    })
+    await $.session.start(START)
+    await $.tool.call({ tool: 'Bash', command: 'P=.run/3.45/t22; python3 tools/pa_guard.py --log $P/x13/loopA.log --estimate 54000 -- bash $P/c18/loop.sh 1',
+      description: 'Rung-T pass 1 over md batches', run_in_background: true, agentId: 'C1' } as never)
+    await $.tool.call({ tool: 'Bash', command: 'bash run.sh', description: 'Run the inner job', run_in_background: true, agentId: 'C1' } as never)
+    await $.tool.call({ tool: 'Bash', command: 'timeout 60 make gate', description: 'Run the gate', run_in_background: true, agentId: 'C1' } as never)
+    const lines = (): string[] => [...m].filter(([p]) => p.startsWith(`${ROOT}/.run/mod/S1/feed/in/`))
+      .sort(([a], [b]) => a.localeCompare(b)).map(([, t]) => String((JSON.parse(t) as Record<string, unknown>)['text']))
+    await append($, notice('h1', 'failed', 'Background command "a" failed with exit code 124'))
+    await append($, notice('h2', 'failed', 'Background command "b" failed with exit code 124'))
+    await append($, notice('h3', 'failed', 'Background command "c" failed with exit code 124')) // `timeout`'s 124: no guard named
+    expect(lines()).toEqual([
+      '‹pa› Rung-T pass 1 over md batches stopped by PA3\'s guard: no CPU and no output for 420 min',
+      '‹pa› Run the inner job stopped by PA3\'s guard: no CPU and no output for 30 min',
     ])
   })
 })

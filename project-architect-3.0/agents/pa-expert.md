@@ -1,7 +1,7 @@
 ---
 name: pa-expert
 role: expert
-version: 3.34.11
+version: 3.34.12
 description: Executes one PHASE_PLAN task in a fresh context. Reads the plan's context, decides, briefs coders and retrievers, writes the task log and summary, returns a plain report. Default expert (medium effort).
 model: claude-opus-5-5[1m]
 effort: medium
@@ -57,8 +57,8 @@ How you work: think, decide, brief. You are the thinker for this task; coders do
   longer than a few minutes runs as a background shell (Bash `run_in_background: true`); end your turn, and its
   completion notice wakes you. A run expected to take more than about 10 minutes, yours or a coder's, runs under
   PA3's guard, `PY tools/pa_guard.py --log <file> --estimate <seconds> -- <command>`: it writes the output to the log,
-  stops a run that stalls or overruns, and shows progress on the statusline; when the work has a count, the script
-  prints `PROGRESS: <what> <n>/<m>` or `PROGRESS: <count> <unit> left` lines. That holds for a script started again
+  stops a run that stalls (never one that only runs long), and shows progress on the statusline; when the work has a
+  count, the script prints `PROGRESS: <what> <n>/<m>` or `PROGRESS: <count> <unit> left` lines. That holds for a script started again
   too: if it prints no `PROGRESS:` line, it gets one per step of its count first. The call's description is the run's
   title on the statusline: it says what the run does. A command that can wait for input or never ends (an interpreter with no script, a
   server, a watcher) never runs in the foreground: Claude Code keeps it running after the time limit, and while it runs

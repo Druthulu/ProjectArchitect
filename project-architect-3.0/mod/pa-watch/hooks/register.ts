@@ -128,8 +128,11 @@ const shellPaths = (command: string, resultText: string): { cmd: string; out?: s
     ...(glog === '' ? {} : { guard: `${at(glog)}.guard.json` }),
   }
 }
-/** 3.34 (C4): PA3's guard exits: 124 a stall, 125 an overrun; the line's reason when the status file has none. */
-const GUARD_REASON: Readonly<Record<number, string>> = { 124: 'no CPU and no output for 10 min', 125: 'over twice its estimate' }
+/** 3.34 (C4): PA3's guard exits 124 on a stall, its only stop (3.34.2: the overrun stop, 125, removed: "not force
+ * timelimits"); the line's reason when the status file has none. */
+const GUARD_REASON: Readonly<Record<number, string>> = { 124: 'no CPU and no output for 10 min' }
+/** 3.34.2: the head of a shell's output read for the guard's `pa_guard: status <path>` line (a command may print first). */
+const GUARD_HEAD = 16384
 /** 3.32.7: `pa_ext.py run`'s exit when it refused to start the coder (pa_ext `claim`); its shell leaves no record. */
 const EXT_REFUSED = 4
 /** The completion notice's task id and outcome: removed (`exit` undefined) on a clean end, else its exit code (-1 unknown). */
@@ -704,8 +707,9 @@ export const register: Register = on => {
             return null
           }
           for (const [a, l] of Object.entries(s)) {
-            const x = l.find(y => y.id === end.id && y.exit === undefined && y.guard !== undefined)
-            if (x !== undefined && (end.exit === 124 || end.exit === 125)) {
+            // 3.34.2: a record without `guard` may still be a guard's (one inside a script): its output says so below
+            const x = l.find(y => y.id === end.id && y.exit === undefined && (y.guard !== undefined || y.out !== undefined))
+            if (x !== undefined && end.exit === 124) {
               stopped = { agent: a, rec: x }
             }
           }
@@ -713,17 +717,27 @@ export const register: Register = on => {
             .map(x => (x.id === end.id ? { ...x, exit: end.exit, ended } : x))]))
         })
         const stop = stopped as { agent: string; rec: ShellRec } | null
-        if (stop !== null && end.exit !== undefined) {
+        const root = stop === null ? '' : await $.session.root()
+        const abs = (p: string): string => (/^([\/\\~]|[A-Za-z]:[\/\\])/.test(p) ? p : `${root}/${p}`)
+        // 3.34.2 (bfm: `--log $P/x13/loopA.log` was recorded as written): the status file the guard named in the
+        // shell's output (`pa_guard: status <path>`, its first line) when the recorded one does not read
+        const named = stop === null || stop.rec.out === undefined ? undefined
+          : [...((await $.fs.read(abs(stop.rec.out)).catch(() => null)) ?? '').slice(0, GUARD_HEAD).matchAll(/^pa_guard: status (.+?)\s*$/gm)].pop()?.[1]
+        if (stop !== null && end.exit !== undefined && (stop.rec.guard !== undefined || named !== undefined)) {
           // 3.34 (C4): one line under the shell's agent, drawn as its text (kind "text", as its statements and narration).
-          const root = await $.session.root()
+          // A record without `guard` whose output names none is no guard's: `timeout` exits 124 too.
           const sid = await $.session.id()
-          const g = stop.rec.guard ?? ''
           let reason = ''
-          try {
-            const v = JSON.parse((await $.fs.read(/^([\/\\~]|[A-Za-z]:[\/\\])/.test(g) ? g : `${root}/${g}`).catch(() => null)) ?? '{}') as { reason?: unknown }
-            reason = typeof v.reason === 'string' ? v.reason.trim() : ''
-          } catch {
-            reason = ''
+          for (const g of [stop.rec.guard, named]) {
+            if (g === undefined || reason !== '') {
+              continue
+            }
+            try {
+              const v = JSON.parse((await $.fs.read(abs(g)).catch(() => null)) ?? '{}') as { reason?: unknown }
+              reason = typeof v.reason === 'string' ? v.reason.trim() : ''
+            } catch {
+              reason = ''
+            }
           }
           const stateText = await $.fs.read(`${root}/.run/mod/${sid}/state.json`).catch(() => null)
           const f = factsOf(stop.agent)

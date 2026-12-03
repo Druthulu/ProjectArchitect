@@ -1,21 +1,26 @@
 #!/usr/bin/env python
-"""pa_guard.py -- run one long command under a guard: stall and overrun stops, progress, a status file (3.34).
+"""pa_guard.py -- run one long command under a guard: a stall stop, progress, a status file (3.34).
 
     PY tools/pa_guard.py --log <file> --estimate <seconds> [--stall-min 10] [--cpu-pct 5] [--sample 15]
                          [--grace 10] [--tail 30] -- <cmd> [args...]
 
 Starts <cmd> in a new process group (POSIX: a new session; Windows: CREATE_NEW_PROCESS_GROUP and a job object with
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, the child assigned at once), stdin closed, stdout and stderr appended to --log
-(folders made), PYTHONUNBUFFERED=1. Every --sample seconds: the group's CPU time (Linux/WSL: /proc, utime+stime and
-the reaped children's cutime+cstime of every process whose pgrp is the group; macOS: `ps -A -o pgid=,time=`; Windows:
-the job's basic accounting), so cores = dCPU / dwall; the log's size; new log text read for `PROGRESS:` lines
-(`n/m`, commas allowed; `<count> <word> left`), one pace point per sample, the last 20 kept.
-ETA: from progress when two points span 60 s or more, else max(0, estimate - elapsed); `eta_basis` says which.
+(folders made), PYTHONUNBUFFERED=1. Its first output line, at once: `pa_guard: status <status file's absolute path>`
+(3.34.2: the statusline and the stop line find the file from the shell's output, however the command was written).
+Every --sample seconds: the run's CPU time, its group and every process started under it, one that started its own
+session or group included (3.34.2; Linux/WSL: /proc, utime+stime and the reaped children's cutime+cstime; macOS:
+`ps -A -o pid=,ppid=,pgid=,stat=,time=`; Windows: the job's basic accounting), so cores = dCPU / dwall; the log's
+size; new log text read for `PROGRESS:` lines (`n/m`, commas allowed; `<count> <word> left`), one pace point per
+sample, the last 20 kept.
+ETA: from progress when two points span 60 s or more, else estimate - elapsed while the estimate lasts (then none);
+`eta_basis` says which.
 Stall: cores under --cpu-pct/100 and the log unchanged, both for --stall-min minutes: `PA_GUARD STALL ...` appended
-to the log, the group stopped (TERM, then KILL after --grace; Windows: CTRL_BREAK, then TerminateJobObject), exit 124.
-Overrun: elapsed over twice --estimate: `PA_GUARD SLOW ...`, stopped, exit 125. Else the command's own exit code.
+to the log, the run stopped, its group and its processes outside it (TERM, then KILL after --grace; Windows:
+CTRL_BREAK, then TerminateJobObject), exit 124. The stall is the only stop: 3.34.2 removed the overrun stop (twice
+the estimate, exit 125); a long run is never cut off for its time. Else the command's own exit code.
 Status file `<log>.guard.json` (atomic, each sample and the end): v, cmd, log, pid, started, estimate, updated, state
-(running|done|stalled|slow), rc, cores, log_bytes, progress {text, n, m, left, unit, at} | null, eta_s, eta_basis,
+(running|done|stalled|stopped), rc, cores, log_bytes, progress {text, n, m, left, unit, at} | null, eta_s, eta_basis,
 last_line, ended, reason. Prints at the end `pa_guard: rc <n> · <elapsed> · <state>` and the log's last --tail lines.
 Contract: docs/pa3-build/3.3/3.34-shell-status-and-titles.md C1. Stdlib only.
 """
@@ -37,7 +42,6 @@ except Exception:
 
 WINDOWS = os.name == "nt"
 RC_STALL = 124
-RC_SLOW = 125
 KEEP_POINTS = 20
 # Signals that stop the guard's whole run (TaskStop sends TERM/KILL to the shell on POSIX). On Windows TaskStop
 # terminates the guard outright and the job object (KILL_ON_JOB_CLOSE) takes the children with it; a Ctrl+C or
@@ -82,7 +86,9 @@ def compute_eta(points, estimate, elapsed):
         rate = (lf[0]["left"] - lf[-1]["left"]) / float(lf[-1]["at"] - lf[0]["at"])
         if rate > 0:
             return max(0, int(round(lf[-1]["left"] / rate))), "progress"
-    return max(0, int(round(estimate - elapsed))), "estimate"
+    if elapsed >= estimate:       # 3.34.2: past its estimate a run goes on; no countdown it no longer has
+        return None, None
+    return int(round(estimate - elapsed)), "estimate"
 
 
 def fmt_elapsed(s):
@@ -94,11 +100,15 @@ def fmt_elapsed(s):
     return "%ds" % s
 
 
-# --- the group's CPU -------------------------------------------------------------------------------------------
+# --- the run's CPU ---------------------------------------------------------------------------------------------
+# 3.34.2 (bfm: its watchdog.py starts each batch with start_new_session=True, so the work left the guard's group: the
+# guard read 0.001 cores and stopped a busy run as a stall): the run is the guard's group and every process started
+# under it, found by parent pid, whatever group or session it moved to.
 
-def _cpu_proc(pgid):
+def _table_proc():
+    """Linux/WSL: {pid: (ppid, pgrp, CPU seconds with its reaped children's, zombie)} from /proc."""
     tck = float(os.sysconf("SC_CLK_TCK"))
-    total = 0
+    table = {}
     for name in os.listdir("/proc"):
         if not name.isdigit():
             continue
@@ -107,14 +117,13 @@ def _cpu_proc(pgid):
                 raw = fh.read().decode("ascii", "replace")
         except OSError:
             continue
-        f = raw[raw.rfind(")") + 2:].split()      # f[0] is field 3 (state)
+        f = raw[raw.rfind(")") + 2:].split()      # f[0] is field 3 (state), f[1] ppid, f[2] pgrp
         try:
-            if int(f[2]) != pgid:
-                continue
-            total += int(f[11]) + int(f[12]) + int(f[13]) + int(f[14])   # utime stime cutime cstime
+            cpu = (int(f[11]) + int(f[12]) + int(f[13]) + int(f[14])) / tck   # utime stime cutime cstime
+            table[int(name)] = (int(f[1]), int(f[2]), cpu, f[0] == "Z")
         except (IndexError, ValueError):
             continue
-    return total / tck
+    return table
 
 
 def _ps_time(t):
@@ -128,21 +137,42 @@ def _ps_time(t):
     return days * 86400 + secs
 
 
-def _cpu_ps(pgid):
+def _table_ps():
+    """macOS (no /proc): the same table from `ps`; None when it cannot run."""
     try:
-        out = subprocess.run(["ps", "-A", "-o", "pgid=,time="], stdin=subprocess.DEVNULL, capture_output=True,
-                             text=True, timeout=10).stdout
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,stat=,time="], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return None
-    total = 0.0
+    table = {}
     for line in out.splitlines():
         parts = line.split()
-        if len(parts) == 2 and parts[0] == str(pgid):
-            try:
-                total += _ps_time(parts[1])
-            except ValueError:
-                pass
-    return total
+        if len(parts) != 5:
+            continue
+        try:
+            table[int(parts[0])] = (int(parts[1]), int(parts[2]), _ps_time(parts[4]), parts[3].startswith("Z"))
+        except ValueError:
+            continue
+    return table
+
+
+def _table():
+    return _table_proc() if os.path.isdir("/proc/self") else _table_ps()
+
+
+def run_members(table, pgid):
+    """The run's pids: the group's and every descendant of them (by parent pid), one in its own group included."""
+    kids = {}
+    for pid, row in table.items():
+        kids.setdefault(row[0], []).append(pid)
+    members = set(pid for pid, row in table.items() if row[1] == pgid)
+    stack = list(members)
+    while stack:
+        for child in kids.get(stack.pop(), ()):
+            if child not in members:
+                members.add(child)
+                stack.append(child)
+    return members
 
 
 class _Job(object):
@@ -216,14 +246,16 @@ class _Job(object):
         return bool(self.k.TerminateJobObject(self.h, 1))
 
 
-def group_cpu(pgid, job):
-    """CPU seconds the group has used, or None when it cannot be read."""
+def run_cpu(pgid, job):
+    """CPU seconds the run has used (its group and every process started under it), or None when it cannot be read.
+    Windows: the job holds every process the child starts."""
     try:
         if WINDOWS:
             return job.cpu() if job else None
-        if os.path.isdir("/proc/self"):
-            return _cpu_proc(pgid)
-        return _cpu_ps(pgid)
+        table = _table()
+        if table is None:
+            return None
+        return sum(table[pid][2] for pid in run_members(table, pgid))
     except Exception:
         return None
 
@@ -238,7 +270,54 @@ def _group_alive(pgid):
         return False
 
 
+def _outside(pgid):
+    """3.34.2: the run's live processes outside its group (a child that started its own session or group)."""
+    try:
+        table = _table()
+    except Exception:
+        return set()
+    if not table:
+        return set()
+    return set(pid for pid in run_members(table, pgid) if table[pid][1] != pgid and not table[pid][3])
+
+
+def _signal_run(pgid, pids, sig):
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def _any_alive(pids):
+    """Whether any of `pids` still runs (a zombie has ended)."""
+    if not pids:
+        return False
+    try:
+        table = _table()
+    except Exception:
+        table = None
+    if table is not None:
+        return any(pid in table and not table[pid][3] for pid in pids)
+    for pid in pids:
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            return True
+    return False
+
+
 def stop_group(proc, job, grace):
+    """Stops the whole run. POSIX: the group, and (3.34.2) every process of the run outside it, found before the
+    group goes (once its parent dies an orphan is no one's descendant) and again while the grace runs; only pids
+    found as the run's descendants are signalled."""
     deadline = time.time() + grace
     if WINDOWS:
         try:
@@ -255,18 +334,17 @@ def stop_group(proc, job, grace):
         proc.wait()
         return
     pgid = proc.pid
-    try:
-        os.killpg(pgid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        pass
+    seen = _outside(pgid)
+    _signal_run(pgid, seen, signal.SIGTERM)
     while time.time() < deadline:
-        if proc.poll() is not None and not _group_alive(pgid):
+        new = _outside(pgid) - seen
+        if new:
+            seen |= new
+            _signal_run(pgid, new, signal.SIGTERM)
+        if proc.poll() is not None and not _group_alive(pgid) and not _any_alive(seen):
             break
         time.sleep(0.1)
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
+    _signal_run(pgid, seen | _outside(pgid), signal.SIGKILL)
     proc.wait()
 
 
@@ -434,9 +512,11 @@ def main(argv=None):
         status["pid"] = proc.pid
         rc, state, reason = None, "running", None
     points = []
-    cpu_prev, t_prev = group_cpu(proc.pid, job) if proc else None, started
+    cpu_prev, t_prev = run_cpu(proc.pid, job) if proc else None, started
     size_prev, last_active = _size(log), started
     write_status(spath, status)
+    sys.stdout.write("pa_guard: status %s\n" % spath)     # 3.34.2: read back from the shell's output file
+    sys.stdout.flush()
 
     def take_sample(now, final=False):
         latest = None
@@ -465,7 +545,7 @@ def main(argv=None):
             except subprocess.TimeoutExpired:
                 pass
             now = time.time()
-            cpu = group_cpu(proc.pid, job)
+            cpu = run_cpu(proc.pid, job)
             cores = None
             if cpu is not None and cpu_prev is not None:
                 cores = max(0.0, cpu - cpu_prev) / max(1e-6, now - t_prev)
@@ -477,18 +557,13 @@ def main(argv=None):
             status["cores"] = None if cores is None else round(cores, 3)
             take_sample(now)
             elapsed = now - started
-            # The log keeps the greppable `PA_GUARD STALL|SLOW <elapsed>s: …` line; `reason` (the statusline's red row
-            # and the conversation's stop line) is the plain part.
+            # The log keeps the greppable `PA_GUARD STALL <elapsed>s: …` line; `reason` (the statusline's red row and
+            # the conversation's stop line) is the plain part. 3.34.2: a stall is the only stop; a run past its
+            # estimate goes on (the developer: "not force timelimits").
             if now - last_active >= a.stall_min * 60:
                 state, rc = "stalled", RC_STALL
                 reason = "no CPU and no output for %g min" % a.stall_min
-                tag = "STALL"
-            elif elapsed > 2 * a.estimate:
-                state, rc = "slow", RC_SLOW
-                reason = "ran past twice its estimate of %s" % fmt_elapsed(a.estimate)
-                tag = "SLOW"
-            if reason:
-                append_log(log, "PA_GUARD %s %ds: %s" % (tag, elapsed, reason))
+                append_log(log, "PA_GUARD STALL %ds: %s" % (elapsed, reason))
                 stop_group(proc, job, a.grace)
                 break
             write_status(spath, status)

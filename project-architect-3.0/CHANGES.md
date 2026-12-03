@@ -2,6 +2,17 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.34.2 — Long runs show their progress, and PA3 never cuts them off for time
+
+- A long run under PA3's guard now shows its progress, time left and processor use on its statusline line however
+  the command was written. Before, a run whose log path used a variable (`--log $P/run.log`) showed only its title
+  and elapsed time.
+- The guard sees the whole run, including work that starts in its own process group or session, as a project's own
+  batch watchdog may do. Before, it saw no processor use there and could stop a busy run as a stall after 10 minutes.
+  Stopping a run now stops that work too.
+- PA3's guard no longer stops a run for taking too long. It stops only a run that has stalled (no processor use and
+  no output for 10 minutes); one that runs past its estimate goes on, and its line stops counting down.
+
 ## 3.34.1 — Shell lines that read well, shells agents can stop, and work that resumes
 
 - A shell's line on the statusline now carries the coder's own title for the run, such as `Run pass-1 batch md_01 via

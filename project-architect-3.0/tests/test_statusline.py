@@ -2331,6 +2331,35 @@ Milestone: the levers are off — verified by: python -m unittest discover tests
         self.assertRegex(shells[0], r"^  . shell bake\.sh · running 2m 0[4-6]s · 1,204/9,000 functions · ~21m left · "
                                     r"3\.5 cores · coder waiting$")
 
+    def test_a_guard_path_written_with_a_variable_is_found_through_the_output(self):
+        """3.34.2 (bfm: `P=.run/3.45/t22; … pa_guard.py --log $P/x13/loopA.log …` recorded as written, the row showed
+        only its title): the guard's `pa_guard: status <path>` line in the shell's output names the file; output
+        printed before it (bfm's `git status … | wc -l`) is passed over."""
+        status = {"v": 1, "state": "running", "cores": 0.0, "eta_s": 52391,
+                  "progress": {"text": "batches 0/7", "n": 0, "m": 7}}
+        real = os.path.join(self.project, ".run", "3.45", "t22", "x13", "loopA.log.guard.json")
+        write_json(real, status)
+        out = os.path.join(self.project, "task-out.txt")
+        with open(out, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("12\npa_guard: status %s\n" % real)
+        self._guarded("loop.sh", None, rel="unused", log="$P/x13/loopA.log", guard="$P/x13/loopA.log.guard.json",
+                      out=out, type="pa-expert", desc="Rung-T pass 1 over md and ov_MAIN/main batches")
+        rows = [ln for ln in self.lines() if "Rung-T" in ln]
+        self.assertRegex(rows[0], r"^  . Rung-T pass 1 over md and ov_MAIN/main batches · running 2m 0[4-6]s · "
+                                  r"batches 0/7 · ~14h33m left · 0\.0 cores · expert waiting$")
+
+    def test_a_guard_started_inside_a_script_is_found_through_the_output(self):
+        """3.34.2: a record with no `guard` (the guard runs inside `bash run.sh`): its output's status line still
+        gives the guarded row."""
+        self.make_project(plan=self.PLAN_SIX)
+        status = {"v": 1, "state": "running", "cores": 2.0, "eta_s": 600, "progress": {"text": "chunk 3/9"}}
+        write_json(os.path.join(self.project, "logs", "inner.log.guard.json"), status)
+        out = os.path.join(self.project, "task-out.txt")
+        with open(out, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("pa_guard: status logs/inner.log.guard.json\n")
+        shells = self._guarded("run.sh", None, rel="unused", guard=None, log=None, out=out)
+        self.assertRegex(shells[0], r"· running 2m 0[4-6]s · chunk 3/9 · ~10m left · 2\.0 cores · coder waiting$")
+
     def test_a_guarded_shell_under_a_minute_left_reads_lt_1m(self):
         """3.34: under a minute left reads `<1m left`, never `~0m left` (the end-to-end check's row)."""
         shells = self._guarded("work.py", {"v": 1, "state": "running", "cores": 0.0, "eta_s": 58,
@@ -2356,15 +2385,13 @@ Milestone: the levers are off — verified by: python -m unittest discover tests
         self.assertEqual(titled(), ["  ✗ Run pass-1 batch md_01 via loop · stopped: no CPU and no output for 10 min · coder waiting"])
 
     def test_a_stalled_guarded_shell_is_red_with_its_reason(self):
-        """3.34 (C3): a stalled (or slow) guard state: the red stopped row with the guard's reason; it leaves 2 minutes
+        """3.34 (C3): a stalled guard state (3.34.2: the only stop): the red stopped row with the guard's reason; it leaves 2 minutes
         after the record's end, as an ended row."""
         guard = {"v": 1, "state": "stalled", "rc": 124, "reason": "no CPU and no output for 10 min"}
         shells = self._guarded("bake.sh", guard, exit=124, ended=(time.time() - 30) * 1000)
         self.assertEqual(shells, ["  ✗ shell bake.sh · stopped: no CPU and no output for 10 min · coder waiting"])
         cfg = config.defaults()
         self.assertIn(statusline.RED + "  ✗ shell bake.sh · stopped:", statusline.render(self.payload, cfg))
-        shells = self._guarded("bake.sh", {"v": 1, "state": "slow"}, exit=125, ended=(time.time() - 30) * 1000)
-        self.assertEqual(shells, ["  ✗ shell bake.sh · stopped: over twice its estimate · coder waiting"])
         self.assertEqual(self._guarded("bake.sh", guard, exit=124, ended=(time.time() - 200) * 1000), [])
 
     def test_an_unguarded_shell_shows_its_logs_last_progress_line(self):
