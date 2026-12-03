@@ -107,14 +107,30 @@ const shellName =(command: string): string => {
  * `/dev/null` or `&N` (`2>&1` is none); `guard`, `pa_guard.py`'s `--log` value + `.guard.json`; `out`, from the Bash
  * result's "Output is being written to: <path>." (the final dot stripped). */
 const unquote = (w: string): string => w.replace(/^"(.*)"$|^'(.*)'$/, (_, a?: string, b?: string) => a ?? b ?? '')
+/** 3.34.3 (bfm: `P=.run/3.45/t22; … --log $P/x13/loopA2.log` was recorded as written, so its row found no status
+ * file): `$P` or `${P}` in a path becomes the value the command itself gives it (`P=…`, `export P=…`, in order, a
+ * value's own references expanded). Each Bash call is a fresh shell, so a path's variable is set in its command; one
+ * it does not set stays as written. */
+const expandVars = (p: string, vars: ReadonlyMap<string, string>): string =>
+  p.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (all: string, a?: string, b?: string) => vars.get(a ?? b ?? '') ?? all)
+const shellVars = (command: string): Map<string, string> => {
+  const vars = new Map<string, string>()
+  for (const x of command.matchAll(/(?:^|[;&|(]|\s)(?:export\s+)?([A-Za-z_]\w*)=("[^"]*"|'[^']*'|[^\s;&|()<>]*)/g)) {
+    vars.set(x[1] ?? '', expandVars(unquote(x[2] ?? ''), vars))
+  }
+  return vars
+}
 const shellPaths = (command: string, resultText: string): { cmd: string; out?: string; log?: string; guard?: string } => {
-  const cd = /^\s*cd\s+("[^"]*"|'[^']*'|[^\s;&|]+)\s*&&/.exec(command)?.[1]
+  const vars = shellVars(command)
+  const ex = (w: string): string => expandVars(unquote(w), vars)
+  const cdw = /^\s*cd\s+("[^"]*"|'[^']*'|[^\s;&|]+)\s*&&/.exec(command)?.[1]
+  const cd = cdw === undefined ? undefined : ex(cdw)
   const at = (p: string): string => (cd === undefined || /^([\/\\~]|[A-Za-z]:[\/\\])/.test(p) ? p
-    : `${unquote(cd).replace(/[\/\\]+$/, '')}/${p}`)
+    : `${cd.replace(/[\/\\]+$/, '')}/${p}`)
   const targets = [...command.matchAll(/(?<![\w&>])(?:&>>?|1?>>?)\s*("[^"]*"|'[^']*'|[^\s;&|()<>]+)/g)]
-    .map(x => unquote(x[1] ?? '')).filter(t => t !== '' && t !== '/dev/null')
+    .map(x => ex(x[1] ?? '')).filter(t => t !== '' && t !== '/dev/null')
   const log = targets[targets.length - 1]
-  const words = command.split(/\s+/).map(unquote)
+  const words = command.split(/\s+/).map(ex)
   const g = words.findIndex(w => /(^|[\/\\])pa_guard\.py$/.test(w))
   const rest = g < 0 ? [] : words.slice(g + 1, words.includes('--', g) ? words.indexOf('--', g) : undefined)
   const li = rest.findIndex(w => w === '--log' || w.startsWith('--log='))

@@ -422,6 +422,27 @@ class LogReader(object):
         return parts
 
 
+def _stdout_is(path):
+    """3.34.3 (bfm: `… pa_guard.py --log X … -- … > X`): whether the guard's own output is its log. That output
+    writes from the file's start (`>` does not append), so its closing lines would overwrite the log's first part."""
+    try:
+        mine, log = os.fstat(sys.stdout.fileno()), os.stat(path)
+    except (OSError, ValueError, AttributeError):
+        return False
+    return mine.st_ino != 0 and (mine.st_dev, mine.st_ino) == (log.st_dev, log.st_ino)
+
+
+def _say(log, own, lines):
+    """The guard's own lines: appended to the log when its output is the log (`own`), else to its output."""
+    text = "".join(ln + "\n" for ln in lines)
+    if own:
+        with open(log, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        return
+    sys.stdout.write(text)
+    sys.stdout.flush()
+
+
 def append_log(path, text):
     with open(path, "a", encoding="utf-8", newline="\n") as fh:
         fh.write("\n" + text + "\n")
@@ -477,6 +498,10 @@ def main(argv=None):
     spath = log + ".guard.json"
     cmd_text = subprocess.list2cmdline(a.cmd) if WINDOWS else shlex.join(a.cmd)
     env = dict(os.environ, PYTHONUNBUFFERED="1")
+    # 3.34.2: the status line, read back from the shell's output file; 3.34.3: before the work starts, so it is the
+    # first line (the work printed first when it came after), and appended when the output is the log itself.
+    own = _stdout_is(log)
+    _say(log, own, ["pa_guard: status %s" % spath])
     reader = LogReader(log)
     started = time.time()
     status = {"v": 1, "cmd": cmd_text[:300], "log": log, "pid": None, "started": started, "estimate": a.estimate,
@@ -515,8 +540,6 @@ def main(argv=None):
     cpu_prev, t_prev = run_cpu(proc.pid, job) if proc else None, started
     size_prev, last_active = _size(log), started
     write_status(spath, status)
-    sys.stdout.write("pa_guard: status %s\n" % spath)     # 3.34.2: read back from the shell's output file
-    sys.stdout.flush()
 
     def take_sample(now, final=False):
         latest = None
@@ -580,10 +603,8 @@ def main(argv=None):
     take_sample(ended, final=True)
     status.update(state=state, rc=rc, ended=ended, reason=reason)
     write_status(spath, status)
-    sys.stdout.write("pa_guard: rc %d · %s · %s\n" % (rc, fmt_elapsed(ended - started), state))
-    for ln in read_tail(log, a.tail):
-        sys.stdout.write(ln + "\n")
-    sys.stdout.flush()
+    end_line = "pa_guard: rc %d · %s · %s" % (rc, fmt_elapsed(ended - started), state)
+    _say(log, own, [end_line] if own else [end_line] + read_tail(log, a.tail))    # own: the tail is the log already
     return rc
 
 

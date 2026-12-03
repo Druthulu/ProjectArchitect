@@ -2015,11 +2015,76 @@ SHELL_TAIL_BYTES = 4096     # 3.34 (C3): an unguarded shell's log is read from i
 GUARD_REASONS = {"stalled": "no CPU and no output for 10 min"}     # 3.34.2: a stall is the guard's only stop
 
 
-def _shell_path(project, value):
-    """A record's ``log``/``out``/``guard`` path: absolute as written, else under the project root."""
+SHELL_WORD_END = " \t\n;&|()<>"     # 3.34.3: what ends an unquoted shell word
+
+
+def _expand_vars(value, found):
+    """3.34.3: ``$NAME`` and ``${NAME}`` in ``value`` replaced from ``found``; one not in it stays as written.
+    Hand-rolled: ``re`` is never imported on this path."""
+    out, i, n = [], 0, len(value)
+    while i < n:
+        if value[i] == "$" and i + 1 < n:
+            if value[i + 1] == "{":
+                end = value.find("}", i + 2)
+                name = value[i + 2:end] if end > 0 else ""
+                if name in found:
+                    out.append(found[name])
+                    i = end + 1
+                    continue
+            else:
+                j = i + 1
+                while j < n and (value[j].isalnum() or value[j] == "_"):
+                    j += 1
+                if value[i + 1:j] in found:
+                    out.append(found[value[i + 1:j]])
+                    i = j
+                    continue
+        out.append(value[i])
+        i += 1
+    return "".join(out)
+
+
+def _shell_vars(cmd):
+    """3.34.3 (bfm: ``P=.run/3.45/t22; … --log $P/x13/loopA2.log`` recorded as written): the variables a command
+    sets itself (``P=…``, ``export P=…``, in order, a value's own references expanded), ``HOME`` beside them. Each
+    Bash call is a fresh shell, so a path's variable is set in its own command. pa-watch expands new records; this
+    reads the record's ``cmd`` (its first 300 characters) for one written before."""
+    found = {"HOME": os.path.expanduser("~")}
+    text = _text(cmd)
+    i, n = 0, len(text)
+    while i < n:
+        if (i == 0 or text[i - 1] in SHELL_WORD_END) and (text[i].isalpha() or text[i] == "_"):
+            j = i
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            if j < n and text[j] == "=":
+                name, k = text[i:j], j + 1
+                if k < n and text[k] in "\"'":
+                    end = text.find(text[k], k + 1)
+                    end = n if end < 0 else end
+                    value, i = text[k + 1:end], end + 1
+                else:
+                    end = k
+                    while end < n and text[end] not in SHELL_WORD_END:
+                        end += 1
+                    value, i = text[k:end], end
+                found[name] = _expand_vars(value, found)
+                continue
+            i = j
+            continue
+        i += 1
+    return found
+
+
+def _shell_path(project, value, cmd=None):
+    """A record's ``log``/``out``/``guard`` path: absolute as written, else under the project root. 3.34.3: a
+    ``$NAME`` its command sets (``cmd``) is expanded, and a leading ``~``."""
     value = _text(value)
     if not value:
         return ""
+    if "$" in value:
+        value = _expand_vars(value, _shell_vars(cmd))
+    value = os.path.expanduser(value)
     return value if os.path.isabs(value) else os.path.join(project, value)
 
 
@@ -2089,9 +2154,10 @@ def _shell_guard(project, s):
     """A shell's guard status (C1) or None: the record's ``guard`` path, else (3.34.2) the file the guard named in
     the shell's output (``out``, then ``log``), so a path written with a variable, after a ``cd`` or inside a
     script still finds it."""
-    paths = [_shell_path(project, s.get("guard"))] if s.get("guard") else []
+    cmd = s.get("cmd")
+    paths = [_shell_path(project, s.get("guard"), cmd)] if s.get("guard") else []
     for key in ("out", "log"):
-        path = _shell_path(project, s.get(key))
+        path = _shell_path(project, s.get(key), cmd)
         named = _guard_announced(path) if path else ""
         if named:
             paths.append(_shell_path(project, named))
@@ -2185,7 +2251,7 @@ def _shell_lines(ctx, now, max_w, colors):
                     detail = "".join(" · " + p for p in pieces if p)
                 elif not label:     # 3.34 (C3): an unguarded shell's own log or Claude Code's output file
                     for key in ("log", "out"):
-                        path = _shell_path(project, s.get(key))
+                        path = _shell_path(project, s.get(key), s.get("cmd"))
                         found = _log_tail_text(path) if path else ""
                         if found:
                             detail = " · " + found

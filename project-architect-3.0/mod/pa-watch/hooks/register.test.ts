@@ -1093,6 +1093,28 @@ describe('background shells (3.28.1 T15)', () => {
     expect(got.map(s => s.cmd?.length)).toEqual([...cmds.slice(0, 4).map(c => c.length), 300])
   })
 
+  test('3.34.3: a path written with a variable the command sets is recorded expanded (bfm: $P/x13/loopA2.log)', async ($, on) => {
+    mock.clock(on)
+    const m = world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {}, LIST)
+    let n = 0
+    on('tool.call', { tool: 'Bash' }, async () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: `v${String(n += 1)}` } }) as never)
+    await $.session.start(START)
+    const cmds = [
+      'rm .run/3.45/t22/c18/STOP && P=.run/3.45/t22; RATE=25 /usr/bin/python3 tools/pa_guard.py --log $P/x13/loopA2.log --estimate 45000 -- bash $P/c18/loop.sh 2 pass > $P/x13/loopA2.log',
+      'export D=".run/3.45"; Q=${D}/t22; make gate > "$Q/gate.log" 2>&1',
+      'python x.py > $UNSET/out.log',
+    ]
+    for (const command of cmds) {
+      await $.tool.call({ tool: 'Bash', command, run_in_background: true, agentId: 'C1' } as never)
+    }
+    const got = (shells(m)['C1'] ?? []) as Paths[]
+    expect(got.map(s => [s.log, s.guard])).toEqual([
+      ['.run/3.45/t22/x13/loopA2.log', '.run/3.45/t22/x13/loopA2.log.guard.json'],
+      ['.run/3.45/t22/gate.log', undefined],
+      ['$UNSET/out.log', undefined], // a variable the command does not set stays as written
+    ])
+  })
+
   test('3.34: a guarded shell is named by the command after the guard\'s --', async ($, on) => {
     mock.clock(on)
     const m = world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {}, LIST)

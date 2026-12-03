@@ -2348,6 +2348,31 @@ Milestone: the levers are off — verified by: python -m unittest discover tests
         self.assertRegex(rows[0], r"^  . Rung-T pass 1 over md and ov_MAIN/main batches · running 2m 0[4-6]s · "
                                   r"batches 0/7 · ~14h33m left · 0\.0 cores · expert waiting$")
 
+    def test_a_record_written_with_a_variable_is_expanded_from_its_command(self):
+        """3.34.3 (bfm: the guard's output redirected into its own log, so Claude Code's output file was empty, and
+        the record kept `$P/x13/loopA2.log.guard.json`): the variable the record's command sets is expanded."""
+        self.make_project(plan=self.PLAN_SIX)
+        write_json(os.path.join(self.project, ".run", "3.45", "t22", "x13", "loopA2.log.guard.json"),
+                   {"v": 1, "state": "running", "cores": 2.179, "eta_s": 44730,
+                    "progress": {"text": "batches 0/6", "n": 0, "m": 6}})
+        out = os.path.join(self.project, "task-out.txt")
+        open(out, "w").close()      # the guard's output went to its log
+        cmd = ("rm .run/3.45/t22/c18/STOP && P=.run/3.45/t22; RATE=25 /usr/bin/python3 tools/pa_guard.py --log "
+               "$P/x13/loopA2.log --estimate 45000 -- bash $P/c18/loop.sh 2 pass > $P/x13/loopA2.log ")
+        self._guarded("loop.sh", None, rel="unused", cmd=cmd, out=out, log="$P/x13/loopA2.log",
+                      guard="$P/x13/loopA2.log.guard.json", type="pa-expert",
+                      desc="Rung-T pass 1 batches 2-7 (md_02..03, ov_MAIN/main)")
+        rows = [ln for ln in self.lines() if "Rung-T" in ln]
+        self.assertRegex(rows[0], r"· running 2m 0[4-6]s · batches 0/6 · ~12h25m left · 2\.2 cores · expert waiting$")
+
+    def test_shell_vars_reads_assignments_in_order(self):
+        """3.34.3: `P=…`, `export P=…`, quoted values, `${P}` and a value built from an earlier one; an unset one stays."""
+        found = statusline._shell_vars('export D=".run/3.45"; Q=${D}/t22 && RATE=25 make LOG=$Q/x.log')
+        self.assertEqual((found["D"], found["Q"], found["RATE"], found["LOG"]),
+                         (".run/3.45", ".run/3.45/t22", "25", ".run/3.45/t22/x.log"))
+        self.assertEqual(statusline._expand_vars("$Q/a/${D}/$UNSET/b", found), ".run/3.45/t22/a/.run/3.45/$UNSET/b")
+        self.assertNotIn("log", statusline._shell_vars("tool --log=x.log"))     # an option, not an assignment
+
     def test_a_guard_started_inside_a_script_is_found_through_the_output(self):
         """3.34.2: a record with no `guard` (the guard runs inside `bash run.sh`): its output's status line still
         gives the guarded row."""

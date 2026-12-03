@@ -2,6 +2,14 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.34.3 — Every long run's line shows its progress
+
+- A long run's statusline line now shows its progress, time left and processor use when its command builds the log
+  path from a variable it sets itself (`P=.run/x; … --log $P/run.log`), even when the run's output is sent into that
+  same log. 3.34.2 still missed that case. A run already going when you update picks this up without a restart.
+- When a run's output is sent into the guard's own log, the guard adds its lines to the end of the log; before, its
+  closing lines could overwrite the start of the log.
+
 ## 3.34.2 — Long runs show their progress, and PA3 never cuts them off for time
 
 - A long run under PA3's guard now shows its progress, time left and processor use on its statusline line however

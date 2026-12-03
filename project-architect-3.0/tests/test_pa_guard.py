@@ -98,6 +98,24 @@ class RunTest(unittest.TestCase):
         self.assertIn("· done\n", p.stdout)
         self.assertIn("hello\nlast one\n", p.stdout)
 
+    def test_its_output_redirected_into_its_own_log_appends(self):
+        """3.34.3 (bfm: `… pa_guard.py --log X … -- … > X`): the guard's lines go to the log's end; the work's lines
+        are never overwritten, and the tail is not written a second time."""
+        os.makedirs(os.path.dirname(self.log))
+        code = "print('first line of the work'); print('PROGRESS: batches 1/6'); print('last line of the work')"
+        args = [sys.executable, TOOL, "--log", self.log, "--grace", "1", "--estimate", "60", "--sample", "0.2", "--",
+                sys.executable, "-c", code]
+        with open(self.log, "w") as shell_redirect:      # the shell's `>`: truncate, no append
+            p = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=shell_redirect, stderr=subprocess.STDOUT,
+                               timeout=60)
+        with open(self.log, encoding="utf-8") as fh:
+            rows = fh.read().splitlines()
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(rows[0], "pa_guard: status " + os.path.abspath(self.log) + ".guard.json")
+        self.assertEqual(rows[1:4], ["first line of the work", "PROGRESS: batches 1/6", "last line of the work"])
+        self.assertEqual(len(rows), 5, rows)
+        self.assertTrue(rows[4].startswith("pa_guard: rc 0 · "), rows)
+
     def test_tail_lines(self):
         p, _, _ = self.guard("print('\\n'.join('line%d' % i for i in range(50)))",
                              "--estimate", "60", "--sample", "0.2", "--tail", "3")
