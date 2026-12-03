@@ -52,7 +52,7 @@ import {
 } from './planview'
 import { cacheTtlOf, expertStatus, fileDecision, isCold, journalSettings, partnerStatus, pingCount, pingDecision, pingUsd, type Rates, ratesFrom, tierRates } from './policy'
 import {
-  addAttach, addReply, applyReply, bangOf, bangText, childOut, classify, clearTurn, dueMarkers, emptyTurns, enqueue, entryUsage, fileEntry,
+  addAttach, addReply, applyReply, bangOf, bangText, childOut, classify, clearTurn, drawReply, dueMarkers, emptyTurns, enqueue, entryUsage, fileEntry,
   framedOther, handbackChild, hideAssistant, hideSpinner, hideUser, isBusy, isLive, isSeedName, journalOut, localAnswer, markerReply, SEED_MATCH,
   markerText, newestPartner, newPartner, otherTarget, PARTNER_TYPE, stepFactsOf, nextMarker, outboxHeld, parentOf, partnerReport, partnerRoute, partnerTurnEnded, priceCacheOf,
   registerTurn, replyKey, resumeCheck, seedEntries, takeHandback, takeReply, toastArgv, toastOut, usageCtx,
@@ -1089,6 +1089,9 @@ export const register: Register = (on, options) => {
             for (const n of ready) {
               if (isStale(gen, await read($, genAtom))) {
                 return
+              }
+              if (!((await read($, stateAtom))?.pendingMarkers.includes(n) ?? false)) {
+                continue // 3.34 C6: its hand-back's turn drew it meanwhile (drawReply took it off the queue)
               }
               st = await step(x => ({ ...x, pendingMarkers: x.pendingMarkers.filter(k => k !== n) }))
               // 3.24 T13B (decision 3): while the feed lives (a fresh heartbeat, no launcher error), the reply goes as a
@@ -2416,6 +2419,31 @@ export const register: Register = (on, options) => {
       reply = entry === null ? null : markerReply(entry)
     }
     let text = localAnswer(kind, reply)
+    // 3.34 C6: a hand-back's reply is marked shown here, where its turn draws it (never at turn.start: a turn answered
+    // before that hook's work leaves it `wait` for the marker); one shown already, or carried by a marker sent, stays the stub.
+    if (kind.kind === 'reply' && text !== STUB) {
+      const pid = (await read($, stateAtom))?.partner?.agentId ?? ''
+      const key = replyKey(pid, kind.text)
+      const now = await $.clock.now()
+      const drew = { show: true }
+      const saved = await update($, stateAtom, x => {
+        if (x === null) {
+          return x
+        }
+        const d = drawReply(x, key, now)
+        drew.show = d.show
+        return d.state
+      })
+      if (saved !== null) {
+        await $.fs.write(statePath(`${await $.session.root()}/.run/mod`, saved.sid), serializeState(saved))
+      }
+      if (!drew.show) {
+        text = STUB
+      }
+      if (debugBase !== '') {
+        await $.fs.write(...ev('handback.draw', { key, show: drew.show })).catch(quiet)
+      }
+    }
     // 3.28.8: every attachment's file went to Claude (Claude Code's source lines): no text-only notice.
     if (kind.kind === 'attach' && imageWait !== null && imageWait.lines.length >= imageWait.count) {
       text = STUB

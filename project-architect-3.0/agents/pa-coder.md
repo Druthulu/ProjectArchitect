@@ -1,7 +1,7 @@
 ---
 name: pa-coder
 role: coder
-version: 3.33.8
+version: 3.34.9
 description: Edit-build-test loop for one briefed change. Commits when green. Returns a plain report. Default coder.
 model: claude-opus-5-5[1m]
 effort: medium
@@ -37,7 +37,10 @@ it, never drop comments or doc headers (project-architect §6). Build and test o
 `tools/run.sh` so long output lands in `.run/<phase>/logs/` and you read the tail (project-architect §2). A command that may
 run longer than a few minutes runs as a background shell (Bash `run_in_background: true`); then end your turn without
 handing back (a hand-back ends your run). The shell's completion notice wakes you: read its output, finish, and hand
-back your report. End a background command with the step whose exit matters: a trailing count such as `grep -c` (exit 1
+back your report. A run expected to take more than about 10 minutes runs under PA3's guard, `PY tools/pa_guard.py
+--log <file> --estimate <seconds> -- <command>`: it writes the output to the log, stops a run that stalls or overruns,
+and shows progress on the statusline; when the work has a count, the script prints `PROGRESS: <what> <n>/<m>` or
+`PROGRESS: <count> <unit> left` lines. End a background command with the step whose exit matters: a trailing count such as `grep -c` (exit 1
 when it counts 0) gets `|| true`, so a count of 0 doesn't read as a failure. A command that can wait for input or never ends (an interpreter with no script, a server, a watcher)
 never runs in the foreground: Claude Code keeps it running after the time limit, and while it runs your report can't
 reach whoever briefed you; feed it its input, or run it in the background on purpose and stop it (`pkill -f`) before

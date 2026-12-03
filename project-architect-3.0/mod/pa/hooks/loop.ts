@@ -528,31 +528,27 @@ export const nextIdOf = (s: LoopState): string => {
   return typeof n === 'string' ? n : ''
 }
 
-/** The running task's place in the plan from `plan_edit.py show --tasks` rows: `[n, m]`, n its row among the m task rows; null unlisted. */
-export function taskPosOf(rows: string, running: string): [number, number] | null {
-  const ids = rows.split(/\r?\n/).map(l => (l.split('|')[0] ?? '').trim()).filter(id => /^T\d/.test(id))
-  const n = ids.indexOf(running)
-  return n < 0 ? null : [n + 1, ids.length]
-}
-
-/** The `taskPos` the loop keeps in loop.json (an extra field, set at each spawn like `nextId`, 3.23 T13); null none. */
-export const taskPosIn = (s: LoopState): [number, number] | null => {
-  const p = (s as LoopState & { taskPos?: unknown }).taskPos
+/** The `taskCount` the loop keeps in loop.json (an extra field, set at each spawn like `nextId`, 3.34): `[done, total]`
+ * of the plan's non-superseded tasks (planCounts, the statusline's count); null none. An older mod's `taskPos` (the row
+ * among all plan rows, 3.23 T13) is never read. */
+export const taskCountIn = (s: LoopState): [number, number] | null => {
+  const p = (s as LoopState & { taskCount?: unknown }).taskCount
   return Array.isArray(p) && p.length === 2 && p.every(v => typeof v === 'number' && Number.isFinite(v)) ? [p[0] as number, p[1] as number] : null
 }
 
-/** The band's loop line (3.23 T13): `Phase <p> · <task> (n of m) · held: <holds>`, the close step (`close: assemble`) in place of
- * the task while the chain runs; '' when the loop is off, or has no task, hold or close step. */
+/** The band's loop line (3.23 T13): `Phase <p> · <task> · <done>/<total> · held: <holds>` (3.34: the statusline's count),
+ * the close step (`close: assemble`) in place of the task while the chain runs; '' when the loop is off, or has no task,
+ * hold or close step. */
 export function bandLine(s: LoopState, phase: string): string {
   if (s.state === 'off' || (s.task === null && s.holds.length === 0 && s.chainStep === '')) {
     return ''
   }
   const parts = [`Phase ${s.chainPhase || phase || '?'}`]
-  const pos = taskPosIn(s)
+  const count = taskCountIn(s)
   if (s.chainStep !== '') {
     parts.push(`close: ${s.chainStep}`)
   } else if (s.task !== null) {
-    parts.push(pos === null ? s.task.id : `${s.task.id} (${String(pos[0])} of ${String(pos[1])})`)
+    parts.push(s.task.id, ...(count === null || count[1] === 0 ? [] : [`${String(count[0])}/${String(count[1])}`]))
   }
   if (s.holds.length > 0) {
     parts.push(`held: ${s.holds.join(', ')}`)
@@ -1522,13 +1518,17 @@ export const closedLine = (phase: string, genEnd = false): string =>
   `Phase ${phase} closed. Push when ready.` + (genEnd ? ' The generation is complete; the next one is yours to start.' : '')
 export const CHAIN_STEPS: readonly string[] = ['recalc', 'assemble', 'commit', 'archive', 'run', 'archived', 'clear', 'recap'] // 3.25 T2: no lint
 
-/** The plan's first line `# Phase <N> — … (implements … <G>)`: the phase id and its generation phase ('' unknown). */
-export function planPhase(text: string): { phase: string; gen: string } {
+/** The plan's first line `# Phase <N> — <name> (implements … <G>)`: the phase id, its generation phase ('' unknown) and
+ * its short name (3.34 C5: the name before its first `:`; '' none). */
+export function planPhase(text: string): { phase: string; gen: string; name: string } {
   const head = (text.split(/\r?\n/)[0] ?? '').trim()
   const m = /^#\s*Phase\s+(\S+)\s*[-—]+\s*(.*?)\s*(?:\(implements(.*)\))?$/.exec(head)
   const g = m?.[3] === undefined ? null : /([0-9]+(?:\.[0-9]+)*)/.exec(m[3])
-  return { phase: m?.[1] ?? '', gen: g?.[1] ?? '' }
+  return { phase: m?.[1] ?? '', gen: g?.[1] ?? '', name: shortName(m?.[2] ?? '') }
 }
+
+/** A title's short name (3.34 C5): the text before its first `:`, trimmed. */
+export const shortName = (title: string): string => (title.split(':')[0] ?? '').trim()
 
 /** The phase plan's task rows, counted as the status line counts them (pa/statusline.py scan_phase_plan): a row
  * `- T<digits/dots> | <status> | …` (plan_edit TASK_RE); `superseded` is not in the total, `done` is done (3.23 T13d.c2). */
@@ -1565,22 +1565,27 @@ export function projectName(paJson: string | null, root: string): string {
   return root.split(String.fromCharCode(92)).join('/').split('/').filter(x => x !== '').pop() ?? '' // the loader's parser trips on a backslash regex
 }
 
-/** The session title (3.23 T13d.c2), the status line header's form: `<project> · Phase <id> · <done>/<total>`;
- * no count when every row is superseded. With no open phase or no task rows (3.23 T13d.c6a): `<project> · Phase <next>`,
- * the next phase GENERATION_PLAN.md names (nextPhaseOf); `<project>` alone when it names none. */
+/** The session title (3.23 T13d.c2), the status line header's form: `<project> · <id> <short name> · <done>/<total>`
+ * (3.34: the phase's short name, planPhase; none: `Phase <id>`); no count when every row is superseded. With no open
+ * phase or no task rows (3.23 T13d.c6a): `<project> · <next> <short name>`, the next phase GENERATION_PLAN.md names
+ * (nextPhaseIn); `<project>` alone when it names none. */
 export function sessionTitle(project: string, planText: string, genText = ''): string {
-  const phase = planPhase(planText).phase
+  const pp = planPhase(planText)
   const c = planCounts(planText)
-  if (phase === '' || c.rows === 0) {
-    const next = nextPhaseOf(genText)
-    return next === '' ? project : `${project} · Phase ${next}`
+  const named = (id: string, name: string): string => (name === '' ? `Phase ${id}` : `${id} ${name}`)
+  if (pp.phase === '' || c.rows === 0) {
+    const next = nextPhaseIn(genText)
+    return next.phase === '' ? project : `${project} · ${named(next.phase, next.name)}`
   }
-  return [project, `Phase ${phase}`, ...(c.total > 0 ? [`${String(c.done)}/${String(c.total)}`] : [])].filter(x => x !== '').join(' · ')
+  return [project, named(pp.phase, pp.name), ...(c.total > 0 ? [`${String(c.done)}/${String(c.total)}`] : [])].filter(x => x !== '').join(' · ')
 }
 
 /** The next phase of GENERATION_PLAN.md's `## Phases` (3.23 T13d.c6a): the first row not `status: closed`; every row
  * closed (a generation end), the next generation's first phase `<generation + 1>.1`; '' with no phase rows. */
-export function nextPhaseOf(genText: string): string {
+export const nextPhaseOf = (genText: string): string => nextPhaseIn(genText).phase
+
+/** nextPhaseOf with its row's short name (3.34: `- <n> <name> | …`, cut before `:`); '' for a generation end's `<g + 1>.1`. */
+export function nextPhaseIn(genText: string): { phase: string; name: string } {
   let inPhases = false
   let top = 0
   for (const raw of genText.split(/\r?\n/)) {
@@ -1588,16 +1593,16 @@ export function nextPhaseOf(genText: string): string {
       inPhases = /^##\s+Phases\s*$/.test(raw.trim())
       continue
     }
-    const m = inPhases ? /^\s*-\s+([0-9]+)((?:\.[0-9]+)*)\s/.exec(raw) : null
+    const m = inPhases ? /^\s*-\s+([0-9]+)((?:\.[0-9]+)*)\s([^|]*)/.exec(raw) : null
     if (m === null) {
       continue
     }
     if (!/status:\s*closed(\s|$)/.test(raw)) {
-      return `${m[1] ?? ''}${m[2] ?? ''}`
+      return { phase: `${m[1] ?? ''}${m[2] ?? ''}`, name: shortName(m[3] ?? '') }
     }
     top = Math.max(top, Number(m[1]))
   }
-  return top === 0 ? '' : `${String(top + 1)}.1`
+  return { phase: top === 0 ? '' : `${String(top + 1)}.1`, name: '' }
 }
 
 /** loop.json's `phaseSids` (3.24 T10b: every session that owned the open phase) with `sid` appended once; tolerant. */

@@ -469,7 +469,9 @@ def scan_phase_plan(path):
                 out["phase"] = head[0] if head else None
                 tail = head[1] if len(head) > 1 else ""
                 tail = tail.lstrip("—-– ").strip()
-                cut = tail.find("(")
+                cut = tail.find("(implements")     # 3.34: a full title may hold its own parentheses
+                if cut < 0:
+                    cut = tail.find("(")
                 if cut >= 0:
                     tail = tail[:cut]
                 out["phase_name"] = tail.strip() or None
@@ -1824,16 +1826,7 @@ _TASK_COLORS = {
 }
 
 
-def _short_title(title):
-    """Text before the first ``:``, `` — `` or ``;``. The line's own max_width
-    cut (not this function) truncates it further when the task line is too long."""
-    for delim in (":", " %s " % DASH, ";"):
-        pos = title.find(delim)
-        if pos >= 0:
-            title = title[:pos]
-            break
-    return title.strip()
-
+# was: _short_title (the text before the first `:`, ` — ` or `;`); 3.34: task rows show the full title
 
 def _task_project_name(ctx):
     """Project name from ``pa.json`` ``project``, falling back to the repo folder name."""
@@ -1903,9 +1896,13 @@ def _task_block(payload, ctx, cfg, sl, now):
     itself is done (it still shows, with its own done mark, and the open ones
     follow).
 
-    The header line (T7.c1) carries project/phase/done-total, present with or
-    without a running task; the running line carries only elapsed. Running
-    helpers are indented under the active line.
+    The header line (T7.c1) carries ``Phase <n> · <full title> · <done>/<total>``
+    (3.34: no project name when a phase is known, the prompt's border shows it;
+    the plan header's whole name, without its ``(implements …)`` tail), present
+    with or without a running task; with no phase known it reads
+    ``<project> · no phase``. Task rows show the full title (3.34: no cut at
+    ``:``), each line cut with ``…`` at max_width; the running line carries only
+    elapsed. Running helpers are indented under the active line.
     """
     colors = sl["colors"]
     max_w = sl["max_width"]
@@ -1917,15 +1914,18 @@ def _task_block(payload, ctx, cfg, sl, now):
     plan = scan_phase_plan(ctx["phase_plan"])
     tasks = plan.get("tasks") or []
 
-    # header: <project> · Phase <n> · <done>/<total> (T7.c1, was on the running line)
+    # header: Phase <n> · <full title> · <done>/<total> (T7.c1, was on the running line;
+    # 3.34: the project name only when no phase is known, the prompt's border shows it)
     header_parts = []
     pname = _task_project_name(ctx)
-    if pname:
-        header_parts.append(pname)
     if tasks:
         header_phase = _text(status.get("phase")) or plan.get("phase") or ""
         if header_phase:
             header_parts.append("Phase %s" % header_phase)
+            if plan.get("phase_name"):
+                header_parts.append(plan["phase_name"])
+        elif pname:
+            header_parts.append(pname)
         if plan["total"]:
             header_parts.append("%d/%d" % (plan["done"], plan["total"]))
         if current_task == PHASE_END_TASK:
@@ -1936,6 +1936,8 @@ def _task_block(payload, ctx, cfg, sl, now):
         if open_phase:
             header_parts.extend(["Phase %s" % open_phase, "planning"])
         else:
+            if pname:
+                header_parts.append(pname)
             header_parts.append("no phase")
     header_text = SEP.join(header_parts)
     if max_w > 0 and len(header_text) > max_w:
@@ -1964,7 +1966,7 @@ def _task_block(payload, ctx, cfg, sl, now):
     for t in block_tasks:
         tid = t["id"]
         st = t["status"]
-        title = _short_title(t["title"])
+        title = (t["title"] or "").strip()     # 3.34: the full title (was _short_title's cut at `:`)
         if tid == current_task and st != "done":
             st = "running"
         glyph = _TASK_GLYPHS.get(st, GLYPH_QUEUED)
@@ -1985,18 +1987,12 @@ def _task_block(payload, ctx, cfg, sl, now):
             text = text[:max_w - 1] + "…"
 
         if colors:
-            # Tn white (default), glyph in status colour, summary/rest DIM
+            # Tn white (default), glyph in status colour, summary/rest DIM; the rest is the
+            # width-cut text's (3.34: full titles, so the painted line is cut as the plain one)
             glyph_color = _TASK_COLORS.get(st, DIM)
-            if st == "running":
-                rest = title
-                started_val = parse_epoch(status.get("started"))
-                if started_val is not None:
-                    rest += " %s %s" % (ARROW_BACK, fmt_elapsed(now - started_val))
-                painted = "%s %s %s" % (tid, _paint(glyph, glyph_color, True),
-                                        _paint(rest, DIM, True))
-            else:
-                painted = "%s %s %s" % (tid, _paint(glyph, glyph_color, True),
-                                        _paint(title, DIM, True))
+            rest = text[len("%s %s " % (tid, glyph)):]
+            painted = "%s %s %s" % (tid, _paint(glyph, glyph_color, True),
+                                    _paint(rest, DIM, True))
             lines.append(painted)
         else:
             lines.append(text)
@@ -2014,6 +2010,50 @@ def _task_block(payload, ctx, cfg, sl, now):
 
 SHELL_SPINNER = ("◐", "◓", "◑", "◒")
 RED_ROW_S = 120     # 3.32.14: as the mod's band (card.ts RED_ROW_MS): a red shell goes 2 minutes after it ended
+SHELL_TEXT_MAX = 40     # 3.34 (C3): a shell row's progress or last-line text
+SHELL_TAIL_BYTES = 4096     # 3.34 (C3): an unguarded shell's log is read from its last 4 KB only
+GUARD_REASONS = {"stalled": "no CPU and no output for 10 min", "slow": "over twice its estimate"}
+
+
+def _shell_path(project, value):
+    """A record's ``log``/``out``/``guard`` path: absolute as written, else under the project root."""
+    value = _text(value)
+    if not value:
+        return ""
+    return value if os.path.isabs(value) else os.path.join(project, value)
+
+
+def _shell_text(text):
+    """One display line: the last ``\\r`` frame, control characters dropped, at most SHELL_TEXT_MAX."""
+    text = "".join(c for c in _text(text).rstrip("\r\n").split("\r")[-1] if c >= " ").strip()
+    return text[:SHELL_TEXT_MAX - 1] + "…" if len(text) > SHELL_TEXT_MAX else text
+
+
+def _log_tail_text(path):
+    """3.34 (C3): the last ``PROGRESS:`` line's text in the file's last 4 KB, else its last non-empty
+    line, else ``""``. A seek and one small read: the render runs every few seconds."""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            start = max(0, size - SHELL_TAIL_BYTES)
+            handle.seek(start)
+            data = handle.read(SHELL_TAIL_BYTES)
+    except OSError:
+        return ""
+    rows = data.decode("utf-8", "replace").split("\n")
+    if start > 0 and len(rows) > 1:
+        rows = rows[1:]         # the first row may be cut mid-line
+    last = ""
+    for row in reversed(rows):
+        frame = row.rstrip("\r").split("\r")[-1].strip()     # a progress bar's last frame
+        if not frame:
+            continue
+        if frame.startswith("PROGRESS:"):
+            return _shell_text(frame[9:])
+        if not last:
+            last = _shell_text(frame)
+    return last
 
 
 def _shell_lines(ctx, now, max_w, colors):
@@ -2025,7 +2065,15 @@ def _shell_lines(ctx, now, max_w, colors):
     ``pa_ext.py run`` shell (``external <label>``) is the coder it runs (3.30):
     ``◐ pa-coder <label> · <model> · running … · <ctx> tokens``, the model and (3.30.3) the
     context, as Claude Code shows a subagent's, from its facts file. The spinner's frame
-    comes from the clock, one step per redraw second."""
+    comes from the clock, one step per redraw second.
+
+    3.34 (contract C3, pa-watch's ``cmd``/``out``/``log``/``guard`` fields): a guarded shell (its
+    ``<log>.guard.json`` reads) runs as ``◐ shell <name> · running <t> · <progress> · ~<eta> left ·
+    <cores> cores · coder waiting`` (progress text, else the log's last line, at most 40 characters;
+    the ETA only with ``eta_s``); stalled or overrun, ``✗ shell <name> · stopped: <reason> · coder
+    waiting`` (red, the 2-minute rule by the record's ``ended``). An unguarded shell with a ``log`` or
+    ``out`` shows the last ``PROGRESS:`` line of the file's last 4 KB, else its last non-empty line.
+    Paths are absolute or relative to the project root."""
     sid, project = ctx.get("sid") or "", ctx.get("project") or ""
     if not sid or not project:
         return []
@@ -2053,8 +2101,19 @@ def _shell_lines(ctx, now, max_w, colors):
                 tail = " · %s tokens" % fmt_tokens(tokens) if tokens > 0 else ""   # none before its first request
             else:
                 who = "shell " + name
-            if isinstance(s.get("exit"), (int, float)):
-                ended = _num(s.get("ended"), None)
+            guard = None
+            if not label and s.get("guard"):
+                guard = _read_json(_shell_path(project, s.get("guard")), None)
+                guard = guard if isinstance(guard, dict) else None
+            gstate = _text(guard.get("state")) if guard else ""
+            ended = _num(s.get("ended"), None)
+            if gstate in GUARD_REASONS:
+                if ended is not None and now - ended / 1000.0 >= RED_ROW_S:
+                    continue        # as an ended row: gone 2 minutes after its shell ended
+                reason = _shell_text(guard.get("reason")) or GUARD_REASONS[gstate]
+                text = "  ✗ %s · stopped: %s%s" % (who, reason, tail)
+                color = RED
+            elif isinstance(s.get("exit"), (int, float)):
                 if ended is not None and now - ended / 1000.0 >= RED_ROW_S:
                     continue        # 3.32.14: gone 2 minutes after its shell ended (bfm: red 20 minutes on)
                 text = "  ✗ %s · ended exit %d%s" % (who, int(s["exit"]), tail)
@@ -2063,7 +2122,27 @@ def _shell_lines(ctx, now, max_w, colors):
                 secs = max(0, int(now - _num(s.get("at"), 0) / 1000.0))
                 # 3.33.2: from an hour on, as the task row reads (4h59m, not 299m 26s)
                 ran = fmt_elapsed(secs) if secs >= 3600 else "%dm %02ds" % (secs // 60, secs % 60)
-                text = "  %s %s · running %s%s" % (SHELL_SPINNER[int(now) % 4], who, ran, tail)
+                detail = ""
+                if guard:           # 3.34 (C3): the guard's status file
+                    prog = guard.get("progress")
+                    pieces = [_shell_text(prog.get("text")) if isinstance(prog, dict) else ""]
+                    if not pieces[0]:
+                        pieces = [_shell_text(guard.get("last_line"))]
+                    eta = _num(guard.get("eta_s"), None)
+                    if eta is not None:   # under a minute: "<1m", never "~0m"
+                        pieces.append("~%s left" % fmt_elapsed(eta) if eta >= 60 else "<1m left")
+                    cores = _num(guard.get("cores"), None)
+                    if cores is not None:
+                        pieces.append("%.1f cores" % cores)
+                    detail = "".join(" · " + p for p in pieces if p)
+                elif not label:     # 3.34 (C3): an unguarded shell's own log or Claude Code's output file
+                    for key in ("log", "out"):
+                        path = _shell_path(project, s.get(key))
+                        found = _log_tail_text(path) if path else ""
+                        if found:
+                            detail = " · " + found
+                            break
+                text = "  %s %s · running %s%s%s" % (SHELL_SPINNER[int(now) % 4], who, ran, detail, tail)
                 color = DIM
             if max_w > 0 and len(text) > max_w:
                 text = text[:max_w - 1] + "…"

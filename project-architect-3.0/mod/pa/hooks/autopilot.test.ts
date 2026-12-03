@@ -4904,9 +4904,9 @@ describe('leftovers after a hand-back, and the 30-minute notice (3.32.1)', () =>
 })
 
 describe('the band (3.23 T13)', () => {
-  test("the tick writes it: the loop line with task n of m, the expert and its coder's last step; AbovePrompt draws it on terminal and desktop, idle and a survey draw the engine", async ($, on) => {
+  test("the tick writes it: the loop line with the task and done/total (3.34), the expert and its coder's last step; AbovePrompt draws it on terminal and desktop, idle and a survey draw the engine", async ($, on) => {
     const clock = mock.clock(on, { now: 1_000 })
-    const w = world(on, { [`${ROOT}/${PLAN}`]: '# Phase 3.23 — Autopilot\n' })
+    const w = world(on, { [`${ROOT}/${PLAN}`]: '# Phase 3.23 — Autopilot\n\n## Tasks\n- T1 | next | title: a |\n- T2 | next | title: b |\n' })
     w.answer = argv => (argv.slice(1).join(' ').startsWith('tools/plan_edit.py show') ? ok('T1 | running | x\nT2 | queued | x\n') : defaultAnswer(argv))
     on('ui.render', async ($, e) => {
       const { Text } = $.ui.resolve(e)
@@ -4943,13 +4943,13 @@ describe('the band (3.23 T13)', () => {
     await clock.advance(2_000)
     for (const surface of ['terminal', 'desktop'] as const) {
       const drawn = await mount(surface)
-      expect(drawn).toContain('Phase 3.23 · T1 (1 of 2)')
+      expect(drawn).toContain('Phase 3.23 · T1 · 0/2')
       expect(drawn).toContain('pa-expert')
       expect(drawn).toContain('#0087ff')
       expect(drawn).toContain(' T1 · c1')
       expect(drawn).toContain('  Edit calc/add.py · ')
       const mine = JSON.stringify(paPart(JSON.parse(drawn)) ?? null)
-      expect(mine).toContain('Phase 3.23 · T1 (1 of 2)')
+      expect(mine).toContain('Phase 3.23 · T1 · 0/2')
       expect(mine).not.toContain('engine')
       expect(await mount(surface, true)).toContain('engine')
     }

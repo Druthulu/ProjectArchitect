@@ -582,6 +582,47 @@ describe('router route', () => {
     expect((await drain($.turn.step({ turnId: 'T2', index: 0, model: 'opus', messageCount: 1 }))).result.answer).toBe(CLAUDE('Late fact.', 'opus')) // 3.24 T17g: the usage's model, no effort
   })
 
+  test('3.34 C6: a hand-back turn answered before turn.start\'s work: the reply shows through the marker after Claude\'s turn end', async ($, on) => {
+    const clock = mock.clock(on, { now: 1_000 })
+    const prior = JSON.stringify({ v: 1, gen: 1, sid: 'S1', partner: { agentId: 'P1' } })
+    world(on, { [`${ROOT}/.claude/pa.json`]: ON, [`${BASE}/S1/state.json`]: prior }, {})
+    const n = net(on)
+    n.list = [{ id: 'P1', status: 'idle' }]
+    await $.session.start(ISTART)
+    const hb = handback('P1', 'Missed fact.')
+    await $.prompt.submit({ text: hb, origin: { kind: 'peer' }, wait: false })
+    // the turn is answered first (no registered kind: the stub), turn.start's work comes late
+    expect((await drain($.turn.step({ turnId: 'T1', index: 0, model: 'opus', messageCount: 1 }))).result.answer).toBe(SENT)
+    await $.turn.start({ text: hb, turnId: 'T1' })
+    await $.turn.complete({ turnId: 'A1', agentId: 'P1', answer: 'Missed fact.', durationMs: 9, isAborted: false, reason: 'answer', usage: USAGE })
+    await clock.advance(6_000)
+    expect(n.submits).toEqual([MARK1])
+    await $.turn.start({ text: MARK1, turnId: 'T2' })
+    expect((await drain($.turn.step({ turnId: 'T2', index: 0, model: 'opus', messageCount: 1 }))).result.answer).toBe(CLAUDE('Missed fact.', 'opus'))
+  })
+
+  test('3.34 C6: a reply drawn just before the fallback fires shows once; a second delivery is the stub', async ($, on) => {
+    const clock = mock.clock(on, { now: 1_000 })
+    const prior = JSON.stringify({ v: 1, gen: 1, sid: 'S1', partner: { agentId: 'P1' } })
+    world(on, { [`${ROOT}/.claude/pa.json`]: ON, [`${BASE}/S1/state.json`]: prior }, {})
+    const n = net(on)
+    n.list = [{ id: 'P1', status: 'idle' }]
+    await $.session.start(ISTART)
+    const step = async (turnId: string, text: string): Promise<string> => {
+      await $.turn.start({ text, turnId })
+      return (await drain($.turn.step({ turnId, index: 0, model: 'opus', messageCount: 1 }))).result.answer
+    }
+    await $.turn.complete({ turnId: 'A1', agentId: 'P1', answer: 'Near fact.', durationMs: 9, isAborted: false, reason: 'answer', usage: USAGE })
+    await clock.advance(4_000)
+    const hb = handback('P1', 'Near fact.')
+    await $.prompt.submit({ text: hb, origin: { kind: 'peer' }, wait: false })
+    expect(await step('T1', hb)).toBe(CLAUDE('Near fact.'))
+    await clock.advance(3_000)
+    expect(n.submits).toEqual([])
+    await $.prompt.submit({ text: hb, origin: { kind: 'peer' }, wait: false })
+    expect(await step('T2', hb)).toBe(SENT)
+  })
+
   test('3.24 T13B: the band: Claude\'s row with its step; `‹pa› working` with cycling dots', async ($, on) => {
     const clock = mock.clock(on, { now: 1_000 })
     const prior = JSON.stringify({ v: 1, gen: 1, sid: 'S1', partner: { agentId: 'P1' } })
@@ -2940,12 +2981,12 @@ describe('the session title (3.23 T13d.c2)', () => {
     return w
   }
 
-  test('both hooks return <project> · Phase <id> · <done>/<total>; each prompt is a debug event', async ($, on) => {
+  test('both hooks return <project> · <id> <short name> · <done>/<total>; each prompt is a debug event', async ($, on) => {
     const w = await titled($, on, { [`${ROOT}/phase-ends/current/PHASE_PLAN.md`]: PLAN })
     const s = await $.classic.SessionStart({ source: 'startup', session_id: 'S1' } as never)
-    expect((s as { sessionTitle?: string }).sessionTitle).toBe('Calc · Phase 3.23 · 1/2')
+    expect((s as { sessionTitle?: string }).sessionTitle).toBe('Calc · 3.23 Autopilot · 1/2')
     const u = await $.classic.UserPromptSubmit({ prompt: 'hi', session_id: 'S1', source: 'system' } as never)
-    expect((u as { sessionTitle?: string }).sessionTitle).toBe('Calc · Phase 3.23 · 1/2')
+    expect((u as { sessionTitle?: string }).sessionTitle).toBe('Calc · 3.23 Autopilot · 1/2')
     expect(debugKinds(w)).toContain('pa.title')
   })
 

@@ -130,7 +130,10 @@ takes the context it takes. Plain-English recaps at phase end define every term 
 ## 9. Long compute and harness gotchas
 A command that may run longer than a few minutes (a bake, a backtest, a batch) runs as a background shell (Bash
 `run_in_background: true`). Then end your turn without handing back (a hand-back ends your run); the shell's
-completion notice wakes you: read its output, finish, and hand back your report. Shorter commands run in the
+completion notice wakes you: read its output, finish, and hand back your report. A run expected to take more than
+about 10 minutes runs under PA3's guard, `{{PY}} tools/pa_guard.py --log <file> --estimate <seconds> -- <command>`
+(log, stall and overrun stop, statusline progress; a counted job prints `PROGRESS: <what> <n>/<m>` or
+`PROGRESS: <count> <unit> left` lines). Shorter commands run in the
 foreground with a raised timeout (`BASH_MAX_TIMEOUT_MS` is set). A command that can wait for input or never ends (an
 interpreter with no script, a server, a watcher) never runs in the foreground: Claude Code keeps it running after the
 time limit, and while it runs your report can't reach whoever briefed you; feed it its input, or run it in the

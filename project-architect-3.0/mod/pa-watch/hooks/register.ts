@@ -78,8 +78,14 @@ const quiet = (): undefined => undefined
  * SHELLS_FILE, shellsOf): `{ <agentId>: [{ id, name, at, type, exit?, moved? }] }`, from the call to its completion notice;
  * 3.32.1 T3: `moved` when Claude Code pushed a foreground call into the background at its time limit; 3.32.11 T2:
  * `ended` (ms) beside a failed shell's `exit`: the band drops its red row 2 minutes after it; 3.32.17: a stopped agent's
- * records go at the next turn's start (shellsPrune); 3.33.5: `proc`, the Claude Code process that started it (procOf). */
-type ShellRec = { id: string; name: string; at: number; type: string; exit?: number; ended?: number; moved?: boolean; proc?: string }
+ * records go at the next turn's start (shellsPrune); 3.33.5: `proc`, the Claude Code process that started it (procOf).
+ * 3.34: where its output goes (shellPaths): `cmd` (at most 300 chars), `out` (Claude Code's output file), `log` (the last
+ * stdout redirect target), `guard` (a `pa_guard.py` run's status file); paths as written, a relative one joined to a
+ * leading `cd <dir> &&`'s folder, else relative to the project root. */
+type ShellRec = {
+  id: string; name: string; at: number; type: string; exit?: number; ended?: number; moved?: boolean; proc?: string
+  cmd?: string; out?: string; log?: string; guard?: string
+}
 let shellsChain: Promise<unknown> = Promise.resolve() // one read-modify-write at a time
 /** A shell's name: the last script-like token's basename (`bake_rest.sh`), else the last command's first word; 3.3 T7:
  * a `pa_ext.py run` is `external <stem>`, its brief's basename without the extension (`external T4.c1`). 3.32.8: the
@@ -96,6 +102,31 @@ const shellName =(command: string): string => {
   const last = command.split(/&&|\|\||;/).pop()?.trim().split(/\s+/)[0] ?? ''
   return (script ?? last).split(/[\/]/).pop() ?? ''
 }
+/** 3.34 (C2): a command's output paths for its ShellRec: `log`, the last `>`, `>>`, `&>` or `1>` target that is not
+ * `/dev/null` or `&N` (`2>&1` is none); `guard`, `pa_guard.py`'s `--log` value + `.guard.json`; `out`, from the Bash
+ * result's "Output is being written to: <path>." (the final dot stripped). */
+const unquote = (w: string): string => w.replace(/^"(.*)"$|^'(.*)'$/, (_, a?: string, b?: string) => a ?? b ?? '')
+const shellPaths = (command: string, resultText: string): { cmd: string; out?: string; log?: string; guard?: string } => {
+  const cd = /^\s*cd\s+("[^"]*"|'[^']*'|[^\s;&|]+)\s*&&/.exec(command)?.[1]
+  const at = (p: string): string => (cd === undefined || /^([\/\\~]|[A-Za-z]:[\/\\])/.test(p) ? p
+    : `${unquote(cd).replace(/[\/\\]+$/, '')}/${p}`)
+  const targets = [...command.matchAll(/(?<![\w&>])(?:&>>?|1?>>?)\s*("[^"]*"|'[^']*'|[^\s;&|()<>]+)/g)]
+    .map(x => unquote(x[1] ?? '')).filter(t => t !== '' && t !== '/dev/null')
+  const log = targets[targets.length - 1]
+  const words = command.split(/\s+/).map(unquote)
+  const g = words.findIndex(w => /(^|[\/\\])pa_guard\.py$/.test(w))
+  const rest = g < 0 ? [] : words.slice(g + 1, words.includes('--', g) ? words.indexOf('--', g) : undefined)
+  const li = rest.findIndex(w => w === '--log' || w.startsWith('--log='))
+  const lw = li < 0 ? '' : (rest[li] ?? '')
+  const glog = li < 0 ? '' : (lw.startsWith('--log=') ? lw.slice(6) : (rest[li + 1] ?? ''))
+  const out = /Output is being written to: ([^\n]+)/.exec(resultText)?.[1]?.trim().replace(/\.$/, '')
+  return {
+    cmd: command.slice(0, 300), ...(out ? { out } : {}), ...(log === undefined ? {} : { log: at(log) }),
+    ...(glog === '' ? {} : { guard: `${at(glog)}.guard.json` }),
+  }
+}
+/** 3.34 (C4): PA3's guard exits: 124 a stall, 125 an overrun; the line's reason when the status file has none. */
+const GUARD_REASON: Readonly<Record<number, string>> = { 124: 'no CPU and no output for 10 min', 125: 'over twice its estimate' }
 /** 3.32.7: `pa_ext.py run`'s exit when it refused to start the coder (pa_ext `claim`); its shell leaves no record. */
 const EXT_REFUSED = 4
 /** The completion notice's task id and outcome: removed (`exit` undefined) on a clean end, else its exit code (-1 unknown). */
@@ -574,7 +605,11 @@ export const register: Register = on => {
         if (id !== '') {
           const agent = e.agentId
           const type = f.type !== '' ? f.type : ((await $.agent.list().catch(() => [])).find(a => a.id === agent)?.type ?? '')
-          const rec: ShellRec = { id, name: shellName(String(args['command'] ?? '')), at: Date.now(), type, ...(bg ? {} : { moved: true }), proc: await procOf($) }
+          const command = String(args['command'] ?? '')
+          const said = [r.text ?? '', typeof r.result === 'string' ? r.result : ''].join('\n') // 3.34: the output file's sentence
+          // 3.34: a guarded run is named by its command, the text after the guard's `--`.
+          const guarded = /pa_guard\.py["']?\s.*?\s--\s+(.+)$/s.exec(command)?.[1]
+          const rec: ShellRec = { id, name: shellName(guarded ?? command), at: Date.now(), type, ...(bg ? {} : { moved: true }), proc: await procOf($), ...shellPaths(command, said) }
           await shellsEdit($, s => ({ ...s, [agent]: [...(s[agent] ?? []).filter(x => x.id !== id), rec] }))
         }
         // 3.32.20: the files the command changed (Claude Code's `bashEditDiff`), one card (edit.bashEditOf).
@@ -658,13 +693,44 @@ export const register: Register = on => {
         const ended = await $.clock.now() // 3.32.11 T2
         const gone = (x: ShellRec): boolean => x.id === end.id
           && (end.exit === undefined || (end.exit === EXT_REFUSED && x.name.startsWith('external ')))
+        let stopped: { agent: string; rec: ShellRec } | null = null // 3.34 (C4): a guarded run's first stop notice
         await shellsEdit($, s => {
           if (!Object.values(s).some(l => l.some(x => x.id === end.id))) {
             return null
           }
+          for (const [a, l] of Object.entries(s)) {
+            const x = l.find(y => y.id === end.id && y.exit === undefined && y.guard !== undefined)
+            if (x !== undefined && (end.exit === 124 || end.exit === 125)) {
+              stopped = { agent: a, rec: x }
+            }
+          }
           return Object.fromEntries(Object.entries(s).map(([a, l]) => [a, l.filter(x => !gone(x))
             .map(x => (x.id === end.id ? { ...x, exit: end.exit, ended } : x))]))
         })
+        const stop = stopped as { agent: string; rec: ShellRec } | null
+        if (stop !== null && end.exit !== undefined) {
+          // 3.34 (C4): one line under the shell's agent, drawn as its text (kind "text", as its statements and narration).
+          const root = await $.session.root()
+          const sid = await $.session.id()
+          const g = stop.rec.guard ?? ''
+          let reason = ''
+          try {
+            const v = JSON.parse((await $.fs.read(/^([\/\\~]|[A-Za-z]:[\/\\])/.test(g) ? g : `${root}/${g}`).catch(() => null)) ?? '{}') as { reason?: unknown }
+            reason = typeof v.reason === 'string' ? v.reason.trim() : ''
+          } catch {
+            reason = ''
+          }
+          const stateText = await $.fs.read(`${root}/.run/mod/${sid}/state.json`).catch(() => null)
+          const f = factsOf(stop.agent)
+          const row = f.type !== '' ? null : (await $.agent.list().catch(() => [])).find(a => a.id === stop.agent)
+          const type = row === null ? f.type : (row?.type ?? stop.rec.type)
+          const desc = row === null ? f.description : hintOf(row?.description ?? '').desc
+          const at = Date.now()
+          feedSeq += 1
+          const text = `‹pa› ${stop.rec.name} stopped by PA3's guard: ${reason !== '' ? reason : (GUARD_REASON[end.exit] ?? '')}`
+          const body = feedRecord({ agent: stop.agent, type, desc, planning: agents.get(stop.agent)?.planning === true, text, at, kind: 'text' })
+          await $.fs.write(`${feedDirOf(stateText, root, sid)}/in/${feedName(at, feedSeq)}`, body).catch(quiet)
+        }
       }
     } catch {
       // best effort: the row is kept whatever the record does

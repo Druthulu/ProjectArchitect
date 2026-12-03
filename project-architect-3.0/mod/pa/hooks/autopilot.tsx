@@ -56,8 +56,8 @@
 // T11-fix2: the loop agent's `$.agent.list()` status every tick: pending/running/waiting busy; killed, failed, or absent
 // 15 s after its spawn, with no contract: the `stopped` hold and a notice (a Ctrl+C is the developer's; never resumed by
 // the loop); with a contract, routed. `release(stopped)` resumes it by message, else (or `fresh`) respawns it.
-// 3.23 T13: after each step the tick writes the band (`pa.band`): the loop's line (phase, task n of m from loop.json
-// `taskPos`, kept at spawn, holds, the close step) and a row per live agent under the loop task or the side agent.
+// 3.23 T13: after each step the tick writes the band (`pa.band`): the loop's line (phase, task and done/total from loop.json
+// `taskCount` (3.34; was `taskPos`), kept at spawn, holds, the close step) and a row per live agent under the loop task or the side agent.
 // 3.23 T13d.c11: nothing starts on its own. Every session start (startup, resume, /clear) whose loop would act (a spawn, a
 // recovery, the close chain, the next generation's start, a plan to draft) pushes `held(session)`; silence never ends it,
 // the developer's message pushes no `talk` under it, and Claude's `release({hold: "session"})` lets the loop go on.
@@ -96,7 +96,7 @@ import {
   LIMIT_SLACK_MS, limitHeldLine, limitKindOf, limitName, limitResumedLine, usageLimit,
   contextLines, CURATE_OPTIONS, curateQuestion, deferredOf, firstRunLine, type Drift, DRIFT_OPTIONS, driftOf, driftQuestion, driftRows, type GenStart,
   genNotice, genStartOf, newGenStart, phaseEndsOf, renewalNotice, type UpdateAsk, updateNotice, updateOf, UPDATE_OPTIONS,
-  archiveLines, bandLine, batchDoneNotice, batchOf, CHAIN_STEPS, closeNotice, driveOf, extHealthNotice, extHealthOf, extReviewLine, genEndOf, keepSummary, planPhase, closedLine, recalcSessions, summariesOf, taskPosOf, withDrive, withPhaseSid,
+  archiveLines, bandLine, batchDoneNotice, batchOf, CHAIN_STEPS, closeNotice, driveOf, extHealthNotice, extHealthOf, extReviewLine, genEndOf, keepSummary, planPhase, closedLine, recalcSessions, summariesOf, planCounts, withDrive, withPhaseSid,
   BANK_MARKER, BANK_OPTIONS, bankNotice, bankQuestion, generalizableCount, SET_BACK, setAsideOf,
   installingNotice, loadedNotice, olderRunWork, RUN_REVIEW_MARKER, runReviewNotice, CATCH_UP_V, CARD_MERGE_FILE, CARD_MERGE_SEEN, cardMergeOf, mergeSeenOf, mergeSeenText, unseenMerge, openPhaseOf, finishedTaskDirs, CATCH_UP_QUESTION, CATCH_UP_OPTIONS, catchUpNotice, mergeNotice, CLEANUP_ASK, CLEANUP_LIST, CLEANUP_OPTIONS, cleanupQuestion, START_CHECK, startCheckOffline, startCheckState, offlineNotice, manualUpdate, UPDATE_ENV, updateFailedNotice, pausedDoneNotice, pausedHandbackNotice, pausedNotice, markerOf, modFilesKey, RELOAD_NOTICE, RELEASE_CHECK_MS, RELEASE_MARKER, releaseNotice, releaseOf, RELEASE_OPTIONS, releaseQuestion, runRunning, runToReport, UPDATE_LOG, UPDATE_MARKER, updateDoneNotice, updateFact, updateOutcome, updateSeenOf,
   UPGRADE_MD, upgradeLeftNotice, upgradeOf, UPGRADE_ROUNDS, FORWARD_TTL_MS, SHELLS_FILE, shellNotice, shellsOf, shellsOut, waitingShell,
@@ -1223,9 +1223,11 @@ export function armAutopilot(on: On): void {
           // The task after this one, for the router's talk line (T5b2).
           const rows = await py('tools/plan_edit.py', 'show', '--tasks')
           const nextId = rows.exitCode === 0 ? nextTaskOf(rows.stdout, plan.id) : ''
-          // Its place in the plan, for the band's `T3 (2 of 5)` (3.23 T13).
-          const taskPos = rows.exitCode === 0 ? taskPosOf(rows.stdout, plan.id) : null
-          await save({ ...s, task: { ...task, plan, agentId: id } as LoopTask, nextId, taskPos, spawnRetry: null } as LoopState, 'spawn')
+          // The plan's done/total, for the band's `T3 · 2/5` (3.34: the statusline's count; was the row among all rows, 3.23 T13).
+          const planText = await $.fs.read(`${root}/${PLAN}`).catch(() => null)
+          const pc = planText === null ? null : planCounts(planText)
+          const taskCount = pc === null || pc.rows === 0 ? null : [pc.done, pc.total]
+          await save({ ...s, task: { ...task, plan, agentId: id } as LoopTask, nextId, taskCount, spawnRetry: null } as LoopState, 'spawn')
           await journal(plan.id, 'start', { agentId: id, role: agent, task: plan.id },
             `${agent} ${id} started on ${plan.id} ${title} (${kind}, attempt ${String(attempt)}); start ${startSha || '?'}.`)
           // 3.23 T13d.c3: the start card is one feed record, labelled as this task's expert (zero tokens).

@@ -1,0 +1,158 @@
+"""Tests for tools/pa_guard.py -- the guard (3.34 C1): progress, ETA, the status file, stall and overrun stops."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOOL = os.path.join(PKG, "tools", "pa_guard.py")
+sys.path.insert(0, os.path.join(PKG, "tools"))
+
+import pa_guard as G  # noqa: E402
+
+FIELDS = {"v", "cmd", "log", "pid", "started", "estimate", "updated", "state", "rc", "cores", "log_bytes",
+          "progress", "eta_s", "eta_basis", "last_line", "ended", "reason"}
+
+
+class ParseTest(unittest.TestCase):
+    def test_pair_with_commas(self):
+        p = G.parse_progress("  PROGRESS: 1,234/56,789 functions")
+        self.assertEqual((p["n"], p["m"], p["left"], p["unit"]), (1234, 56789, None, None))
+        self.assertEqual(p["text"], "1,234/56,789 functions")
+
+    def test_left(self):
+        p = G.parse_progress("PROGRESS: 3,200 files left")
+        self.assertEqual((p["n"], p["m"], p["left"], p["unit"]), (None, None, 3200, "files"))
+
+    def test_both_and_first_pair(self):
+        p = G.parse_progress("PROGRESS: batch 2/10, 7/9 tests; 40 items left")
+        self.assertEqual((p["n"], p["m"], p["left"], p["unit"]), (2, 10, 40, "items"))
+
+    def test_not_progress(self):
+        self.assertIsNone(G.parse_progress("progress: 2/10"))
+        self.assertIsNone(G.parse_progress("built 2/10"))
+        p = G.parse_progress("PROGRESS: warming up")
+        self.assertEqual((p["n"], p["left"]), (None, None))
+
+
+class EtaTest(unittest.TestCase):
+    def test_estimate_without_points(self):
+        self.assertEqual(G.compute_eta([], 600, 100), (500, "estimate"))
+        self.assertEqual(G.compute_eta([], 600, 900), (0, "estimate"))
+
+    def test_estimate_under_span(self):
+        pts = [{"at": 1000, "n": 1, "m": 10, "left": None}, {"at": 1059, "n": 5, "m": 10, "left": None}]
+        self.assertEqual(G.compute_eta(pts, 600, 100), (500, "estimate"))
+
+    def test_pair_pace(self):
+        pts = [{"at": 1000, "n": 10, "m": 100, "left": None}, {"at": 1030, "n": 15, "m": 100, "left": None},
+               {"at": 1060, "n": 20, "m": 100, "left": None}]
+        self.assertEqual(G.compute_eta(pts, 600, 100), (480, "progress"))   # 10 per 60 s, 80 to go
+
+    def test_falling_left(self):
+        pts = [{"at": 0, "n": None, "m": None, "left": 300}, {"at": 120, "n": None, "m": None, "left": 200}]
+        self.assertEqual(G.compute_eta(pts, 600, 100), (240, "progress"))
+
+    def test_no_pace_falls_back(self):
+        pts = [{"at": 0, "n": 5, "m": 10, "left": None}, {"at": 120, "n": 5, "m": 10, "left": None}]
+        self.assertEqual(G.compute_eta(pts, 600, 100), (500, "estimate"))
+
+
+class RunTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="pa3-guard-")
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.log = os.path.join(self.dir, "sub", "run.log")
+
+    def guard(self, code, *opts):
+        args = [sys.executable, TOOL, "--log", self.log, "--grace", "1"] + list(opts) + ["--", sys.executable,
+                                                                                         "-c", code]
+        p = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                           timeout=60)
+        with open(self.log + ".guard.json", encoding="utf-8") as fh:
+            st = json.load(fh)
+        with open(self.log, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        return p, st, text
+
+    def test_rc_pass_through_and_status(self):
+        p, st, _ = self.guard("import sys; print('hello'); print('last one'); sys.exit(3)",
+                              "--estimate", "60", "--sample", "0.2")
+        self.assertEqual(p.returncode, 3)
+        self.assertEqual(set(st), FIELDS)
+        self.assertEqual((st["v"], st["state"], st["rc"], st["estimate"]), (1, "done", 3, 60))
+        self.assertEqual(st["last_line"], "last one")
+        self.assertEqual(st["eta_basis"], "estimate")
+        self.assertIsNone(st["reason"])
+        self.assertGreaterEqual(st["ended"], st["started"])
+        self.assertIn("-c", st["cmd"])
+        self.assertTrue(p.stdout.startswith("pa_guard: rc 3 · "), p.stdout)
+        self.assertIn("· done\n", p.stdout)
+        self.assertIn("hello\nlast one\n", p.stdout)
+
+    def test_tail_lines(self):
+        p, _, _ = self.guard("print('\\n'.join('line%d' % i for i in range(50)))",
+                             "--estimate", "60", "--sample", "0.2", "--tail", "3")
+        self.assertEqual(p.stdout.splitlines()[1:], ["line47", "line48", "line49"])
+
+    def test_progress_in_status(self):
+        _, st, _ = self.guard("import time; print('PROGRESS: 2/10 files'); time.sleep(1)",
+                              "--estimate", "60", "--sample", "0.2")
+        self.assertEqual((st["progress"]["n"], st["progress"]["m"]), (2, 10))
+        self.assertEqual(st["progress"]["text"], "2/10 files")
+        self.assertIsNotNone(st["progress"]["at"])
+
+    def test_stall(self):
+        p, st, text = self.guard("import time; time.sleep(30)",
+                                 "--estimate", "60", "--stall-min", "0.02", "--sample", "0.2")
+        self.assertEqual(p.returncode, 124)
+        self.assertIn("PA_GUARD STALL ", text)
+        self.assertEqual((st["state"], st["rc"]), ("stalled", 124))
+        self.assertEqual(st["reason"], "no CPU and no output for 0.02 min")
+        self.assertIn("· stalled\n", p.stdout)
+
+    def test_overrun(self):
+        p, st, text = self.guard("while True: pass", "--estimate", "1", "--sample", "0.2")
+        self.assertEqual(p.returncode, 125)
+        self.assertIn("PA_GUARD SLOW ", text)
+        self.assertEqual((st["state"], st["rc"]), ("slow", 125))
+        self.assertEqual(st["reason"], "ran past twice its estimate of 1s")
+        self.assertGreater(st["cores"], 0.05)
+
+    @unittest.skipIf(os.name == "nt", "POSIX process groups")
+    def test_grandchild_stopped(self):
+        pidfile = os.path.join(self.dir, "gc.pid")
+        code = ("import subprocess, time; c = subprocess.Popen(['sleep', '30']); "
+                "open(%r, 'w').write(str(c.pid)); time.sleep(30)" % pidfile)
+        p, _, _ = self.guard(code, "--estimate", "60", "--stall-min", "0.02", "--sample", "0.2")
+        self.assertEqual(p.returncode, 124)
+        with open(pidfile) as fh:
+            pid = int(fh.read())
+        self.assertTrue(_gone(pid), "grandchild %d still running" % pid)
+
+
+def _gone(pid):
+    deadline = time.time() + 3
+    while time.time() < deadline:
+        try:
+            with open("/proc/%d/stat" % pid) as fh:
+                if fh.read().rsplit(")", 1)[1].split()[0] == "Z":
+                    return True
+        except OSError:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            except PermissionError:
+                pass
+        time.sleep(0.1)
+    return False
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1055,6 +1055,75 @@ describe('background shells (3.28.1 T15)', () => {
     await $.turn.start({ text: '', turnId: 'U2' })
     expect(Object.keys(shells(m))).toEqual(['C2', 'C3'])
   })
+
+  type Paths = { cmd?: string; out?: string; log?: string; guard?: string }
+  test('3.34: a record carries cmd, the last stdout redirect as log, a guard\'s status file, a cd\'s folder joined', async ($, on) => {
+    mock.clock(on)
+    const m = world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {}, LIST)
+    let n = 0
+    on('tool.call', { tool: 'Bash' }, async () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: `p${String(n += 1)}` } }) as never)
+    await $.session.start(START)
+    const cmds = [
+      'python tools/pa_guard.py --log .run/3.34/bake.log --estimate 1800 -- bash tools/bake.sh',
+      'make gate > .run/3.34/gate.log 2>&1',
+      'python x.py > /dev/null 2>&1',
+      'cd sub && python run.py --n 3 >> out.log 2>&1',
+      `python long.py ${'a'.repeat(400)}`,
+    ]
+    for (const command of cmds) {
+      await $.tool.call({ tool: 'Bash', command, run_in_background: true, agentId: 'C1' } as never)
+    }
+    const got = (shells(m)['C1'] ?? []) as Paths[]
+    expect(got.map(s => [s.log, s.guard])).toEqual([
+      [undefined, '.run/3.34/bake.log.guard.json'], ['.run/3.34/gate.log', undefined], [undefined, undefined],
+      ['sub/out.log', undefined], [undefined, undefined],
+    ])
+    expect(got.map(s => s.cmd?.length)).toEqual([...cmds.slice(0, 4).map(c => c.length), 300])
+  })
+
+  test('3.34: a guarded shell is named by the command after the guard\'s --', async ($, on) => {
+    mock.clock(on)
+    const m = world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {}, LIST)
+    let n = 0
+    on('tool.call', { tool: 'Bash' }, async () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: `k${String(n += 1)}` } }) as never)
+    await $.session.start(START)
+    await $.tool.call({ tool: 'Bash', command: 'python tools/pa_guard.py --log out.log --estimate 600 -- make -j16', run_in_background: true, agentId: 'C1' } as never)
+    await $.tool.call({ tool: 'Bash', command: 'python tools/pa_guard.py --log out.log --estimate 600 -- bash .run/x/loop.sh 22', run_in_background: true, agentId: 'C1' } as never)
+    expect(shells(m)['C1']?.map(s => s.name)).toEqual(['make', 'loop.sh'])
+  })
+
+  test('3.34: out is Claude Code\'s output file from the result text, its final dot stripped', async ($, on) => {
+    mock.clock(on)
+    const m = world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {}, LIST)
+    const res = 'Command running in background with ID: q1. Output is being written to: /tmp/claude/tasks/q1.output.'
+    on('tool.call', { tool: 'Bash' }, async () => ({ result: res, text: res }) as never)
+    await $.session.start(START)
+    await $.tool.call({ tool: 'Bash', command: 'make gate', run_in_background: true, agentId: 'C1' } as never)
+    expect(((shells(m)['C1'] ?? []) as Paths[]).map(s => s.out)).toEqual(['/tmp/claude/tasks/q1.output'])
+  })
+
+  test('3.34: a guard stop posts one line under the shell\'s agent: the status file\'s reason, else the fallback', async ($, on) => {
+    mock.clock(on)
+    const STATUS = `${ROOT}/.run/3.34/a.log.guard.json`
+    const m = world(on, { [`${ROOT}/.claude/pa.json`]: ON, [STATUS]: JSON.stringify({ v: 1, state: 'stalled', reason: 'no CPU and no output for 12 min' }) }, {}, LIST)
+    let n = 0
+    on('tool.call', { tool: 'Bash' }, async () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: `g${String(n += 1)}` } }) as never)
+    await $.session.start(START)
+    await $.tool.call({ tool: 'Bash', command: 'python tools/pa_guard.py --log .run/3.34/a.log --estimate 60 -- python a.py', run_in_background: true, agentId: 'C1' } as never)
+    await $.tool.call({ tool: 'Bash', command: 'python tools/pa_guard.py --log .run/3.34/b.log --estimate 60 -- python b.py', run_in_background: true, agentId: 'C1' } as never)
+    await $.tool.call({ tool: 'Bash', command: 'python c.py', run_in_background: true, agentId: 'C1' } as never)
+    const lines = (): Record<string, unknown>[] => [...m].filter(([p]) => p.startsWith(`${ROOT}/.run/mod/S1/feed/in/`))
+      .sort(([a], [b]) => a.localeCompare(b)).map(([, t]) => JSON.parse(t) as Record<string, unknown>)
+    await append($, notice('g1', 'failed', 'Background command "a" failed with exit code 124'))
+    expect(lines().map(r => [r['agent'], r['kind'], r['text']])).toEqual([['C1', 'text', '‹pa› a.py stopped by PA3\'s guard: no CPU and no output for 12 min']])
+    await append($, notice('g1', 'failed', 'Background command "a" failed with exit code 124')) // the same notice again: no second line
+    await append($, notice('g2', 'failed', 'Background command "b" failed with exit code 125'))
+    await append($, notice('g3', 'failed', 'Background command "c" failed with exit code 124')) // unguarded: none
+    expect(lines().map(r => r['text'])).toEqual([
+      '‹pa› a.py stopped by PA3\'s guard: no CPU and no output for 12 min',
+      '‹pa› b.py stopped by PA3\'s guard: over twice its estimate',
+    ])
+  })
 })
 
 // 3.29.9: the router's display trim: the watcher answers the router's `pa-trim` compaction of the main conversation with

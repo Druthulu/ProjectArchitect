@@ -934,6 +934,14 @@ def wait_spec_ok(spec):
     return re.sub(r"^([\"'`])(.*)\1$", r"\2", m.group(2)) != ""
 
 
+def _title_words(title):
+    """3.34 E: '' when a title holds 8-20 words, else the lint's warning tail."""
+    n = len((title or "").split())
+    if 8 <= n <= 20:
+        return ""
+    return "has %d words (aim for 10-15: '<short name>: <what it does>')" % n
+
+
 def cmd_lint(a, root, path, text, explicit):
     problems = []
     warns = []
@@ -941,6 +949,13 @@ def cmd_lint(a, root, path, text, explicit):
     lines, tasks, headings = parse(text)
     if not lines or not split_eol(lines[0])[0].startswith("# Phase"):
         problems.append("line 1: expected '# Phase <N> -- <name>'")
+    else:
+        # 3.34 E: a warning, never a failure, for a phase title outside 8-20 words (`<short name>: <what it does>`)
+        hm = re.match(r"^#\s*Phase\s+\S+\s*(?:—|--|-)?\s*(.*?)\s*(?:\(implements[^)]*\))?\s*$",
+                      split_eol(lines[0])[0])
+        tw = _title_words(hm.group(1) if hm else "")
+        if tw:
+            warns.append("line 1: phase title " + tw)
     if not re.search(r"(?m)^Milestone:", text):
         problems.append("header: no 'Milestone:' line")
     if headings.get("Tasks") is None:
@@ -969,6 +984,10 @@ def cmd_lint(a, root, path, text, explicit):
         if "title" not in t.fields:
             # 3.11 T13 (developer): a warning, never a failure, so approvals and the bench's grading stay as they were
             warns.append("line %d: %s no 'title:' (the statusline and the expert's label show it)" % (n, t.id))
+        else:
+            tw = _title_words(t.get("title"))
+            if tw:
+                warns.append("line %d: %s title %s" % (n, t.id, tw))
         coder = t.get("coder")
         if coder and not coder_ok(coder) and coder not in _LEGACY_CODERS:
             problems.append("line %d: %s coder '%s' not in %s|<config>/<alias>"

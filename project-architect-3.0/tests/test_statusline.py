@@ -350,7 +350,8 @@ class ProjectLineTest(LedgerCase):
         header = lines[0]
         self.assertIn("2/4", header)
         self.assertIn("Phase 36", header)
-        self.assertNotIn("levers-off", header)  # T1.c2: phase number only, no name
+        self.assertIn("levers-off", header)  # 3.34: the full phase title (was T1.c2: number only)
+        self.assertNotIn("demo", header)     # 3.34: the prompt's border shows the project
         joined = "\n".join(lines)
         self.assertIn("T3", joined)
         self.assertIn("recipe rung", joined)
@@ -364,7 +365,7 @@ class ProjectLineTest(LedgerCase):
     def test_header_line_present_without_running_task(self):
         """T7.c1: the header line is present even with no running task."""
         self.make_project()
-        self.assertEqual(self.lines()[0], "demo · Phase 36 · 2/4")
+        self.assertEqual(self.lines()[0], "Phase 36 · levers-off · 2/4")
 
     def test_next_falls_back_to_first_queued(self):
         plan = PLAN.replace("- T3 | next  ", "- T3 | done  ")
@@ -552,11 +553,13 @@ class TaskProjectNameTest(LedgerCase):
     """T11.c1: the project name on the task block's current line."""
 
     def test_project_name_from_pa_json(self):
-        """task_project on: the project name appears on the header line."""
+        """3.34: with a phase known the header has no project name (the prompt's border shows it);
+        with none, the project name from pa.json keeps the line from being empty."""
         self.make_project(status={
             "task": "T3", "phase": "36", "started": "2026-09-12T20:58:00Z"})
         lines = self.lines()
-        self.assertIn("demo", lines[0])
+        self.assertNotIn("demo", lines[0])
+        self.assertEqual(lines[0], "Phase 36 · levers-off · 2/4")
         running = [l for l in lines if l.startswith("T3")][0]
         self.assertNotIn("demo", running)
         self.assertNotIn("Phase", running)
@@ -565,12 +568,11 @@ class TaskProjectNameTest(LedgerCase):
     def test_project_name_fallback_to_folder(self):
         """Without pa.json 'project', the folder name is used on the header line."""
         self.make_project(pa_json={"pa_version": "3.0.0", "phase_ends_dir": "phase-ends"},
-                          status={"task": "T3", "phase": "36",
-                                  "started": "2026-09-12T20:58:00Z"})
+                          plan=None, status={})     # 3.34: the project shows only with no phase known
         lines = self.lines()
         # the folder name is the temp dir's basename (from self.project)
         folder = os.path.basename(self.project)
-        self.assertIn(folder, lines[0])
+        self.assertEqual(lines[0], "%s · no phase" % folder)
 
 
 class EmptyPlanHeaderTest(LedgerCase):
@@ -601,13 +603,13 @@ class EmptyPlanHeaderTest(LedgerCase):
         self.make_project(plan=None)
         self.write_gen(self.GEN)
         lines = self.lines()
-        self.assertEqual(lines[0], "demo · Phase 3.9.5 · planning")
+        self.assertEqual(lines[0], "Phase 3.9.5 · planning")
         self.assertFalse(any(l.startswith("T") for l in lines[1:2]))
 
     def test_planning_with_taskless_phase_plan(self):
         self.make_project(plan="# Phase 3.9.5 — The warmer (draft)\n\n## Tasks\n")
         self.write_gen(self.GEN)
-        self.assertEqual(self.lines()[0], "demo · Phase 3.9.5 · planning")
+        self.assertEqual(self.lines()[0], "Phase 3.9.5 · planning")
 
 
 class PhasePlanScanTest(unittest.TestCase):
@@ -2308,6 +2310,82 @@ Milestone: the levers are off — verified by: python -m unittest discover tests
         self.assertFalse(any(" shell " in ln for ln in self.lines()))
         self.assertFalse(any("waiting" in ln for ln in lines))
 
+    def _guarded(self, name, status, rel="logs/run.log", **rec):
+        """A coder shell record with C2's fields and its guard status file (C1) under the project."""
+        self.make_project(plan=self.PLAN_SIX, status={
+            "task": "T3", "phase": "36", "started": "2026-09-12T20:58:00Z"})
+        if status is not None:
+            write_json(os.path.join(self.project, rel + ".guard.json"), status)
+        record = {"id": "b1", "name": name, "at": (time.time() - 125) * 1000, "type": "pa-coder",
+                  "cmd": "python tools/pa_guard.py --log %s -- make" % rel, "log": rel, "guard": rel + ".guard.json"}
+        record.update(rec)
+        record = {k: v for k, v in record.items() if v is not None}     # None: the field is absent
+        write_json(os.path.join(self.project, ".run", "mod", self.sid, "shells.json"), {"C1": [record]})
+        return [ln for ln in self.lines() if " shell " in ln]
+
+    def test_a_guarded_shell_shows_progress_eta_and_cores(self):
+        """3.34 (C3): a running guarded shell: its progress text, ~ETA left and cores to one decimal."""
+        shells = self._guarded("bake.sh", {"v": 1, "state": "running", "cores": 3.46, "eta_s": 1260,
+                                           "progress": {"text": "1,204/9,000 functions", "n": 1204, "m": 9000},
+                                           "last_line": "compiling f1204"})
+        self.assertRegex(shells[0], r"^  . shell bake\.sh · running 2m 0[4-6]s · 1,204/9,000 functions · ~21m left · "
+                                    r"3\.5 cores · coder waiting$")
+
+    def test_a_guarded_shell_under_a_minute_left_reads_lt_1m(self):
+        """3.34: under a minute left reads `<1m left`, never `~0m left` (the end-to-end check's row)."""
+        shells = self._guarded("work.py", {"v": 1, "state": "running", "cores": 0.0, "eta_s": 58,
+                                           "progress": {"text": "chunk 5/10", "n": 5, "m": 10}})
+        self.assertRegex(shells[0], r"· chunk 5/10 · <1m left · 0\.0 cores · coder waiting$")
+
+    def test_a_guarded_shell_without_progress_shows_its_last_line(self):
+        """3.34 (C3): no progress: the guard's last_line, cut to 40 characters; no ETA without eta_s."""
+        shells = self._guarded("bake.sh", {"v": 1, "state": "running", "cores": 0.94, "progress": None,
+                                           "last_line": "linking " + "x" * 60})
+        self.assertRegex(shells[0], r"· running 2m 0[4-6]s · linking x{31}… · 0\.9 cores · coder waiting$")
+        self.assertNotIn("left", shells[0])
+
+    def test_a_stalled_guarded_shell_is_red_with_its_reason(self):
+        """3.34 (C3): a stalled (or slow) guard state: the red stopped row with the guard's reason; it leaves 2 minutes
+        after the record's end, as an ended row."""
+        guard = {"v": 1, "state": "stalled", "rc": 124, "reason": "no CPU and no output for 10 min"}
+        shells = self._guarded("bake.sh", guard, exit=124, ended=(time.time() - 30) * 1000)
+        self.assertEqual(shells, ["  ✗ shell bake.sh · stopped: no CPU and no output for 10 min · coder waiting"])
+        cfg = config.defaults()
+        self.assertIn(statusline.RED + "  ✗ shell bake.sh · stopped:", statusline.render(self.payload, cfg))
+        shells = self._guarded("bake.sh", {"v": 1, "state": "slow"}, exit=125, ended=(time.time() - 30) * 1000)
+        self.assertEqual(shells, ["  ✗ shell bake.sh · stopped: over twice its estimate · coder waiting"])
+        self.assertEqual(self._guarded("bake.sh", guard, exit=124, ended=(time.time() - 200) * 1000), [])
+
+    def test_an_unguarded_shell_shows_its_logs_last_progress_line(self):
+        """3.34 (C3): an unguarded shell with a log: the last PROGRESS: line of the file's last 4 KB."""
+        log = os.path.join(self.project, "out", "bake.log")
+        os.makedirs(os.path.dirname(log))
+        with open(log, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("noise\n" * 2000 + "PROGRESS: 10/90 rows\nrow 11\nPROGRESS: 12/90 rows\nrow 13 done\n\n")
+        shells = self._guarded("bake.sh", None, rel="unused", guard=None, log="out/bake.log")
+        self.assertRegex(shells[0], r"· running 2m 0[4-6]s · 12/90 rows · coder waiting$")
+
+    def test_an_unguarded_shell_shows_its_outputs_last_line(self):
+        """3.34 (C3): no PROGRESS: line: the last non-empty line, here of Claude Code's output file (absolute path)."""
+        out = os.path.join(self.project, "task-out.txt")
+        with open(out, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("step one\r\nstep two\r\n\r\n")
+        shells = self._guarded("bake.sh", None, rel="unused", guard=None, log=None, out=out)
+        self.assertRegex(shells[0], r"· running 2m 0[4-6]s · step two · coder waiting$")
+
+    def test_a_shell_record_without_the_new_fields_renders_as_before(self):
+        """3.34: a record with no cmd/out/log/guard reads as before."""
+        shells = self._guarded("make", None, rel="unused", cmd=None, log=None, guard=None)
+        self.assertRegex(shells[0], r"^  . shell make · running 2m 0[4-6]s · coder waiting$")
+
+    def test_header_shows_the_full_phase_title_without_the_project(self):
+        """3.34: the header is `Phase <n> · <full title> · <done>/<total>`: the whole name, its own parentheses kept,
+        the (implements …) tail dropped, no project name."""
+        plan = self.PLAN_SIX.replace("# Phase 36 — levers-off ",
+                                     "# Phase 36 — Levers off: turn every lever (but the bake) off ")
+        self.make_project(plan=plan, status={"task": "T3", "phase": "36", "started": "2026-09-12T20:58:00Z"})
+        self.assertEqual(self.lines()[0], "Phase 36 · Levers off: turn every lever (but the bake) off · 2/6")
+
     def test_other_session_shows_the_loop_task(self):
         """3.24 T9: the mod's status.json mirror shows phase and task in any session (was
         T28.c4's "runs in another session" beside line)."""
@@ -2317,14 +2395,14 @@ Milestone: the levers are off — verified by: python -m unittest discover tests
         lines = self.lines()
         joined = "\n".join(lines)
         self.assertNotIn("another session", joined)
-        self.assertTrue(lines[0].startswith("demo · Phase 36"))
+        self.assertTrue(lines[0].startswith("Phase 36 · levers-off"))
         self.assertIn("recipe rung", joined)
 
     def test_phase_end_shows_closing(self):
         """3.24 T9: the mod's closer (status.json task PHASE-END) shows as closing."""
         self.make_project(plan=self.PLAN_SIX, status={
             "task": "PHASE-END", "phase": "36", "started": "2026-09-12T20:58:00Z"})
-        self.assertIn("Phase 36 · 2/6 · closing", self.lines()[0])
+        self.assertIn("Phase 36 · levers-off · 2/6 · closing", self.lines()[0])
 
     def test_other_session_closed_phase_shows_no_phase(self):
         """fix-18: a null phase shows the no-phase header, whoever stamped status.json."""
@@ -2506,12 +2584,25 @@ Milestone: the levers are off — verified by: python -m unittest discover tests
         colored = statusline.render(self.payload, cfg)
         self.assertNotIn("T2", colored)
 
-    def test_short_title_cuts_at_colon(self):
-        """T7.c1: title before first ':', ' — ' or ';'; no length cap of its own."""
-        self.assertEqual(statusline._short_title("statusline: add pace"), "statusline")
-        self.assertEqual(statusline._short_title("abc %s def" % statusline.DASH), "abc")
-        self.assertEqual(statusline._short_title("first; second"), "first")
-        self.assertEqual(statusline._short_title("x" * 60), "x" * 60)
+    def test_full_titles_cut_only_at_the_width(self):
+        """3.34: task and next-task rows show the full title (was T7.c1's cut at ':', ' — ', ';'), each row cut
+        with '…' at max_width, painted or plain."""
+        plan = self.PLAN_SIX.replace("| title: recipe rung |", "| title: Recipe rung: wire the rung; test it |") \
+            .replace("| title: overnight bake |", "| title: Overnight bake: run the bake through the night |")
+        self.make_project(plan=plan, status={"task": "T3", "started": "2026-09-12T20:58:00Z"})
+        task_lines = [l for l in self.lines() if l.startswith("T")]
+        self.assertIn("Recipe rung: wire the rung; test it", task_lines[0])
+        self.assertIn("Overnight bake: run the bake through the night", task_lines[1])
+        cfg = plain_cfg()
+        cfg["statusline"]["max_width"] = 30
+        narrow = [l for l in self.lines(cfg) if l.startswith("T")]
+        self.assertEqual(narrow[1], "T4 %s Overnight bake: run the …" % statusline.GLYPH_QUEUED)
+        self.assertTrue(narrow[0].endswith("…") and len(narrow[0]) == 30)
+        colored_cfg = config.defaults()
+        colored_cfg["statusline"]["max_width"] = 30
+        painted = statusline.render(self.payload, colored_cfg)
+        self.assertIn("Overnight bake: run the …", painted)
+        self.assertNotIn("the night", painted)
 
     def test_long_delimiter_free_title_cut_only_by_max_width(self):
         """T7.c1: a 100-char, delimiter-free title shows whole when it fits the

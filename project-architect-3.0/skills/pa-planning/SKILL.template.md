@@ -42,11 +42,18 @@ goal and done-criteria, the `## Phases` lines in the template's grammar (name, m
 phase-end path), the ordering rationale, the standing constraints every phase inherits, and an empty `## Changes`. No
 task lists. No size limit (developer 2026-10-12). A phase line may carry `planner-effort: <level>` when the phase needs
 less than the tier's planner effort; its planner then runs at that level.
+Each phase line carries a first title, `- <n> <short name>: <what it does> | milestone: …` (titles: §3).
 
 ## 3. A phase plan
 Every expert reads it in a fresh context. Follow the task-line grammar: a task line is `- T<n> | title: … | done-when: …`;
-the title says the work first: a task from an inbox item puts its id last, `title: real returns for the s32 functions
-(I4)`, never `I4: …`. The rest is added when it helps the expert: files and methods, a `verify:` command, the `coder:` tier, `effort:`
+the title says the work first: a task from an inbox item puts its id last, `title: S32 returns: give the s32 functions
+their real return types (I4)`, never `I4: …`.
+Every phase and task title is `<short name>: <what it does>`, 10-15 words of plain English that say what the work
+does: phase `Struct consolidation: fold 4,112 placeholder structs into real types, casts removed`, task `Typing wave
+B1: type ~33k pointer casts in shared bodies, main, resident, md_* and ov_MAIN`. The short name, before the first `:`,
+is what the terminal tab shows. The phase plan's header, `# Phase <n> — <short name>: <what it does>`, sharpens the
+generation plan's first title now that the tasks are known. The lint warns about a title under 8 words or over 20.
+The rest is added when it helps the expert: files and methods, a `verify:` command, the `coder:` tier, `effort:`
 (medium by default), the task summaries to read, dependencies, an `est-ctx`, and `review: yes` when the developer must
 sift results.
 Tasks run one at a time, in plan order once their dependencies are done. A `review: yes` task ends in a stop that waits
@@ -56,7 +63,7 @@ recommended `coder:` with a one-line reason in its `note:`, read against the car
 when it has one. Monotonous, well-tested work goes to the external coder (`coder: <config>/<alias>`, e.g. "47
 function cracks, byte-match tested: external"). Design and judgment go in-house (`coder: in-house`). The rest follows
 the card's section. The developer changes any of them in the plan view.
-The last task is always the phase cleanup: `- T<n> | title: phase cleanup | done-when: what the project still needs from
+The last task is always the phase cleanup: `- T<n> | title: Phase cleanup: move what the repo still needs out of .run/<phase>/ | done-when: what the project still needs from
 .run/<phase>/ is in its proper place in the repo`. Its expert checks the phase's temp folder and moves what is still
 needed (or asks); the close deletes the folder once this task is done. A task whose output later tasks or tools use (a
 table, a script) puts it in its proper place in the repo, or names the command that rebuilds it: never a later task reading

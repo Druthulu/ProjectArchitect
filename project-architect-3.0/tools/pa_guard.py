@@ -1,0 +1,482 @@
+#!/usr/bin/env python
+"""pa_guard.py -- run one long command under a guard: stall and overrun stops, progress, a status file (3.34).
+
+    PY tools/pa_guard.py --log <file> --estimate <seconds> [--stall-min 10] [--cpu-pct 5] [--sample 15]
+                         [--grace 10] [--tail 30] -- <cmd> [args...]
+
+Starts <cmd> in a new process group (POSIX: a new session; Windows: CREATE_NEW_PROCESS_GROUP and a job object with
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, the child assigned at once), stdin closed, stdout and stderr appended to --log
+(folders made), PYTHONUNBUFFERED=1. Every --sample seconds: the group's CPU time (Linux/WSL: /proc, utime+stime and
+the reaped children's cutime+cstime of every process whose pgrp is the group; macOS: `ps -A -o pgid=,time=`; Windows:
+the job's basic accounting), so cores = dCPU / dwall; the log's size; new log text read for `PROGRESS:` lines
+(`n/m`, commas allowed; `<count> <word> left`), one pace point per sample, the last 20 kept.
+ETA: from progress when two points span 60 s or more, else max(0, estimate - elapsed); `eta_basis` says which.
+Stall: cores under --cpu-pct/100 and the log unchanged, both for --stall-min minutes: `PA_GUARD STALL ...` appended
+to the log, the group stopped (TERM, then KILL after --grace; Windows: CTRL_BREAK, then TerminateJobObject), exit 124.
+Overrun: elapsed over twice --estimate: `PA_GUARD SLOW ...`, stopped, exit 125. Else the command's own exit code.
+Status file `<log>.guard.json` (atomic, each sample and the end): v, cmd, log, pid, started, estimate, updated, state
+(running|done|stalled|slow), rc, cores, log_bytes, progress {text, n, m, left, unit, at} | null, eta_s, eta_basis,
+last_line, ended, reason. Prints at the end `pa_guard: rc <n> · <elapsed> · <state>` and the log's last --tail lines.
+Contract: docs/pa3-build/3.3/3.34-shell-status-and-titles.md C1. Stdlib only.
+"""
+
+import argparse
+import json
+import os
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import time
+
+try:                          # UTF-8 output even when not started with -X utf8; LF on Windows too
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace", newline="\n")
+except Exception:
+    pass
+
+WINDOWS = os.name == "nt"
+RC_STALL = 124
+RC_SLOW = 125
+KEEP_POINTS = 20
+PACE_SPAN_S = 60
+READ_CAP = 1 << 20            # new log text read per sample at most (the newest MiB)
+PROGRESS_RE = re.compile(r"^\s*PROGRESS:\s*(.*)")
+PAIR_RE = re.compile(r"(\d[\d,]*)\s*/\s*(\d[\d,]*)")
+LEFT_RE = re.compile(r"(\d[\d,]*)\s+([A-Za-z_][\w-]*)\s+left\b")
+
+
+def _int(s):
+    return int(s.replace(",", ""))
+
+
+def parse_progress(line):
+    """A `PROGRESS:` line -> {text, n, m, left, unit} (absent parts None); any other line -> None."""
+    mo = PROGRESS_RE.match(line)
+    if not mo:
+        return None
+    text = mo.group(1).strip()
+    p = {"text": text[:200], "n": None, "m": None, "left": None, "unit": None}
+    pair = PAIR_RE.search(text)
+    if pair:
+        p["n"], p["m"] = _int(pair.group(1)), _int(pair.group(2))
+    left = LEFT_RE.search(text)
+    if left:
+        p["left"], p["unit"] = _int(left.group(1)), left.group(2)
+    return p
+
+
+def compute_eta(points, estimate, elapsed):
+    """(eta_s, basis): from the pace when two points span PACE_SPAN_S or more, else from the estimate."""
+    nm = [p for p in points if p.get("n") is not None and p.get("m") is not None]
+    if len(nm) >= 2 and nm[-1]["at"] - nm[0]["at"] >= PACE_SPAN_S:
+        rate = (nm[-1]["n"] - nm[0]["n"]) / float(nm[-1]["at"] - nm[0]["at"])
+        if rate > 0:
+            return max(0, int(round((nm[-1]["m"] - nm[-1]["n"]) / rate))), "progress"
+    lf = [p for p in points if p.get("left") is not None]
+    if len(lf) >= 2 and lf[-1]["at"] - lf[0]["at"] >= PACE_SPAN_S:
+        rate = (lf[0]["left"] - lf[-1]["left"]) / float(lf[-1]["at"] - lf[0]["at"])
+        if rate > 0:
+            return max(0, int(round(lf[-1]["left"] / rate))), "progress"
+    return max(0, int(round(estimate - elapsed))), "estimate"
+
+
+def fmt_elapsed(s):
+    s = int(s)
+    if s >= 3600:
+        return "%dh %02dm" % (s // 3600, s % 3600 // 60)
+    if s >= 60:
+        return "%dm %02ds" % (s // 60, s % 60)
+    return "%ds" % s
+
+
+# --- the group's CPU -------------------------------------------------------------------------------------------
+
+def _cpu_proc(pgid):
+    tck = float(os.sysconf("SC_CLK_TCK"))
+    total = 0
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            with open("/proc/%s/stat" % name, "rb") as fh:
+                raw = fh.read().decode("ascii", "replace")
+        except OSError:
+            continue
+        f = raw[raw.rfind(")") + 2:].split()      # f[0] is field 3 (state)
+        try:
+            if int(f[2]) != pgid:
+                continue
+            total += int(f[11]) + int(f[12]) + int(f[13]) + int(f[14])   # utime stime cutime cstime
+        except (IndexError, ValueError):
+            continue
+    return total / tck
+
+
+def _ps_time(t):
+    days = 0
+    if "-" in t:
+        d, t = t.split("-", 1)
+        days = int(d)
+    secs = 0.0
+    for part in t.split(":"):
+        secs = secs * 60 + float(part)
+    return days * 86400 + secs
+
+
+def _cpu_ps(pgid):
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pgid=,time="], stdin=subprocess.DEVNULL, capture_output=True,
+                             text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    total = 0.0
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == str(pgid):
+            try:
+                total += _ps_time(parts[1])
+            except ValueError:
+                pass
+    return total
+
+
+class _Job(object):
+    """Windows: a kill-on-close job object holding the child and everything it starts."""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+        self.ct = ctypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+        k.CreateJobObjectW.restype = wintypes.HANDLE
+        k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+        k.SetInformationJobObject.restype = wintypes.BOOL
+        k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        k.AssignProcessToJobObject.restype = wintypes.BOOL
+        k.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD,
+                                                ctypes.POINTER(wintypes.DWORD)]
+        k.QueryInformationJobObject.restype = wintypes.BOOL
+        k.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        k.TerminateJobObject.restype = wintypes.BOOL
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        k.CloseHandle.restype = wintypes.BOOL
+        self.k = k
+
+        class IO(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_ulonglong) for n in (
+                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+        class Basic(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class Ext(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", IO),
+                        ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                        ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        class Acct(ctypes.Structure):
+            _fields_ = [("TotalUserTime", ctypes.c_int64), ("TotalKernelTime", ctypes.c_int64),
+                        ("ThisPeriodTotalUserTime", ctypes.c_int64), ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+                        ("TotalPageFaultCount", wintypes.DWORD), ("TotalProcesses", wintypes.DWORD),
+                        ("ActiveProcesses", wintypes.DWORD), ("TotalTerminatedProcesses", wintypes.DWORD)]
+
+        self.Acct = Acct
+        self.h = k.CreateJobObjectW(None, None)
+        if not self.h:
+            raise OSError(ctypes.get_last_error(), "CreateJobObjectW")
+        ext = Ext()
+        ext.BasicLimitInformation.LimitFlags = 0x2000          # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not k.SetInformationJobObject(self.h, 9, ctypes.byref(ext), ctypes.sizeof(ext)):   # ExtendedLimit
+            err = ctypes.get_last_error()
+            k.CloseHandle(self.h)
+            raise OSError(err, "SetInformationJobObject")
+
+    def assign(self, proc):
+        if not self.k.AssignProcessToJobObject(self.h, int(proc._handle)):
+            raise OSError(self.ct.get_last_error(), "AssignProcessToJobObject")
+
+    def cpu(self):
+        a = self.Acct()
+        if not self.k.QueryInformationJobObject(self.h, 1, self.ct.byref(a), self.ct.sizeof(a), None):  # BasicAcct
+            return None
+        return (a.TotalUserTime + a.TotalKernelTime) / 1e7      # 100 ns units
+
+    def terminate(self):
+        return bool(self.k.TerminateJobObject(self.h, 1))
+
+
+def group_cpu(pgid, job):
+    """CPU seconds the group has used, or None when it cannot be read."""
+    try:
+        if WINDOWS:
+            return job.cpu() if job else None
+        if os.path.isdir("/proc/self"):
+            return _cpu_proc(pgid)
+        return _cpu_ps(pgid)
+    except Exception:
+        return None
+
+
+# --- stopping --------------------------------------------------------------------------------------------------
+
+def _group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
+def stop_group(proc, job, grace):
+    deadline = time.time() + grace
+    if WINDOWS:
+        try:
+            os.kill(proc.pid, signal.CTRL_BREAK_EVENT)
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            pass
+        if not (job and job.terminate()):
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc.wait()
+        return
+    pgid = proc.pid
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
+    while time.time() < deadline:
+        if proc.poll() is not None and not _group_alive(pgid):
+            break
+        time.sleep(0.1)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    proc.wait()
+
+
+# --- the log and the status file -------------------------------------------------------------------------------
+
+def _size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def read_tail(path, nlines, chunk=256 * 1024):
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            end = fh.tell()
+            fh.seek(max(0, end - chunk))
+            data = fh.read()
+    except OSError:
+        return []
+    lines = data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if end > chunk:
+        lines = lines[1:]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return lines[-nlines:] if nlines > 0 else []
+
+
+def last_line(path):
+    lines = [ln for ln in read_tail(path, 50, 8192) if ln.strip()]
+    return lines[-1].strip()[:200] if lines else None
+
+
+def write_status(path, status):
+    tmp = "%s.tmp%d" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(status, fh, ensure_ascii=False)
+        fh.write("\n")
+    for i in range(5):            # Windows: a reader holding the file open makes the replace fail for a moment
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if i == 4:
+                raise
+            time.sleep(0.05)
+
+
+class LogReader(object):
+    """Reads the log's new text from an offset; yields the complete lines."""
+
+    def __init__(self, path):
+        self.path = path
+        self.off = _size(path)
+        self.buf = ""
+
+    def lines(self, final=False):
+        size = _size(self.path)
+        if size < self.off:
+            self.off = 0
+        if size > self.off:
+            if size - self.off > READ_CAP:
+                self.off, self.buf = size - READ_CAP, ""
+            try:
+                with open(self.path, "rb") as fh:
+                    fh.seek(self.off)
+                    data = fh.read(size - self.off)
+            except OSError:
+                data = b""
+            self.off += len(data)
+            self.buf += data.decode("utf-8", "replace")
+        parts = self.buf.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        self.buf = "" if final else parts.pop()
+        return parts
+
+
+def append_log(path, text):
+    with open(path, "a", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n" + text + "\n")
+
+
+# --- main ------------------------------------------------------------------------------------------------------
+
+def parse_args(argv):
+    if "--" not in argv:
+        sys.stderr.write("pa_guard: usage: pa_guard.py --log <file> --estimate <s> [options] -- <cmd> [args...]\n")
+        sys.exit(2)
+    i = argv.index("--")
+    ap = argparse.ArgumentParser(prog="pa_guard.py", description="Run one command under PA3's guard.")
+    ap.add_argument("--log", required=True)
+    ap.add_argument("--estimate", type=float, required=True, help="expected seconds")
+    ap.add_argument("--stall-min", type=float, default=10.0)
+    ap.add_argument("--cpu-pct", type=float, default=5.0)
+    ap.add_argument("--sample", type=float, default=15.0)
+    ap.add_argument("--grace", type=float, default=10.0)
+    ap.add_argument("--tail", type=int, default=30)
+    a = ap.parse_args(argv[:i])
+    a.cmd = argv[i + 1:]
+    if not a.cmd:
+        ap.error("no command after --")
+    return a
+
+
+def main(argv=None):
+    a = parse_args(sys.argv[1:] if argv is None else argv)
+    log = os.path.abspath(a.log)
+    if os.path.dirname(log):
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+    spath = log + ".guard.json"
+    cmd_text = subprocess.list2cmdline(a.cmd) if WINDOWS else shlex.join(a.cmd)
+    env = dict(os.environ, PYTHONUNBUFFERED="1")
+    reader = LogReader(log)
+    started = time.time()
+    status = {"v": 1, "cmd": cmd_text[:300], "log": log, "pid": None, "started": started, "estimate": a.estimate,
+              "updated": started, "state": "running", "rc": None, "cores": None, "log_bytes": _size(log),
+              "progress": None, "eta_s": None, "eta_basis": None, "last_line": None, "ended": None,
+              "reason": None}
+
+    job = None
+    kw = {}
+    if WINDOWS:
+        kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        try:
+            job = _Job()
+        except Exception:
+            job = None
+    else:
+        kw["start_new_session"] = True
+    with open(log, "ab") as out:
+        try:
+            proc = subprocess.Popen(a.cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, env=env,
+                                    **kw)
+        except OSError as e:
+            out.write(("pa_guard: cannot start: %s\n" % e).encode("utf-8"))
+            proc = None
+    if job and proc:
+        try:
+            job.assign(proc)
+        except Exception:
+            job = None
+    if proc is None:
+        rc, state, reason = 127, "done", "cannot start"
+    else:
+        status["pid"] = proc.pid
+        rc, state, reason = None, "running", None
+    points = []
+    cpu_prev, t_prev = group_cpu(proc.pid, job) if proc else None, started
+    size_prev, last_active = _size(log), started
+    write_status(spath, status)
+
+    def take_sample(now, final=False):
+        latest = None
+        for ln in reader.lines(final):
+            p = parse_progress(ln)
+            if p:
+                latest = p
+        if latest:
+            latest["at"] = now
+            status["progress"] = latest
+            points.append(latest)
+            del points[:-KEEP_POINTS]
+        status["eta_s"], status["eta_basis"] = compute_eta(points, a.estimate, now - started)
+        status["log_bytes"] = _size(log)
+        status["last_line"] = last_line(log)
+        status["updated"] = now
+
+    while proc is not None:
+        try:
+            rc = proc.wait(timeout=a.sample)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+        now = time.time()
+        cpu = group_cpu(proc.pid, job)
+        cores = None
+        if cpu is not None and cpu_prev is not None:
+            cores = max(0.0, cpu - cpu_prev) / max(1e-6, now - t_prev)
+        cpu_prev, t_prev = cpu, now
+        size = _size(log)
+        if cores is None or cores >= a.cpu_pct / 100.0 or size != size_prev:
+            last_active = now
+        size_prev = size
+        status["cores"] = None if cores is None else round(cores, 3)
+        take_sample(now)
+        elapsed = now - started
+        # The log keeps the greppable `PA_GUARD STALL|SLOW <elapsed>s: …` line; `reason` (the statusline's red row and
+        # the conversation's stop line) is the plain part.
+        if now - last_active >= a.stall_min * 60:
+            state, rc = "stalled", RC_STALL
+            reason = "no CPU and no output for %g min" % a.stall_min
+            tag = "STALL"
+        elif elapsed > 2 * a.estimate:
+            state, rc = "slow", RC_SLOW
+            reason = "ran past twice its estimate of %s" % fmt_elapsed(a.estimate)
+            tag = "SLOW"
+        if reason:
+            append_log(log, "PA_GUARD %s %ds: %s" % (tag, elapsed, reason))
+            stop_group(proc, job, a.grace)
+            break
+        write_status(spath, status)
+
+    ended = time.time()
+    if state == "running":
+        state = "done"
+    take_sample(ended, final=True)
+    status.update(state=state, rc=rc, ended=ended, reason=reason)
+    write_status(spath, status)
+    sys.stdout.write("pa_guard: rc %d · %s · %s\n" % (rc, fmt_elapsed(ended - started), state))
+    for ln in read_tail(log, a.tail):
+        sys.stdout.write(ln + "\n")
+    sys.stdout.flush()
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

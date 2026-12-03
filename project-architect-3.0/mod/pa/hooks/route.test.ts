@@ -3,7 +3,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import {
   addReply, ATTACH_NOTICE, applyReply, classify, clearTurn, dueMarkers, HANDBACK_WAIT_MS, handbackChild, handbackReport, hideAssistant,
   hideSpinner, hideUser, isSeedName, localAnswer, markerText, newestPartner, newPartner, nextMarker, outboxHeld, parentOf, parseMarker, partnerReport, registerTurn,
-  replyKey, stepFactsOf, STUB, takeHandback, takeReply, usageCtx, isPointer, lateReport, markerFacts, workingIds, handbackKey, newHandback,
+  replyKey, stepFactsOf, STUB, takeHandback, takeReply, drawReply, usageCtx, isPointer, lateReport, markerFacts, workingIds, handbackKey, newHandback,
   bareMessage, seedEntries, noReportHandback, loopPending, yourTurnStep, YOUR_TURN_MS, bangOf, bangText,
   nothingToFile, recordBody, filingRequest, startFiling, dropFiling, filingTurnEnded, endFiling, markOwed, todoBlock, enqueue, withImageSources,
   withSourceLines, imagesPending, IMAGE_WAIT_MS, resumeCheck, RESUME_CHECK_MS, heldBy, keptSwitch, partnerTurnEnded, switchPending,
@@ -87,10 +87,10 @@ describe('resumeCheck', () => {
   test('running is seen; a turn end or a reply of the partner since the send is an answer', async () => {
     expect(resumeCheck(wait, base, 'running', late)).toBe('seen')
     expect(resumeCheck(wait, { ...base, partner: { ...newPartner('P', 'opus', 1), lastTurnAt: 100 } }, 'completed', late)).toBe('answered')
-    expect(resumeCheck(wait, takeReply(base, replyKey('P', 'T2 needs your decision.'), 120).state, 'completed', late)).toBe('answered')
+    expect(resumeCheck(wait, drawReply(base, replyKey('P', 'T2 needs your decision.'), 120).state, 'completed', late)).toBe('answered')
     // another agent's reply, or the partner's from before the send, is not one
-    expect(resumeCheck(wait, takeReply(base, replyKey('Q', 'done'), 120).state, 'completed', late)).toBe('lost')
-    expect(resumeCheck(wait, takeReply(base, replyKey('P', 'done'), 99).state, 'completed', late)).toBe('lost')
+    expect(resumeCheck(wait, drawReply(base, replyKey('Q', 'done'), 120).state, 'completed', late)).toBe('lost')
+    expect(resumeCheck(wait, drawReply(base, replyKey('P', 'done'), 99).state, 'completed', late)).toBe('lost')
   })
 
   test('no sign of the partner: wait, then lost at 30 s (after --resume the old one is gone)', async () => {
@@ -181,20 +181,44 @@ describe('hand-back replies (T8d)', () => {
     const s0 = { ...defaultState('S', 1), partner: newPartner('P', 'opus', 1) }
     const t = takeReply(s0, 'P:k', 10)
     expect(t.show).toBe(true)
-    const s1 = applyReply(t.state, 1, '/r/1.md', 'P:k', 11, null)
+    expect(t.state).toBe(s0) // 3.34 C6: taken, not marked; the draw marks it
+    const d = drawReply(t.state, 'P:k', 10)
+    expect([d.show, d.state.replies['P:k']?.via]).toEqual([true, 'handback'])
+    const s1 = applyReply(d.state, 1, '/r/1.md', 'P:k', 11, null)
     expect(s1.markers).toEqual({})
     expect(dueMarkers(s1, 11 + HANDBACK_WAIT_MS).pendingMarkers).toEqual([])
     // a second delivery of the same report: the stub
     expect(takeReply(s1, 'P:k', 12).show).toBe(false)
+    expect(drawReply(s1, 'P:k', 12).show).toBe(false)
     // answer first, hand-back within the wait: shown, no marker
     const w = applyReply(s0, 1, '/r/1.md', 'P:j', 20, null)
     const t2 = takeReply(w, 'P:j', 21)
-    expect(t2.show).toBe(true)
-    expect(dueMarkers(t2.state, 20 + HANDBACK_WAIT_MS).pendingMarkers).toEqual([])
+    expect([t2.show, t2.state.replies['P:j']?.via]).toEqual([true, 'wait'])
+    const d2 = drawReply(t2.state, 'P:j', 21)
+    expect([d2.show, d2.state.replies['P:j']?.via]).toEqual([true, 'done'])
+    expect(dueMarkers(d2.state, 20 + HANDBACK_WAIT_MS).pendingMarkers).toEqual([])
     // answer first, no hand-back in the wait: the marker; a late hand-back gets the stub
     const m = dueMarkers(w, 20 + HANDBACK_WAIT_MS)
     expect(m.pendingMarkers).toEqual([1])
     expect(takeReply(m, 'P:j', 20 + HANDBACK_WAIT_MS + 1).show).toBe(false)
+  })
+
+  test('3.34 C6: a turn answered before its hand-back was taken leaves the reply to the marker; a draw before it fires shows once', async () => {
+    const s0 = { ...defaultState('S', 1), partner: newPartner('P', 'opus', 1) }
+    // the turn ran (the stub) before turn.start's work; the late take marks nothing; Claude's turn end leaves it waiting
+    const late = takeReply(s0, 'P:k', 10)
+    expect(late.state).toBe(s0)
+    const w = applyReply(late.state, 1, '/r/1.md', 'P:k', 11, null)
+    expect(w.replies['P:k']?.via).toBe('wait')
+    const m = dueMarkers(w, 11 + HANDBACK_WAIT_MS)
+    expect([m.pendingMarkers, m.replies['P:k']?.via]).toEqual([[1], 'marker'])
+    // drawn just after the marker was queued, before it was sent: shown once, the marker leaves the queue
+    const d = drawReply(m, 'P:k', 12 + HANDBACK_WAIT_MS)
+    expect([d.show, d.state.pendingMarkers, d.state.replies['P:k']?.via]).toEqual([true, [], 'done'])
+    // the marker sent already (off the queue): the draw is the stub
+    expect(drawReply({ ...m, pendingMarkers: [] }, 'P:k', 12 + HANDBACK_WAIT_MS).show).toBe(false)
+    // a true duplicate past DUP_MS shows again
+    expect(drawReply(d.state, 'P:k', 12 + HANDBACK_WAIT_MS + 60_000).show).toBe(true)
   })
 })
 

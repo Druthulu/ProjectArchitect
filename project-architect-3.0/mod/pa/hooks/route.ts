@@ -695,17 +695,35 @@ export function applyReply(s: RouterState, n: number, path: string, key: string,
   }
 }
 
-/** A partner hand-back's report taken: `show` unless its answer's marker was queued (`marker`) or it was shown
- * already (`handback`, or `done` within DUP_MS); an answer waiting on it (`wait`) is then carried by it, no marker. */
+/** A partner hand-back's report taken (turn.start): `show` unless its answer's marker was queued (`marker`) or it was
+ * shown already (`handback`, or `done` within DUP_MS). 3.34 C6: never marks it shown (`handback`, `wait` to `done`):
+ * only its turn's draw does (drawReply), so a turn answered before this hook ran leaves it `wait` for the marker. The
+ * hand-back still answers a send waiting on its agent (3.32.10 #13: `awaiting` cleared, as resumeCheck's `answered`). */
 export function takeReply(s: RouterState, key: string, now: number): { state: RouterState; show: boolean } {
+  const m = s.replies[key]
+  const aw = s.awaiting
+  const s1 = aw !== null && key.startsWith(`${aw.agentId}:`) && now >= aw.at ? { ...s, awaiting: null } : s
+  if (m === undefined || (m.via === 'done' && now - m.at >= DUP_MS) || m.via === 'wait') {
+    return { state: s1, show: true }
+  }
+  return { state: m.via === 'marker' ? { ...s1, replies: withMark(s1, key, { ...m, via: 'done', at: now }) } : s, show: false }
+}
+
+/** 3.34 C6: a hand-back's turn drawing its reply (turn.step): `show` unless shown already (`handback`, `done` within
+ * DUP_MS, or a marker already sent); marked `handback` (its answer not filed yet) or `done`, and a queued marker of the
+ * same answer leaves the queue. */
+export function drawReply(s: RouterState, key: string, now: number): { state: RouterState; show: boolean } {
   const m = s.replies[key]
   if (m === undefined || (m.via === 'done' && now - m.at >= DUP_MS)) {
     return { state: { ...s, replies: withMark(s, key, { via: 'handback', n: 0, at: now }) }, show: true }
   }
-  if (m.via === 'wait') {
-    return { state: { ...s, replies: withMark(s, key, { via: 'done', n: m.n, at: now }) }, show: true }
+  if (m.via === 'wait' || (m.via === 'marker' && s.pendingMarkers.includes(m.n))) {
+    return {
+      state: { ...s, replies: withMark(s, key, { via: 'done', n: m.n, at: now }), pendingMarkers: s.pendingMarkers.filter(k => k !== m.n) },
+      show: true,
+    }
   }
-  return { state: m.via === 'marker' ? { ...s, replies: withMark(s, key, { ...m, via: 'done', at: now }) } : s, show: false }
+  return { state: s, show: false }
 }
 
 /** Answers that waited HANDBACK_WAIT_MS with no hand-back: marked `marker`, their numbers queued in `at` order. */

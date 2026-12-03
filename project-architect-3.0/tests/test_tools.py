@@ -496,6 +496,26 @@ class TestPlanEdit(ToolCase):
         self.assertIn("T5 no 'title:'", p.out)
         self.assertIn("OK", p.out)
 
+    def test_lint_warns_on_a_short_or_long_title(self):
+        """3.34 E: a phase or task title under 8 words or over 20 warns and still passes; 8-20 draws nothing."""
+        lines = read(self.plan).split("\n")
+        lines[0] = "# Phase 9 — Tiny        (implements GENERATION_PLAN.md phase 9)"
+        t5 = next(i for i, l in enumerate(lines) if l.startswith("- T5 "))
+        lines[t5] = re.sub(r"\| title: [^|]*", "| title: " + " ".join(["word"] * 21) + " ", lines[t5])
+        write(self.plan, "\n".join(lines))
+        p = self.tool("plan_edit.py", "lint")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn("WARN  line 1: phase title has 1 words", p.out)
+        self.assertIn("T5 title has 21 words", p.out)
+        self.assertEqual(p.out.strip().splitlines()[-1], "OK")
+        lines[0] = "# Phase 9 — Struct consolidation: fold placeholder structs into real types   (implements x)"
+        lines[t5] = re.sub(r"\| title: [^|]*", "| title: Typing wave B1: type the pointer casts in shared bodies ",
+                           lines[t5])
+        write(self.plan, "\n".join(lines))
+        p = self.tool("plan_edit.py", "lint")
+        self.assertNotIn("phase title", p.out)
+        self.assertNotIn("T5 title", p.out)
+
     def test_lint_warns_on_a_line_over_4000(self):
         """3.24 T13F: a 4,926-char Milestone line warns, naming the line, and still passes."""
         text = read(self.plan)

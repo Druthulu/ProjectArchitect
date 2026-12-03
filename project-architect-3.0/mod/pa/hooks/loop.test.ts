@@ -3,7 +3,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { LoopState, LoopTask } from '../types'
 import {
   agentFor, effortFor, effortHint, bandLine, closeNotice, plannerIdOf, defaultLoop, keepSummary, summariesOf, editIsDecision, FORWARD_TTL_MS, NO_CONTRACT_QUIET_MS, OWNER_STALE_MS, ownsLoop, parseLoop, popHold, pushHold, queuedTo, releaseHold, routeStatus,
-  desktopText, ownerLive, ownerProcOf, SECOND_WINDOW_TEXT, runEnded, RUN_QUIET_MS, serializeLoop, silenceReleases, takesOver, taskPosIn, taskPosOf, topHold, waitSpec, windowResumes, planCounts, projectName, sessionTitle,
+  desktopText, ownerLive, ownerProcOf, SECOND_WINDOW_TEXT, runEnded, RUN_QUIET_MS, serializeLoop, silenceReleases, takesOver, taskCountIn, topHold, waitSpec, windowResumes, planCounts, projectName, sessionTitle,
   quietReply, nextPhaseOf, recalcSessions, withPhaseSid, archiveOf, bgJobOf, curateQuestion, firstRunLine, intakeCapNotice, intakeDue, intakeOwed, intakeTriesOf,
   markerOf, modFilesKey, shellsOf, externalReminder, setupNotice, runRunning, runToReport, RUN_REPORT_MS, RUN_STALE_MS, updateDoneNotice, updateOutcome, UPDATE_LOG, UPGRADE_MD,
   extHealthOf, extHealthNotice, generalizableCount, bankQuestion, bankTask, bankNotice, startCheckOffline, startCheckState,
@@ -272,14 +272,14 @@ describe('decisions', () => {
 })
 
 describe("the band's loop line (3.23 T13)", () => {
-  const ROWS = 'id | status | agent\nT1 | done | -\nT2 | done | -\nT4 | running | -\nT5 | queued | -\n'
-
-  test('task n of m from the rows, kept in loop.json; any hold; nothing when off or idle', () => {
-    expect(taskPosOf(ROWS, 'T4')).toEqual([3, 4])
-    expect(taskPosOf(ROWS, 'T9')).toBeNull()
-    const s = parseLoop(serializeLoop({ ...with_({ state: 'running', task: TASK, holds: ['review', 'talk'] }), taskPos: [3, 4] } as LoopState))
-    expect(taskPosIn(s)).toEqual([3, 4])
-    expect(bandLine(s, '3.23')).toBe('Phase 3.23 · T4 (3 of 4) · held: review, talk')
+  test('the task and done/total (3.34: the statusline count), kept in loop.json; any hold; nothing when off or idle', () => {
+    const s = parseLoop(serializeLoop({ ...with_({ state: 'running', task: TASK, holds: ['review', 'talk'] }), taskCount: [15, 28] } as LoopState))
+    expect(taskCountIn(s)).toEqual([15, 28])
+    expect(bandLine(s, '3.23')).toBe('Phase 3.23 · T4 · 15/28 · held: review, talk')
+    // an older mod's loop.json: its taskPos (the row among all rows) is never shown
+    const old = parseLoop(serializeLoop({ ...with_({ state: 'running', task: TASK }), taskPos: [20, 31] } as LoopState))
+    expect(taskCountIn(old)).toBeNull()
+    expect(bandLine(old, '3.23')).toBe('Phase 3.23 · T4')
     expect(bandLine(with_({ state: 'running', task: TASK }), '3.23')).toBe('Phase 3.23 · T4')
     expect(bandLine(with_({ state: 'off', task: TASK }), '3.23')).toBe('')
     expect(bandLine(with_({ state: 'boundary' }), '3.23')).toBe('')
@@ -330,14 +330,23 @@ describe('the session title (3.23 T13d.c2)', () => {
   ].join('\n')
   test('done/total as the status line counts them (superseded not in the total)', async () => {
     expect(planCounts(PLAN)).toEqual({ rows: 4, done: 2, total: 3 })
-    expect(sessionTitle('calc', PLAN)).toBe('calc · Phase 3.23 · 2/3')
+    expect(sessionTitle('calc', PLAN)).toBe('calc · 3.23 Autopilot · 2/3')
+  })
+  test('3.34: the short name, cut before its first colon, without the (implements …) tail; none: Phase <id>', async () => {
+    const rows = '\n\n## Tasks\n- T1 | done | title: a |\n- T2 | next | title: b |'
+    expect(sessionTitle('bfm-decomp', '# Phase 3.45 — Struct consolidation: one struct per type, merged (implements 3.4)' + rows))
+      .toBe('bfm-decomp · 3.45 Struct consolidation · 1/2')
+    expect(sessionTitle('calc', '# Phase 3.45 — : no short name' + rows)).toBe('calc · Phase 3.45 · 1/2')
+    expect(sessionTitle('calc', '# Phase 3.45 — (implements 3.4)' + rows)).toBe('calc · Phase 3.45 · 1/2')
+    const gen = ['## Phases', '- 1.1 Core | status: closed |', '- 1.2 Shell rows: the statusline shows progress | milestone: m | status: planned |'].join('\n')
+    expect(sessionTitle('calc', '', gen)).toBe('calc · 1.2 Shell rows')
   })
   test('a ## Context bullet is not a task row (plan_edit TASK_RE; 3.24 T13f: the specimen showed 4/6)', async () => {
     const ctx = ['# Phase 5.2 — Keep going (implements 5)', '', '## Context',
       "- T2 transcripts (the review's evidence): `printf 'a' | calc` |", '- T3 release docs (`coder: opus55`) | anchors', '- T1x | done |',
       '## Tasks', '- T1 | done | title: a |', '- T2 | done | title: b |', '- T3 | done | title: c |', '- T4 | done | title: d |'].join('\n')
     expect(planCounts(ctx)).toEqual({ rows: 4, done: 4, total: 4 })
-    expect(sessionTitle('pa3-calc', ctx)).toBe('pa3-calc · Phase 5.2 · 4/4')
+    expect(sessionTitle('pa3-calc', ctx)).toBe('pa3-calc · 5.2 Keep going · 4/4')
   })
   test('no open phase or no tasks: the project alone', async () => {
     expect(sessionTitle('calc', '')).toBe('calc')
@@ -347,11 +356,11 @@ describe('the session title (3.23 T13d.c2)', () => {
     const gen = (rows: string[]): string => ['# Generation 1', '', '## Phases', '', ...rows, '', '## Changes', '- 2.1 x | status: open |'].join('\n')
     const closed = '- 1.1 Core | milestone: m | depends: — | status: closed | phase-end: phase-ends/PhaseEnd_Phase1.1.md'
     expect(nextPhaseOf(gen([closed, '- 1.2 More | milestone: m | status: planned |']))).toBe('1.2')
-    expect(sessionTitle('pa3-loop', '', gen([closed, '- 1.2 More | milestone: m | status: planned |']))).toBe('pa3-loop · Phase 1.2')
-    expect(sessionTitle('calc', '# Phase 1.2 — More\n\n## Tasks\n', gen([closed, '- 1.2 More | status: open |']))).toBe('calc · Phase 1.2')
+    expect(sessionTitle('pa3-loop', '', gen([closed, '- 1.2 More | milestone: m | status: planned |']))).toBe('pa3-loop · 1.2 More')
+    expect(sessionTitle('calc', '# Phase 1.2 — More\n\n## Tasks\n', gen([closed, '- 1.2 More: adds more | status: open |']))).toBe('calc · 1.2 More')
     expect(sessionTitle('pa3-loop', '', gen([closed]))).toBe('pa3-loop · Phase 2.1')
     expect(nextPhaseOf(gen([closed, '- 1.2 More | status: closed |']))).toBe('2.1')
-    expect(sessionTitle('calc', PLAN, gen([closed]))).toBe('calc · Phase 3.23 · 2/3')
+    expect(sessionTitle('calc', PLAN, gen([closed]))).toBe('calc · 3.23 Autopilot · 2/3')
     expect(sessionTitle('calc', '', '')).toBe('calc')
   })
   test('the close\'s recalc sessions (3.24 T10b): phaseSids, else the loop owner, then router_session, then the router\'s own', async () => {

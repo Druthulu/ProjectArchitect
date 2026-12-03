@@ -2,6 +2,22 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.34.0 — Long runs show their progress, and plans carry fuller titles
+
+- Coders now put any run expected to take more than about 10 minutes under PA3's guard. Its shell line on the
+  statusline shows the run's latest progress, the time left and the processor cores it uses:
+  `◐ shell loop.sh · running 2h10m · chunk 29/31 · ~14m left · 7.8 cores · coder waiting`. A run that stalls (no
+  CPU and no output for 10 minutes) or runs past twice its estimate is stopped: its line turns red and one line in the
+  conversation says why, which also reaches your phone. A shell outside the guard shows its latest line of output.
+- The planners write every phase and task title as a short name and what the work does, 10 to 15 words, and the plan
+  check warns about a title much shorter or longer. The statusline's first line shows the phase with its title
+  (`Phase 3.45 · Struct consolidation: … · 15/28`), task lines show their whole titles, and the terminal tab and the
+  prompt's border show the phase's short name. Plans you have now keep their titles; ask Claude to re-title one.
+- The band counts the tasks done out of the plan's total, the same count as the statusline. It used to show the
+  task's place in the plan.
+- A reply from Claude that a very busy disk kept from showing (the conversation showed `‹sent›` instead) now shows a
+  few seconds later, so you no longer have to ask for it again.
+
 ## 3.33.5 — No old shell lines on the statusline
 
 - A shell line could stay on the statusline long after its shell had ended (bfm: `shell loop.sh · running 2d12h ·
