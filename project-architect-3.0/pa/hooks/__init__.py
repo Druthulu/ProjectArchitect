@@ -437,7 +437,8 @@ def drain_spool(conn, sid, cfg=None):
 # --------------------------------------------------------------------------- toast
 
 # pa.json ``toast: waiting`` sends only these causes (3.9.5 T2, design A C.2)
-WAITING_CAUSES = ("question", "review", "replan", "permission", "input", "discussion", "crash")
+WAITING_CAUSES = ("question", "review", "replan", "permission", "input", "discussion", "crash",
+                  "update")    # 3.35.2: an update loaded by itself (the mod's toast; no action needed)
 
 
 def toast(cfg, title, body, kind=None, session_id=None, project_cfg=None, tag=None,

@@ -178,6 +178,12 @@ class ProjectCase(unittest.TestCase):
 
 class TestFreshInstall(ProjectCase):
 
+    def test_a_fresh_project_has_no_catch_up_due(self):
+        """3.35: no .run/ before the install: the 3.33 catch-up's marker says nothing was due (no question at its start)."""
+        self.install()
+        with open(os.path.join(self.repo, ".run", "mod", "run-review.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh), {"asked": "", "v": "3.33"})
+
     def test_creates_the_installed_tree(self):
         out = self.install()
         got = steps(out)

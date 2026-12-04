@@ -182,7 +182,7 @@ class NotifyTest(unittest.TestCase):
         from pa import hooks
 
         self.assertEqual(hooks.WAITING_CAUSES, ("question", "review", "replan", "permission",
-                                                "input", "discussion", "crash"))
+                                                "input", "discussion", "crash", "update"))
 
     def test_plain_strips_markdown_and_truncates(self):
         self.assertEqual(notify.plain("**bold**  `code`\n\nnext"), "bold code next")

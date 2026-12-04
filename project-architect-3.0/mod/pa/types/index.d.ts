@@ -66,7 +66,7 @@ export type WarmAgent = {
 export type JournalOut = { rel: string; text: string }
 
 /** A waiting toast owed (`question`: an answer that asks; `input`: an open `ask`), raised by the route tick. */
-export type ToastOut = { cause: 'question' | 'input' | 'review'; body: string; at: number; /** 3.23 T13d.c10: the your-turn toast. */ turn?: true }
+export type ToastOut = { cause: 'question' | 'input' | 'review' | /** 3.35.2: an update loaded by itself. */ 'update'; body: string; at: number; /** 3.23 T13d.c10: the your-turn toast. */ turn?: true }
 
 /** 3.23 T13d.c10: the your-turn toast owed to Claude's latest reply (its turnId): when it landed, its first line, the
  * agents live then (a later one starting drops it), and whether it fired (once per reply). */

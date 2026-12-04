@@ -1093,6 +1093,21 @@ describe('background shells (3.28.1 T15)', () => {
     expect(got.map(s => s.cmd?.length)).toEqual([...cmds.slice(0, 4).map(c => c.length), 300])
   })
 
+  test('3.35: a run started under the guard carries the long-run rule in its result (context); a plain one does not', async ($, on) => {
+    mock.clock(on)
+    world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {}, LIST)
+    let n = 0
+    on('tool.call', { tool: 'Bash' }, async () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: `g${String(n += 1)}` } }) as never)
+    await $.session.start(START)
+    const guarded = await $.tool.call({ tool: 'Bash', command: 'python3 tools/pa_guard.py --log .run/x/a.log --estimate 600 -- bash loop.sh', run_in_background: true, agentId: 'C1' } as never)
+    const plain = await $.tool.call({ tool: 'Bash', command: 'make gate', run_in_background: true, agentId: 'C1' } as never)
+    const note = ((guarded as { context?: readonly string[] }).context ?? []).join('\n')
+    expect(note).toContain('PA3: this run (g1) is under the guard')
+    expect(note).toContain('`PROGRESS: keys 41/187`')
+    expect(note).toContain('TaskStop g1')
+    expect((plain as { context?: readonly string[] }).context ?? []).toEqual([])
+  })
+
   test('3.34.3: a path written with a variable the command sets is recorded expanded (bfm: $P/x13/loopA2.log)', async ($, on) => {
     mock.clock(on)
     const m = world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {}, LIST)

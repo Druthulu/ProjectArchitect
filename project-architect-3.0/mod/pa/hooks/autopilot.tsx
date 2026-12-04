@@ -58,9 +58,10 @@
 // the loop); with a contract, routed. `release(stopped)` resumes it by message, else (or `fresh`) respawns it.
 // 3.23 T13: after each step the tick writes the band (`pa.band`): the loop's line (phase, task and done/total from loop.json
 // `taskCount` (3.34; was `taskPos`), kept at spawn, holds, the close step) and a row per live agent under the loop task or the side agent.
-// 3.23 T13d.c11: nothing starts on its own. Every session start (startup, resume, /clear) whose loop would act (a spawn, a
-// recovery, the close chain, the next generation's start, a plan to draft) pushes `held(session)`; silence never ends it,
-// the developer's message pushes no `talk` under it, and Claude's `release({hold: "session"})` lets the loop go on.
+// 3.23 T13d.c11: every session start held the loop in `held(session)` until the developer's go-ahead; 3.35 deleted that
+// (a start holds nothing; a pause he asked for still holds across restarts). `held(session)` remains for a paused task's
+// end and the one-time catch-up he chose; the developer's message pushes no `talk` under it, and Claude's
+// `release({hold: "session"})` lets the loop go on.
 // 3.28.1 T9c: a task cut off by a session end (a restart, an update, a closed terminal) is no stop: its recovery runs
 // under `held(session)` and Claude tells the developer in one line. Only an agent this process saw at work and then
 // killed is the developer's stop.
@@ -98,9 +99,9 @@ import {
   genNotice, genStartOf, newGenStart, phaseEndsOf, renewalNotice, type UpdateAsk, updateNotice, updateOf, UPDATE_OPTIONS,
   archiveLines, bandLine, batchDoneNotice, batchOf, CHAIN_STEPS, closeNotice, driveOf, extHealthNotice, extHealthOf, extReviewLine, genEndOf, keepSummary, planPhase, closedLine, recalcSessions, summariesOf, planCounts, withDrive, withPhaseSid,
   BANK_MARKER, BANK_OPTIONS, bankNotice, bankQuestion, generalizableCount, SET_BACK, setAsideOf,
-  installingNotice, loadedNotice, olderRunWork, RUN_REVIEW_MARKER, runReviewNotice, CATCH_UP_V, CARD_MERGE_FILE, CARD_MERGE_SEEN, cardMergeOf, mergeSeenOf, mergeSeenText, unseenMerge, openPhaseOf, finishedTaskDirs, CATCH_UP_QUESTION, CATCH_UP_OPTIONS, catchUpNotice, mergeNotice, CLEANUP_ASK, CLEANUP_LIST, CLEANUP_OPTIONS, cleanupQuestion, START_CHECK, startCheckOffline, startCheckState, offlineNotice, manualUpdate, UPDATE_ENV, updateFailedNotice, pausedDoneNotice, pausedHandbackNotice, pausedNotice, markerOf, modFilesKey, RELOAD_NOTICE, RELEASE_CHECK_MS, RELEASE_MARKER, releaseNotice, releaseOf, RELEASE_OPTIONS, releaseQuestion, runRunning, runToReport, UPDATE_LOG, UPDATE_MARKER, updateDoneNotice, updateFact, updateOutcome, updateSeenOf,
+  loadedNotice, olderRunWork, RUN_REVIEW_MARKER, runReviewNotice, CATCH_UP_V, CARD_MERGE_FILE, CARD_MERGE_SEEN, cardMergeOf, mergeSeenOf, mergeSeenText, unseenMerge, openPhaseOf, finishedTaskDirs, CATCH_UP_QUESTION, CATCH_UP_OPTIONS, catchUpNotice, mergeNotice, CLEANUP_ASK, CLEANUP_LIST, CLEANUP_OPTIONS, cleanupQuestion, START_CHECK, startCheckOffline, startCheckState, offlineNotice, manualUpdate, UPDATE_ENV, updateFailedNotice, pausedDoneNotice, pausedHandbackNotice, pausedNotice, markerOf, modFilesKey, RELOAD_NOTICE, RELOAD_WAIT_MS, AHEAD_CHECK_MS, RELEASE_ASK_AGAIN_MS, RELEASE_CHECK_MS, RELEASE_MARKER, releaseNotice, releaseOf, RELEASE_OPTIONS, releaseQuestion, runRunning, runToReport, UPDATE_LOG, UPDATE_MARKER, updateDoneNotice, updateFact, updateOutcome, updateSeenOf,
   UPGRADE_MD, upgradeLeftNotice, upgradeOf, UPGRADE_ROUNDS, FORWARD_TTL_MS, SHELLS_FILE, shellNotice, shellsOf, shellsOut, waitingShell,
-  GATE_CHECK, GATE_FAILED, GATE_RUN, GATE_STALE, gateWaitReply,
+  GATE_CHECK, GATE_FAILED, GATE_LOADING, GATE_RUN, GATE_STALE, gateWaitReply,
   noVerdict, SPAWN_RETRIES, SPAWN_RETRY_MS, spawnRetryOf,
   PARENTS_FILE, parentsOf, withParents, expertsOf, formerIdsOf, taskChild,
   bgJobOf, type BgJob, INTAKE_TRIES, INTAKE_WAITS, intakeCapNotice, intakeDue, intakeOwed, type IntakeStep, intakeTriesOf, STATE_PAGE,
@@ -265,17 +266,23 @@ function waitsOnShell(agentId: string | undefined, text: string, at: number): vo
 // update changed them since: the loaded code is then the old one, so no task starts until a reload or the next start
 // (both drop these). `updWait`: the last no-start reason logged, so a long wait logs once.
 let modSeen: string | null = null
+/** 3.35 (GitHub #27): the mod's own reload after an install (`$.command.run` of /reload-plugins, tested on 2.1.335): when
+ * it was asked, the release, and the restart notice kept for the fallback. A reload replaces this module, so one still
+ * pending here after RELOAD_WAIT_MS (or a refused call) did not happen: the restart line, as before 3.35. */
+let reloadPending: { at: number; version: string; kind: string; fallback: string } | null = null
+let aheadCheckedAt = 0 // 3.35.1: the last comparison of the machine's install with this project's record
 let modStale = false
 let updWait = ''
 const gateTold = new Set<string>() // 3.32.1 T5 (#6): the work-hold releases already told why the update gate holds them
-let installTold = 0 // 3.32.4: the session start's install run (its marker's atMs) Claude was told is installing
 let startAt = 0 // 3.29.1 T8: this process's session start (ms): the update check's note must be this start's
 let pausedAskedSid = '' // 3.29.1 T9: the session Claude was asked about a paused task in (once a session start)
 let runReviewDue = false // 3.29.2: the one-time `.run/` cleanup is to be offered once the update gate opens
 let cardMerge: { card: string[]; claudeMd: string[] } = { card: [], claudeMd: [] } // 3.33: the card refresh's lines for Claude
 const mergeDue = (): boolean => cardMerge.card.length + cardMerge.claudeMd.length > 0
 let bankDue: { all: number; current: number } | null = null // 3.30: the one-time cookbook banking, offered then too
-let releaseCheckedAt = 0 // 3.28.1 T14: the 8-hour release check's last run (ms); 0 until the first tick
+let releaseCheckedAt = 0 // 3.28.1 T14: the release check's last run (ms; 3.35.2: every 15 min); 0 until the first tick
+let releaseAskedAt = 0 // 3.35.2: when this process last asked the release picker (`upgrade: ask` only)
+let checkOfflineTold = false // 3.35.2: the release check's offline line, once until a check gets an answer
 let modLoaded = '' // 3.28.2 T17: the PA3 release this process loaded (3.30.2: its own code's BUILD; a checkout reads VERSION)
 let modGit = '' // 3.30.2: the commit this process's code was installed from (BUILD.git); '' in a checkout
 let offlineToldSid = '' // 3.30.2: the session start whose timed-out update check Claude was told about
@@ -788,25 +795,12 @@ export function armAutopilot(on: On): void {
         }
         // T5d1: a takeover (another owner, or a stale heartbeat: a restart), judged before this tick's first save.
         const taken = takesOver(s, sidNow, now, prevSid, proc, desk)
-        // 3.23 T13d.c11: nothing starts on its own. A session start (SessionStart startup, resume or clear) holds the loop
-        // in `session` at this session's first owning tick when it would act: a task to spawn or recover, the close chain,
-        // the next generation's start (the generation park stays under this hold; its release lifts both), a generation
-        // start in flight or a phase plan to draft. Silence never ends it; Claude's release({hold: "session"}) does, when
-        // the developer's message asks for the loop to go on. (Was T13b.c3: a fresh session lifted the generation park at
-        // once; a resume kept it.)
+        // 3.35 (his word, 2026-12-03: "the session start hold only applies for devs who request a pause"): a session start
+        // holds nothing; the loop goes on by itself. A pause he asked for (`paused`) holds across restarts until he
+        // releases it (3.30.1), and a generation park keeps its own `generation` hold. (3.23 T13d.c11 held every start in
+        // `session` until his go-ahead.)
         if (startSid === sidNow) {
           startSid = ''
-          const parked = s.holds.includes('generation')
-          const held = s.holds.some(h => h !== 'talk' && h !== 'window')
-          const genLive = g0 !== null && g0.sid === sidNow && g0.step !== 'done'
-          const acts = parked || (!held && (s.state !== 'off' || genLive || (hasPlan
-            ? (await modeOf()) === 'router'
-            : (await modeOf()) === 'planner-gen' || (await $.fs.exists(`${root}/${GEN_PLAN}`)))))
-          // 3.32 B8: in coop a plan's queue starts only for a batch, so it needs no session hold.
-          if (acts && !(coop && hasPlan && !parked && !genLive)) {
-            await save(pushHold(s, 'session'), 'session')
-            await journal('mod', 'hold', { task: s.task?.id }, 'session: a session start; the loop waits for the developer (release session).')
-          }
         }
         // 3.28.1 T15: the running task's expert or one of its children handed back `WAITING: shell <what>`: Claude tells
         // the developer in one line (part d); the shell's completion notice wakes the agent by itself.
@@ -940,15 +934,11 @@ export function armAutopilot(on: On): void {
         }
         // 3.23 T13d.c11: under `held(session)` the recovery is recorded; 3.28.1 T9c: it runs at once (no release needed).
         if (taken && s.state === 'running' && s.task !== null && !s.holds.some(h => h !== 'talk' && h !== 'session')) {
-          if (runReviewDue || mergeDue()) {
-            // 3.29.7: an update's after-restart work (the one-time `.run/` cleanup; 3.33: the catch-up, the card's lines to
-            // merge) comes first: the task is held as stopped until it is done and the developer says to continue
-            // (Claude asks; release stopped).
-            const pt = s.task
-            await save(pushHold({ ...s, task: { ...pt, stopped: { at: now, status: 'post-update' }, recovery: null } }, 'stopped'), 'post-update.held')
-            await journal('mod', 'hold', { task: pt.id, agentId: pt.agentId },
-              `${pt.id} held at this session start: the update's after-restart work (${runReviewDue ? 'the .run/ catch-up' : 'the card merge'}) comes first.`)
-          } else if ((s.task.paused ?? null) !== null) {
+          // 3.35 (his rule: work resumes by itself unless he asked for a pause; a question holds nothing): an update's
+          // after-restart work (3.29.7: the task held until it was done and he said to continue) no longer holds the
+          // task. Only "Catch up now" holds the loop (no new task starts until Claude ends it; the running task's own
+          // folder is never part of the catch-up, which skips the open phase's unfinished work).
+          if ((s.task.paused ?? null) !== null) {
             // 3.29.1 T9: paused on the developer's request: never recovered on its own; held as stopped, and once the
             // update check lets work go on, Claude asks whether to resume (release stopped).
             const pt = s.task
@@ -987,6 +977,41 @@ export function armAutopilot(on: On): void {
         // 3.24 T6: a finished update run reported once (the hook's detached run or heal, or the mod's own): the whole
         // log to the journal and the debug log; "from X to Y", CHANGES.md, a restart, or the failure to Claude; conflicts
         // open the next UPGRADE round (at most UPGRADE_ROUNDS); the mod's own files changed: the reload notice, once.
+        // 3.35: the mod's own reload did not happen (refused, or no new mod after RELOAD_WAIT_MS): the restart line, the
+        // hold and the toast, as before 3.35; the run marker says what changed was told, so the start after the restart
+        // gives the plain loaded line.
+        const reloadFallback = async (why: string): Promise<void> => {
+          const p = reloadPending
+          if (p === null) {
+            return
+          }
+          reloadPending = null
+          await log('reload.fallback', { why })
+          // as before 3.35: the restart line, and the hold only where there was one (`modStale`)
+          await journal('mod', modStale ? 'hold' : 'decision', {}, `PA3 ${p.version} is installed but the mod did not reload itself (${why}): ${modStale ? 'no task starts until Claude Code restarts' : 'it loads at the next restart'} (/exit, then claude --continue).`)
+          await notice(p.fallback)
+          nseq += 1
+          const t = requestFile(await $.clock.now(), nseq, 'toast', 'loop', { cause: 'input', body: `Project Architect ${p.version} ${p.kind} installed · /exit, then claude --continue (not /clear)` })
+          await $.fs.write(`${inboxDir}/${t.name}`, t.body).catch(quiet)
+          await $.fs.write(`${root}/${RELEASE_MARKER}`, `${JSON.stringify({ version: p.version, kind: p.kind, state: 'installed' })}\n`).catch(quiet)
+          const raw = objectOf((await $.fs.read(`${root}/${UPDATE_MARKER}`).catch(() => null)) ?? '')
+          if (raw !== null) {
+            await $.fs.write(`${root}/${UPDATE_MARKER}`, `${JSON.stringify({ ...raw, changesTold: true }, null, 1)}\n`).catch(quiet)
+          }
+        }
+        // 3.35.1 (his word, 2026-12-03): the machine's install ahead of this project's own record (another project's
+        // update installed a newer PA3 for the whole machine): its version, else ''
+        const machineAhead = async (): Promise<{ version: string; from: string }> => {
+          const machineText = (await $.fs.read(`${pa3}/VERSION`).catch(() => null)) ?? ''
+          const machine = machineText.split(/\r?\n/)[0]?.replace(/^version:/, '').trim() ?? ''
+          const rec = objectOf((await $.fs.read(`${root}/.claude/pa3-managed.json`).catch(() => null)) ?? '')
+          const projV = strOf(rec?.['phase'])
+          const projGit = strOf(rec?.['git'])
+          const machineGit = gitOfVersion(machineText)
+          const ahead = machine !== '' && projV !== '' && versionAtLeast(machine, projV) === true &&
+            (machine !== projV || (machineGit !== '' && projGit !== '' && !sameCommit(machineGit, projGit)))
+          return ahead ? { version: machine, from: projV } : { version: '', from: projV }
+        }
         const um = markerOf(await $.fs.read(`${root}/${UPDATE_MARKER}`).catch(() => null))
         if (um !== null && runToReport(um, updateSeenOf(s), now)) {
           const whole = (await $.fs.read(`${root}/${UPDATE_LOG}`).catch(() => null)) ?? ''
@@ -1011,15 +1036,23 @@ export function armAutopilot(on: On): void {
           const relBefore = objectOf((await $.fs.read(`${root}/${RELEASE_MARKER}`).catch(() => null)) ?? '')
           const failedVersion = !failedUpdate ? ''
             : strOf(relBefore?.['version']) || releaseOf(s)?.version || um.to.phase
+          // 3.35 (GitHub #27): an update this process does not run reloads the mod itself (/reload-plugins, below); Claude
+          // hears of it from the reloaded mod (loadedNotice, with what changed), and this notice waits for the fallback.
+          // Not tried for files to merge: the notice and the hold as before. 3.35.1: `restart: needed` (a pin or the mod
+          // switch changed) is no reason either: Claude Code reloads settings files itself, and a reload re-reads pa.json.
+          const selfReload = !failedUpdate && !loaded && um.mode !== 'repair' && !conflicts
+          const doneText = failedUpdate ? '' : updateDoneNotice(um, { restart, conflicts: upgrade !== null, loaded }, pa3, tail)
           if (failedUpdate) {
             failToldSid = sidNow
             await notice(updateFailedNotice(failedVersion, manualUpdate(python), um.rc, tail))
-          } else {
-            await notice(updateDoneNotice(um, { restart, conflicts: upgrade !== null, loaded }, pa3, tail))
-            // 3.32.12: a restart already loaded it, and this notice says so: the next start says it no more
-            const raw = loaded ? objectOf((await $.fs.read(`${root}/${UPDATE_MARKER}`).catch(() => null)) ?? '') : null
+          } else if (!selfReload) {
+            // 3.35.2: an update a restart already loaded carries the `update` toast with Claude's line
+            await notice(doneText, loaded && um.mode !== 'repair' && um.from.phase !== um.to.phase ? 'update' : '')
+            // 3.32.12: a restart already loaded it, and this notice says so: the next start says it no more. 3.35: what
+            // changed is told here, so the start after a restart gives the plain loaded line (`changesTold`).
+            const raw = objectOf((await $.fs.read(`${root}/${UPDATE_MARKER}`).catch(() => null)) ?? '')
             if (raw !== null) {
-              await $.fs.write(`${root}/${UPDATE_MARKER}`, `${JSON.stringify({ ...raw, told: true }, null, 1)}\n`).catch(quiet)
+              await $.fs.write(`${root}/${UPDATE_MARKER}`, `${JSON.stringify({ ...raw, changesTold: true, ...(loaded ? { told: true } : {}) }, null, 1)}\n`).catch(quiet)
             }
           }
           if (conflicts && upgrade === null) {
@@ -1031,8 +1064,10 @@ export function armAutopilot(on: On): void {
           const builtStale = um.rc === 0 && !modStale && modGit !== '' && um.mode !== 'repair' && !loaded
           if (builtStale || (key !== '' && (modSeen ?? '') !== '' && key !== modSeen)) {
             modStale = true
-            await journal('mod', 'hold', {}, 'The update changed the mod\'s own files: no task starts until the new mod loads (the next start or /reload-plugins).')
-            await notice(RELOAD_NOTICE)
+            if (!selfReload) { // 3.35: else the mod's own reload (below) loads it
+              await journal('mod', 'hold', {}, 'The update changed the mod\'s own files: no task starts until the new mod loads (the next start or /reload-plugins).')
+              await notice(RELOAD_NOTICE)
+            }
           }
           // 3.28.1 T14: the release the developer chose to install is installed: no task starts on the old code until
           // the restart (updateDoneNotice told Claude: /exit, then claude --continue); a toast says so too.
@@ -1045,7 +1080,9 @@ export function armAutopilot(on: On): void {
           }
           const rl = releaseOf(s)
           if (rl !== null && rl.step === 'running') {
-            if (um.rc === 0 && !loaded) {
+            if (um.rc === 0 && !loaded && selfReload) {
+              modStale = true // 3.35: the mod's own reload (below); the toast and the restart line only if it fails
+            } else if (um.rc === 0 && !loaded) {
               // 3.32.4: the run installs the newest release, which can be newer than the one the check found (sb: 3.32.2
               // asked about, 3.32.3 installed): the toast, the hold and the marker name the one installed.
               const got = um.to.phase || rl.version
@@ -1079,6 +1116,25 @@ export function armAutopilot(on: On): void {
             const through = loaded ? {} : { version: um.to.phase || strOf(relAfter['version']), kind: strOf(relAfter['kind']) || 'hotfix', state: 'installed' }
             await $.fs.write(`${root}/${RELEASE_MARKER}`, `${JSON.stringify(through)}\n`).catch(quiet)
           }
+          // 3.35 (GitHub #27): the mod reloads itself, queued by Claude Code until the session is idle; the reloaded mod
+          // starts without any hold and says the release loaded. A refused call or a wait past RELOAD_WAIT_MS is the
+          // restart line (reloadFallback).
+          if (selfReload) {
+            const relNow = objectOf((await $.fs.read(`${root}/${RELEASE_MARKER}`).catch(() => null)) ?? '')
+            const version = um.to.phase || strOf(relNow?.['version'])
+            const kind = strOf(relNow?.['kind']) || 'hotfix'
+            // no task starts meanwhile only where one never did before 3.35 (the mod's own files changed, or the install
+            // he chose: `modStale`, set above); else work goes on and the reload swaps the code at the next idle moment
+            reloadPending = { at: now, version, kind, fallback: doneText }
+            await $.fs.write(`${root}/${RELEASE_MARKER}`, `${JSON.stringify({ version, kind, state: 'loading' })}\n`).catch(quiet)
+            await journal('mod', 'decision', {}, `PA3 ${version} is installed: the mod reloads itself (/reload-plugins); no task starts until the new mod runs.`)
+            await log('reload.ask', { version })
+            void $.command.run({ command: 'reload-plugins', args: '' })
+              .then(() => undefined, async (err: unknown) => { await reloadFallback(`the reload was refused: ${clip(String(err), 200)}`) })
+          }
+        }
+        if (reloadPending !== null && now - reloadPending.at >= RELOAD_WAIT_MS) {
+          await reloadFallback(`no new mod ${String(RELOAD_WAIT_MS / 60_000)} min after /reload-plugins`)
         }
         // 3.28.2 T17: this process runs the release (whichever path installed it): the record and the statusline's line go.
         const rlLoaded = releaseOf(s)
@@ -1094,8 +1150,10 @@ export function armAutopilot(on: On): void {
           }
         }
         // 3.28.1 T14: every RELEASE_CHECK_MS of a running session, the session start's release check (pa_ledger.py
-        // update-check: the clone's fetch, I48). A release not asked about before: the loop's picker (tasks keep running;
-        // no answer is not now), one line to Claude, and the statusline's marker.
+        // update-check: the clone's fetch, I48). 3.35.2 (his word: "no picker, default upgrade auto, upgrade ask if they
+        // manually set it"): under `upgrade: auto` a new release installs at the clean stop (no new task meanwhile), then
+        // the mod reloads itself; nothing in chat until it loaded (the statusline shows it waiting). Under `upgrade: ask`,
+        // the loop's picker (tasks keep running; no answer is not now), one line to Claude, and the statusline's marker.
         if (releaseCheckedAt === 0) { // the last check's time: the session start's (update.json `checked_at`, s), else now
           const at = jsonOf((await $.fs.read(`${pa3}/update.json`).catch(() => null)) ?? '')?.['checked_at']
           releaseCheckedAt = typeof at === 'number' && Number.isFinite(at) && at > 0 && at * 1000 <= now ? at * 1000 : now
@@ -1104,18 +1162,39 @@ export function armAutopilot(on: On): void {
           const r = await run([python, `${pa3}/pa_ledger.py`, 'update-check', root])
           const found = r.exitCode === 0 ? jsonOf(r.stdout.trim()) : null
           const version = strOf(found?.['version'])
-          await log('release.check', { exitCode: r.exitCode, version, offline: found?.['offline'] === true })
-          if (found?.['offline'] === true) { // 3.32.5: the 8-hour check says so too, with the command for a manual update
+          const offline = found?.['offline'] === true
+          await log('release.check', { exitCode: r.exitCode, version, offline })
+          // 3.32.5: the check says so too, with the command for a manual update; 3.35.2: once until a check gets an answer
+          if (offline && !checkOfflineTold) {
+            checkOfflineTold = true
             await notice(offlineNotice(manualUpdate(python), 'check'))
+          } else if (!offline && r.exitCode === 0) {
+            checkOfflineTold = false
           }
-          // 3.32.5: a release asked about is asked again at each check until it is installed: after "Not now" (later),
-          // and after an install that did not take (done, the same version still newer than the installed one)
-          const rel0 = releaseOf(s)
-          if (version !== '' && (version !== rel0?.version || rel0.step === 'later' || rel0.step === 'done')) {
+          // 3.32.5: a release asked about is asked again until it is installed: after "Not now" (later), and after an
+          // install that did not take (done, the same version still newer than the installed one). 3.35.2: under
+          // `upgrade: ask` RELEASE_ASK_AGAIN_MS after its picker (the check runs every 15 minutes now); under `auto` only a
+          // version not chosen yet (a failed install stands until `update pa3`, which tries it again)
+          const rel0 = releaseOf(s) as { version?: string; step?: string } | null
+          const v0 = rel0?.version ?? ''
+          const step0 = rel0?.step ?? ''
+          const asks = strOf(found?.['mode']) === 'ask'
+          const again = (step0 === 'later' || step0 === 'done') && now - releaseAskedAt >= RELEASE_ASK_AGAIN_MS
+          if (version !== '' && !asks && (version !== v0 || step0 === 'asked' || step0 === 'later')) {
+            const kind = strOf(found?.['kind']) || 'hotfix'
+            const title = strOf(found?.['title'])
+            await journal('mod', 'decision', {}, `PA3 ${version}, a ${kind}${title === '' ? '' : ` (${title})`}, is out (the release check): it installs at the clean stop, then the mod reloads itself.`)
+            await save({ ...s, release: { version, kind, asked: '', step: 'install' } } as LoopState, 'release.auto')
+            const relM = objectOf((await $.fs.read(`${root}/${RELEASE_MARKER}`).catch(() => null)) ?? '')
+            if (relM?.['state'] !== 'failed') { // 3.32.5: a failed update keeps its red line and hold
+              await $.fs.write(`${root}/${RELEASE_MARKER}`, `${JSON.stringify({ version, kind, state: 'install' })}\n`).catch(quiet)
+            }
+          } else if (version !== '' && asks && (version !== v0 || again)) {
             const kind = strOf(found?.['kind']) || 'hotfix'
             const title = strOf(found?.['title'])
             // 3.28.6 T19: the facts only; the hook's line (its pa3_update.py steps) never reaches Claude or the seed
             await journal('mod', 'context', {}, `PA3 ${version}, a ${kind}${title === '' ? '' : ` (${title})`}, is out (the release check).`)
+            releaseAskedAt = now
             nseq += 1
             const q = requestFile(now, nseq, 'ask', 'loop', { question: releaseQuestion(version, kind, title), options: [...RELEASE_OPTIONS] })
             await $.fs.write(`${inboxDir}/${q.name}`, q.body)
@@ -1538,7 +1617,22 @@ export function armAutopilot(on: On): void {
               return
             }
             if (rel === null || rel.step === 'done') {
-              await reply('refused: there is no newer PA3 release')
+              // 3.35.1 (his question: "can i say check for update?"): asked for, the release check runs now (it ran only
+              // every 8 hours, so a release out since was refused), and a machine install ahead of this project counts
+              const r = await run([python, `${pa3}/pa_ledger.py`, 'update-check', root, '--now']) // 3.35.2: asked for: always fetches
+              const found = r.exitCode === 0 ? jsonOf(r.stdout.trim()) : null
+              const ahead = await machineAhead()
+              const version = strOf(found?.['version']) || ahead.version
+              if (version === '') {
+                await reply('refused: there is no newer PA3 release (checked just now)')
+                return
+              }
+              const kind = strOf(found?.['version']) !== '' ? (strOf(found?.['kind']) || 'hotfix') : 'update'
+              releaseCheckedAt = now
+              await save({ ...s, release: { version, kind, asked: '', step: 'install' } } as LoopState, 'release.now')
+              await $.fs.write(`${root}/${RELEASE_MARKER}`, `${JSON.stringify({ version, kind, state: 'install' })}\n`).catch(quiet)
+              await journal('mod', 'decision', {}, `PA3 ${version}: found when the developer asked for the update; it installs at the clean stop.`)
+              await reply(`released: update (PA3 ${version} found just now; it installs at the clean stop, now if no expert or coder is working)`)
               return
             }
             if (rel.step === 'install' || rel.step === 'running') { // 3.28.2 T17: already chosen: accepted, never refused
@@ -1697,7 +1791,8 @@ export function armAutopilot(on: On): void {
             // either release lifts both the generation park and the session hold. 3.24 T13A (decision 1): the next generation
             // starts only in a new session or after /clear: refused in the session that parked, and release(generation) is
             // refused unless a session start's `session` hold is up (live genend leg 2: Claude released `generation` there).
-            if ((s as LoopState & { genParkSid?: unknown }).genParkSid === sidNow || !s.holds.includes('session')) {
+            // 3.35: the parking session's id alone tells a new session (the start no longer holds `session` as its proof)
+            if ((s as LoopState & { genParkSid?: unknown }).genParkSid === sidNow) {
               await reply('refused: the next generation starts in a new session or after /clear, not in the session that closed this one')
               return
             }
@@ -2152,6 +2247,11 @@ ${REPLAN_NOTICE}`)
             await releaseAnswer(rel, /^install\b/i.test(answer)) // 3.28.1 T14
           } else if (typeof input['id'] === 'string' && input['id'] !== '' && runMarker?.['asked'] === input['id']) {
             const go = /^(clean|catch)\b/i.test(answer) // 3.29.3: the one-time `.run/` cleanup picker; 3.33: the catch-up
+            if (go && !s.holds.includes('session')) {
+              // 3.35: the work he chose moves files a task may use: the loop waits until Claude ends it (release session)
+              await save(pushHold(s, 'session'), 'session')
+              await journal('mod', 'hold', { task: s.task?.id }, 'session: the developer chose the one-time cleanup; work waits until Claude ends it (release session).')
+            }
             if (runMarker['v'] === CATCH_UP_V) {
               await journal('mod', 'decision', {}, go ? 'The developer chose the one-time 3.33 catch-up.' : 'The developer put off the one-time 3.33 catch-up.')
               if (!go) { // offered again at the next start
@@ -2181,7 +2281,7 @@ ${REPLAN_NOTICE}`)
               const out = clip((del.stdout || del.stderr).trim(), 1500)
               await journal('mod', 'decision', {}, `The developer said yes to the .run/ cleanup; the mod ran it (exit ${String(del.exitCode)}):\n${out}`)
               await notice(`‹pa› The developer said yes in the cleanup picker, and the mod ran the deletion (exit ${String(del.exitCode)}):\n${out}\n` +
-                'Tell them the result in plain words now. If this was an update\'s after-restart work, then ask "Ready to continue work?".')
+                'Tell them the result in plain words now. If the cleanup held the work, call release({hold: "session"}) and tell them work goes on.')
             } else {
               await journal('mod', 'decision', {}, 'The developer said not now to the .run/ cleanup deletion.')
               await notice('‹pa› The developer said not now in the cleanup picker: nothing was deleted. Tell them in one line; the list stays in .run/mod/cleanup.json if they want it later.')
@@ -2562,22 +2662,35 @@ ${REPLAN_NOTICE}`)
         const relGate = objectOf((await $.fs.read(`${root}/${RELEASE_MARKER}`).catch(() => null)) ?? '')
         const gateWhy = startState === 'pending' ? GATE_CHECK
           : runRunning(runNow, now) ? GATE_RUN
-            : modStale ? GATE_STALE
+            : modStale ? (reloadPending !== null ? GATE_LOADING : GATE_STALE) // 3.35: loading while its reload is queued
               : relGate?.['state'] === 'failed' && skipSid !== sidNow ? GATE_FAILED : ''
         // 3.32.5: a failure that stands from before (a later session start) is told once a session
         if (gateWhy === GATE_FAILED && failToldSid !== sidNow) {
           failToldSid = sidNow
           await notice(updateFailedNotice(strOf(relGate?.['version']), manualUpdate(python)))
         }
-        // 3.32.4: an install the session start began (its `running` release marker; none of the mod's own, which says so
-        // when it starts one) gets Claude's one line too, once a run: until now only the statusline said it, and the
-        // chat's last word stayed the last update's restart line (sb, 2026-11-05).
-        if (runNow !== null && runRunning(runNow, now) && releaseOf(s)?.step !== 'running' && installTold !== runNow.atMs) {
-          const hookRel = objectOf((await $.fs.read(`${root}/${RELEASE_MARKER}`).catch(() => null)) ?? '')
-          const v = typeof hookRel?.['version'] === 'string' ? hookRel['version'] : ''
-          if (hookRel?.['state'] === 'running' && v !== '') {
-            installTold = runNow.atMs
-            await notice(installingNotice(v))
+        // 3.35.2 (his word: silent updates): an install says nothing in chat while it runs (the statusline's "installing"
+        // stage); the line comes once it loaded (loadedNotice). The 3.32.4 and 3.35.1 installing lines are gone.
+        // 3.35.1 (his word, 2026-12-03: "if a project is open after the local global update has happened ... say as
+        // much and that its installing it for this project still ... to prevent work from auto continuing"): the
+        // machine's install ahead of this project's record, checked every AHEAD_CHECK_MS once this start's update
+        // check has answered: the release flow installs it at the clean stop (no new task meanwhile) and the mod
+        // reloads itself; 3.35.2: no chat line until it loaded. Under `upgrade: ask`, the next start's check offers it.
+        // 3.35.3 (TerrainDiffusion 2026-12-03): also after a start whose check began an install (`update`): its note
+        // read `update` for the rest of the session (a reload within START_CHECK_SKEW_MS of it), so the check never ran;
+        // the start's own run is waited out by the running-run guard below.
+        if (updateOn && startState !== 'pending' && !modStale && reloadPending === null &&
+          now - aheadCheckedAt >= AHEAD_CHECK_MS) {
+          aheadCheckedAt = now
+          const relStep = (releaseOf(s) as { step?: string } | null)?.step ?? ''
+          const asks = /"upgrade"\s*:\s*"ask"/.test((await $.fs.read(`${root}/.claude/pa.json`).catch(() => null)) ?? '')
+          if (!asks && relStep !== 'install' && relStep !== 'running' && !runRunning(runNow, now)) {
+            const ahead = await machineAhead()
+            if (ahead.version !== '') {
+              await save({ ...s, release: { version: ahead.version, kind: 'update', asked: '', step: 'install' } } as LoopState, 'release.machine')
+              await $.fs.write(`${root}/${RELEASE_MARKER}`, `${JSON.stringify({ version: ahead.version, kind: 'update', state: 'install' })}\n`).catch(quiet)
+              await journal('mod', 'decision', {}, `PA3 ${ahead.version} is installed on this machine; this project has PA3 ${ahead.from}'s files: it installs for this project at the clean stop, then the mod reloads itself.`)
+            }
           }
         }
         // The loop's own inbox kinds, oldest first, each marked done in loop.json before it acts.
@@ -2659,13 +2772,12 @@ ${REPLAN_NOTICE}`)
         if (rel !== null && rel.step === 'install' && (t1 === null || (s.holds.some(h => h !== 'talk') &&
           !(await $.agent.list()).some(a => (a.id === t1.agentId || taskChild(t1, a)) && BUSY.has(a.status))))) {
           if (!runRunning(markerOf(await $.fs.read(`${root}/${UPDATE_MARKER}`).catch(() => null)), now)) {
-            const ok = await runPa3(`PA3 ${rel.version}, the developer's choice`)
+            const ok = await runPa3(`PA3 ${rel.version}, ${rel.asked === '' ? 'found by the release check' : 'the developer\'s choice'}`)
             await save({ ...s, release: { ...rel, step: ok ? 'running' : 'done' } } as LoopState, ok ? 'release.run' : 'release.failed')
             if (!ok) { // runPa3 told Claude why; 3.32.5: the install did not happen: a manual update is required (was: the line went)
               await $.fs.write(`${root}/${RELEASE_MARKER}`, `${JSON.stringify({ version: rel.version, kind: rel.kind, state: 'failed' })}\n`).catch(quiet)
-            } else { // 3.28.5 T18: the statusline's "installing" stage and Claude's one line, once per install
+            } else { // 3.28.5 T18: the statusline's "installing" stage (3.35.2: no chat line; it comes once it loaded)
               await $.fs.write(`${root}/${RELEASE_MARKER}`, `${JSON.stringify({ version: rel.version, kind: rel.kind, state: 'running' })}\n`).catch(quiet)
-              await notice(installingNotice(rel.version))
             }
           }
           return
@@ -3445,9 +3557,10 @@ ${REPLAN_NOTICE}`)
     routedText = ''
     modSeen = null
     modStale = false
+    reloadPending = null // 3.35: a load (a start, or the mod's own reload) ends the wait for one
+    aheadCheckedAt = 0 // 3.35.1: and compares the machine's install with this project at its first tick
     updWait = ''
     gateTold.clear()
-    installTold = 0
     releaseCheckedAt = 0
     apRearm = arm
     apTrim = null
@@ -3455,6 +3568,7 @@ ${REPLAN_NOTICE}`)
     startAt = await $.clock.now() // 3.29.1 T8: the update check's note must be this start's
     pausedAskedSid = ''
     offlineToldSid = ''
+    releaseAskedAt = 0 // 3.35.2: a start asks a put-off release again (`upgrade: ask`), as a new process would
     failToldSid = ''
     skipSid = ''
     // 3.28.2 T17: the release this process loads (the tick's update report and release record compare with it).
@@ -3477,7 +3591,10 @@ ${REPLAN_NOTICE}`)
     let told = runRaw?.['told'] === true && run !== null && run.to.phase === installed // said for this release
     const sayLoaded = async (): Promise<void> => {
       nseq += 1
-      const r = noticeRequest(await $.clock.now(), nseq, loadedNotice(installed))
+      // 3.35: after the mod's own reload, what changed comes with the loaded line (the install's report waited for it)
+      const from = run !== null && runRaw?.['changesTold'] !== true && run.to.phase === installed ? run.from.phase : ''
+      // 3.35.2: an update the mod's own reload loaded carries the `update` toast with Claude's line
+      const r = noticeRequest(await $.clock.now(), nseq, loadedNotice(installed, from, pa3), from !== '' && from !== installed ? 'update' : '')
       await $.fs.write(`${root}/.run/mod/${sid}/inbox/${r.name}`, r.body).catch(quiet)
       if (run !== null && runRaw !== null && run.to.phase === installed && !told) {
         await $.fs.write(`${root}/${UPDATE_MARKER}`, `${JSON.stringify({ ...runRaw, told: true }, null, 1)}\n`).catch(quiet)

@@ -114,7 +114,7 @@ const presentFx = (req: Request): Effect[] => {
     : [{ do: 'present', item }]
 }
 
-const CAUSES: readonly ToastOut['cause'][] = ['review', 'question', 'input']
+const CAUSES: readonly ToastOut['cause'][] = ['review', 'question', 'input', 'update'] // 3.35.2: update
 
 /** A loop notice (`caller: "loop"`, input `{text, toast?, to?}`): the text to `to` or the partner; a named toast is a
  * stop's, owed to Claude's next reply (T13b: one toast per stop, none at the notice). */

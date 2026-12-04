@@ -6,7 +6,7 @@ import type { On } from 'claude-code'
 
 import { GIT_WRITE_MS, gitWrite, lastAssistantText, resolveBash, subagentTranscript } from './autopilot'
 import { stamp } from './journal'
-import { CONTINUE_TEXT, offlineNotice, RELOAD_NOTICE, START_CHECK } from './loop'
+import { CONTINUE_TEXT, offlineNotice, RELEASE_CHECK_MS, RELOAD_NOTICE, RELOAD_WAIT_MS, START_CHECK } from './loop'
 import { tailOf } from './trim'
 
 const ROOT = '/r'
@@ -31,6 +31,8 @@ type Agent = { id: string; status: 'running' | 'pending' | 'waiting' | 'idle' | 
 type W = {
   files: Map<string, string>
   runs: string[][]
+  /** 3.35: the slash commands the mod ran (`$.command.run`): its own /reload-plugins after an install. */
+  commands: string[]
   /** 3.33.4: each run's `init.env`, by its argv joined with spaces (the last run of that argv). */
   runEnv: Map<string, Record<string, string> | undefined>
   spawns: { type: string; prompt: string; description: string }[]
@@ -112,7 +114,7 @@ function world(on: On, files: Record<string, string>, env: Record<string, string
   const w: W = {
     // 3.29.1 T8: the start hook's check has answered (no update) unless a test says otherwise
     files: new Map(Object.entries({ [`${ROOT}/.claude/pa.json`]: PA, [`${ROOT}/${PLAN}`]: '# plan\n', [`${ROOT}/${START_CHECK}`]: START_DONE, ...files })),
-    runs: [], runEnv: new Map(), spawns: [], sends: [], list: [], entryReads: [], reads: [],
+    runs: [], commands: [], runEnv: new Map(), spawns: [], sends: [], list: [], entryReads: [], reads: [],
     answer: argv => defaultAnswer(argv),
   }
   // T11-fix2: a seeded running loop.json's agent is listed (idle) unless a test clears the list: absent, it counts as killed.
@@ -121,7 +123,17 @@ function world(on: On, files: Record<string, string>, env: Record<string, string
   if ((seeded?.agentId ?? '') !== '') {
     w.list = [{ id: seeded?.agentId ?? '', status: 'idle', type: seeded?.agent ?? '' }]
   }
-  mock.env(on, env)
+  // 3.35: the environment answered live (mock.env reads a copy), so a test can change PA_MOD_BUILD for a reload's load
+  const vars: Record<string, string> = env
+  on('env.get', async ($, e) => ({ value: vars[e.name] }))
+  on('env.set', async ($, e) => {
+    if (e.value === undefined) {
+      delete vars[e.name]
+    } else {
+      vars[e.name] = e.value
+    }
+    return { value: {} }
+  })
   on('session.root', async () => ({ value: ROOT }))
   on('session.id', async () => ({ value: 'S1' }))
   on('session.version', async () => ({ value: { version: '2.1.293', base: '2.1.293' } }))
@@ -185,6 +197,12 @@ function world(on: On, files: Record<string, string>, env: Record<string, string
     return { agentId: id, model: 'opus' }
   })
   on('agent.list', async () => ({ value: w.list.map(a => ({ description: '', ...a })) }))
+  // 3.35: the mod's own /reload-plugins is recorded and answered; no reload happens here, so this module stays (the
+  // fallback after RELOAD_WAIT_MS)
+  on('command.run', async ($, e) => {
+    w.commands.push(`${e.command} ${e.args}`.trim())
+    return { text: 'Reloaded: 2 plugins' }
+  })
   on('session.send', async ($, e) => {
     w.sends.push(e.text)
     return w.deliver === false ? { isDelivered: false, reason: 'no such agent' } : { isDelivered: true }
@@ -2180,28 +2198,17 @@ const noPlanWorld = (on: On, files: Record<string, string> = {}): W => {
   return w
 }
 
-// 3.23 T13d.c11: nothing starts on its own. Every session start waits in held(session) for the developer's message and
-// Claude's release({hold: 'session'}); a plain developer message starts nothing.
-describe('the session hold (T13d.c11)', () => {
+// 3.23 T13d.c11 held every session start in held(session) until the developer's go-ahead; 3.35 deleted that (his rule:
+// work resumes by itself unless he asked for a pause). These tests pin the new starts.
+describe('the session hold (T13d.c11, 3.35: no hold at a start)', () => {
   for (const source of ['startup', 'resume', 'clear'] as const) {
-    test(`an approved plan after SessionStart ${source}: no spawn until a developer message and the release`, async ($, on) => {
+    test(`3.35: an approved plan after SessionStart ${source}: the task starts by itself, no hold`, async ($, on) => {
       const clock = mock.clock(on, { now: NOW })
       const w = world(on, { [`${BASE}/S1/state.json`]: PRIOR })
       w.list = [{ id: 'P1', status: 'idle', type: 'pa-claude' }]
       await $.session.start(ISTART)
       await $.classic.SessionStart({ source, session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
-      for (let i = 0; i < 5; i += 1) {
-        await clock.advance(2_000)
-      }
-      expect([loopOf(w).holds, w.spawns.length]).toEqual([['session'], 0])
-      await $.prompt.submit({ text: 'morning', origin: { kind: 'composer' }, wait: false })
-      for (let i = 0; i < 5; i += 1) {
-        await clock.advance(2_000)
-      }
-      expect([loopOf(w).holds, experts(w).length]).toEqual([['session'], 0]) // a plain message starts nothing, pushes no talk
-      expect(delivered(w).some(t => t.includes('the loop is waiting for you') && t.includes('morning'))).toBe(true)
-      releaseReq(w, NOW + 22_000, { hold: 'session' })
-      for (let i = 0; i < 3 && experts(w).length === 0; i += 1) {
+      for (let i = 0; i < 6 && experts(w).length === 0; i += 1) {
         await clock.advance(2_000)
       }
       expect(experts(w).length).toBe(1)
@@ -2209,7 +2216,7 @@ describe('the session hold (T13d.c11)', () => {
     })
   }
 
-  test('3.28.1 T9c: a task taken over at a resume: its recovery runs under the session hold, continue: at once', async ($, on) => {
+  test('3.28.1 T9c: a task taken over at a resume: its recovery runs at once (3.35: no session hold)', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [LOOP]: orphan(NOW - 50_000) })
     await $.session.start(START)
@@ -2217,7 +2224,7 @@ describe('the session hold (T13d.c11)', () => {
     for (let i = 0; i < 3; i += 1) {
       await clock.advance(2_000)
     }
-    expect([loop3(w).holds, loop3(w).task?.recovery?.phase, w.sends]).toEqual([['session'], 'sent', [CONTINUE_TEXT]])
+    expect([loop3(w).holds, loop3(w).task?.recovery?.phase, w.sends]).toEqual([[], 'sent', [CONTINUE_TEXT]])
     expect(notices(w).map(n => n.input.text).filter(t => t.includes('cut off when the session ended'))).toHaveLength(1)
   })
 
@@ -2252,21 +2259,33 @@ describe('the session hold (T13d.c11)', () => {
     expect(w.sends).toEqual([CONTINUE_TEXT])
   })
 
-  test('3.29.7: an update\'s after-restart work (the cleanup) comes first: the task is held, then Claude asks to continue', async ($, on) => {
+  test('3.35: the catch-up question holds no task: the cut-off task recovers at once; Not now asks nothing more', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [LOOP]: orphan(NOW - 50_000), [`${ROOT}/.run/P37/census/sites.jsonl`]: '{}\n' })
     const asked = askWith(on, w, ['Not now'])
     await $.session.start(START)
     await $.classic.SessionStart({ source: 'resume', session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 6; i += 1) {
       await clock.advance(2_000)
     }
     const lp = loop3(w)
-    const stopped = (lp.task as { stopped?: { status?: string } | null } | null)?.stopped?.status
-    expect([lp.holds.includes('stopped'), stopped, w.sends]).toEqual([true, 'post-update', []])
+    expect([lp.holds, lp.task?.recovery?.phase, w.sends]).toEqual([[], 'sent', [CONTINUE_TEXT]])
     expect(asked.filter(a => a.q.includes('one-time catch-up'))).toHaveLength(1)
-    expect(notices(w).some(n => n.input.text.includes('Ready to continue work?'))).toBe(true)
-    expect(notices(w).some(n => n.input.text.includes('cut off when the session ended'))).toBe(false)
+    expect(notices(w).some(n => n.input.text.includes('Ready to continue work?'))).toBe(false)
+  })
+
+  test('3.35: "Catch up now" holds the loop (session) until Claude ends the catch-up', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { [LOOP]: orphan(NOW - 50_000), [`${ROOT}/.run/P37/census/sites.jsonl`]: '{}\n' })
+    const asked = askWith(on, w, ['Catch up now (Recommended)'])
+    await $.session.start(START)
+    await $.classic.SessionStart({ source: 'resume', session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
+    for (let i = 0; i < 6; i += 1) {
+      await clock.advance(2_000)
+    }
+    expect(asked.filter(a => a.q.includes('one-time catch-up'))).toHaveLength(1)
+    expect(loop3(w).holds).toEqual(['session'])
+    expect(notices(w).some(n => n.input.text.includes('call release({hold: "session"})'))).toBe(true)
   })
 
   test('3.29.1 T9: a task paused on request is held at the restart, and Claude asks whether to resume', async ($, on) => {
@@ -2287,21 +2306,20 @@ describe('the session hold (T13d.c11)', () => {
     expect(notices(w).some(n => n.input.text.includes('cut off when the session ended'))).toBe(false)
   })
 
-  test('3.24 T12c: a message routed before the resume\'s first owning tick gets the session line, not the talk line', async ($, on) => {
+  test('3.35: a message at a resume gets the talk line, never the session line (no hold at a start)', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [LOOP]: orphan(NOW - 50_000), [`${BASE}/S1/state.json`]: PRIOR })
     w.list = [{ id: 'P1', status: 'idle', type: 'pa-claude' }]
     await $.session.start(ISTART)
     await $.classic.SessionStart({ source: 'resume', session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
     await $.prompt.submit({ text: 'where is the phase at?', origin: { kind: 'composer' }, wait: false })
-    await clock.advance(2_000) // the text was made at the submit, before this tick pushed `session`
+    await clock.advance(2_000)
     const first = delivered(w).filter(t => t.includes('where is the phase at?'))
-    expect(first.some(t => t.includes('the loop is waiting for you') && t.includes('release({hold: "session"})'))).toBe(true)
-    expect(first.some(t => t.includes('the queue is held while you talk'))).toBe(false)
-    expect(loop3(w).holds).toEqual(['session'])
+    expect(first.some(t => t.includes('the loop is waiting for you'))).toBe(false)
+    expect(loop3(w).holds).not.toContain('session')
   })
 
-  test('a generation end then a fresh start: no curator question until the developer\'s release', async ($, on) => {
+  test('3.35: a generation end then a fresh start: the park holds it alone; its release asks the curator', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = noPlanWorld(on, { [LOOP]: loopAt({ state: 'off', holds: ['generation'] }) })
     w.answer = launchDoc({ curate: CURATE })
@@ -2311,8 +2329,8 @@ describe('the session hold (T13d.c11)', () => {
     for (let i = 0; i < 6; i += 1) {
       await clock.advance(2_000)
     }
-    expect([asked.length, w.spawns.length, loopOf(w).holds]).toEqual([0, 0, ['generation', 'session']])
-    releaseReq(w, NOW + 12_000, { hold: 'session' })
+    expect([asked.length, w.spawns.length, loopOf(w).holds]).toEqual([0, 0, ['generation']])
+    releaseReq(w, NOW + 12_000, { hold: 'generation' })
     for (let i = 0; i < 6 && asked.length === 0; i += 1) {
       await clock.advance(2_000)
     }
@@ -2927,11 +2945,17 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(ran(w, 'tools/pa3_update.py')).toEqual([['py', 'tools/pa3_update.py', '--detach']]) // 3.24 T7b
     expect(w.runEnv.get('py tools/pa3_update.py --detach')).toEqual({ PYTHONUTF8: '1' }) // 3.33.4 (GitHub #23)
     expect(notices(w).filter(n => n.input.text.startsWith('‹pa› PA3 says:')).length).toBe(0)
-    const done = notices(w).filter(n => n.input.text.startsWith('‹pa› PA3 updated from 3.23.0 (aaaa1111) to 3.24.0 (bbbb2222). Read /.claude/pa3/CHANGES.md'))
-    expect(done.length).toBe(1)
-    expect(done[0]?.input.text).toContain('(restart: needed)')
+    // 3.35.1: `restart: needed` no longer stops the mod's own reload, and the notice asks no restart for it
+    expect(w.commands).toEqual(['reload-plugins'])
+    const done = (): Notice[] => notices(w).filter(n => n.input.text.startsWith('‹pa› PA3 updated from 3.23.0 (aaaa1111) to 3.24.0 (bbbb2222). Read /.claude/pa3/CHANGES.md'))
+    expect(done().length).toBe(0)
     expect(entries(w, 'mod-decision').some(p => (w.files.get(p) ?? '').includes('      restart: needed\npa3_update: done'))).toBe(true)
     expect(experts(w).length).toBe(1)
+    for (let i = 0; i < 2; i += 1) {
+      await clock.advance(RELOAD_WAIT_MS / 2 + 2_000)
+    }
+    expect(done().length).toBe(1) // no reload in a test: the fallback's restart line
+    expect(done()[0]?.input.text).not.toContain('restart: needed')
   })
 
   // 3.24 T6e: the run marker's aftermath (T6c): the hold, the conflicts' round, the mod's own files.
@@ -2943,6 +2967,13 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     for (let i = 0; i < 40 && !done(); i += 1) {
       await clock.advance(2_000)
     }
+  }
+  // 3.35: after an install the mod runs /reload-plugins itself (w.commands); no reload happens in a test, so this
+  // module stays, and RELOAD_WAIT_MS later its fallback gives the restart line as before 3.35
+  const pastReload = async (clock: { advance: (ms: number) => Promise<unknown> }): Promise<void> => {
+    await clock.advance(RELOAD_WAIT_MS)
+    await clock.advance(2_000)
+    await clock.advance(2_000)
   }
 
   for (const rc of [0, 1]) {
@@ -2956,26 +2987,25 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
       w.files.set(MARKER, marker({ rc, at: (NOW + 5_000) / 1000 }))
       w.files.set(`${BASE}/update.log`, 'pa3_update: done\n')
       await until(clock, () => (JSON.parse(w.files.get(RELM2) ?? '{}') as Record<string, unknown>)['state'] !== 'running')
-      expect(JSON.parse(w.files.get(RELM2) ?? '{}')).toEqual({ version: '3.24.0', kind: 'feature update', state: rc === 0 ? 'installed' : 'failed' })
+      // 3.35: through, the mod reloads itself (`loading`); the fallback after the wait reads installed, as before
+      expect(JSON.parse(w.files.get(RELM2) ?? '{}')).toEqual({ version: '3.24.0', kind: 'feature update', state: rc === 0 ? 'loading' : 'failed' })
+      expect(w.commands).toEqual(rc === 0 ? ['reload-plugins'] : [])
+      if (rc === 0) {
+        await pastReload(clock)
+        expect(JSON.parse(w.files.get(RELM2) ?? '{}')).toEqual({ version: '3.24.0', kind: 'feature update', state: 'installed' })
+      }
     })
   }
 
   // sb, 2026-11-05: the start hook's install showed only on the statusline; the chat's last word stayed the restart line.
-  test('3.32.4: the start hook\'s install run: Claude is told it is installing, once a run; a run with no release, never', async ($, on) => {
+  test('3.35.2: the start hook\'s install run says nothing in chat while it installs (3.32.4 told Claude)', async ($, on) => {
     const RELM2 = `${BASE}/release.json`
-    const INSTALLING = 'Installing Project Architect 3.24.0 now; please wait, I\'ll tell you when it\'s done.'
-    const told = (w: W): number => notices(w).filter(n => n.input.text.includes(INSTALLING)).length
+    const told = (w: W): number => notices(w).filter(n => /installing|Installing Project Architect/.test(n.input.text)).length
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [MARKER]: marker({ state: 'running' }), [RELM2]: '{"version":"3.24.0","kind":"feature update","state":"running"}' })
     await $.session.start(START)
-    await clock.advance(10_000)
-    expect(told(w)).toBe(1)
-    await clock.advance(10_000)
-    expect(told(w)).toBe(1) // once a run
-    w.files.set(MARKER, marker({ state: 'running', mode: 'repair', at: (NOW + 20_000) / 1000 })) // a heal: no release named
-    w.files.set(RELM2, '{}\n')
-    await clock.advance(10_000)
-    expect(told(w)).toBe(1)
+    await clock.advance(20_000)
+    expect(told(w)).toBe(0)
   })
 
   test('3.24 T6e: a running marker holds T1; the done marker is reported once, then T1 spawns', async ($, on) => {
@@ -3020,7 +3050,9 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(ran(w, 'tools/pa3_update.py')).toEqual([['py', 'tools/pa3_update.py', '--detach']]) // 3.24 T7b
     expect(w.spawns.map(x => x.description)).toEqual(['UPGRADE PA3 conflicts', 'T1 add function'])
     expect((JSON.parse(w.files.get(LOOP) ?? '{}') as { upgrade?: unknown }).upgrade).toBe(null)
-    expect(notices(w).filter(n => n.input.text.includes(' PA3 updated from ')).length).toBe(2)
+    // 3.35: the clean run reloads the mod itself; its report comes from the reloaded mod (none here: no reload in a test)
+    expect(notices(w).filter(n => n.input.text.includes(' PA3 updated from ')).length).toBe(1)
+    expect(w.commands).toEqual(['reload-plugins'])
   })
 
   test('3.24 T6e: a changed MANIFEST mod/ entry gives the reload notice once and starts no T1', async ($, on) => {
@@ -3035,8 +3067,12 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     w.files.set(MARKER, marker({ at: (NOW + 21_000) / 1000 }))
     w.files.set(`${BASE}/update.log`, 'pa3_update: done\n')
     await clock.advance(60_000)
-    const reload = notices(w).filter(n => n.input.text.startsWith('‹pa› the PA3 mod\'s own files changed'))
-    expect(reload.length).toBe(1)
+    // 3.35: the mod reloads itself; no task starts on this code meanwhile, and nothing is said until the new mod runs
+    expect(w.commands).toEqual(['reload-plugins'])
+    expect(notices(w).filter(n => n.input.text.startsWith('‹pa› the PA3 mod\'s own files changed')).length).toBe(0)
+    expect(notices(w).filter(n => n.input.text.startsWith('‹pa› PA3 updated from')).length).toBe(0)
+    expect(w.spawns.length).toBe(0)
+    await pastReload(clock) // no reload: the restart line, once, and still no task
     expect(notices(w).filter(n => n.input.text.startsWith('‹pa› PA3 updated from')).length).toBe(1)
     expect(w.spawns.length).toBe(0)
   })
@@ -3086,15 +3122,16 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     w.files.set(MARKER, marker({ at: (NOW + 21_000) / 1000 }))
     w.files.set(`${BASE}/update.log`, 'pa3_update: done\n')
     await clock.advance(10_000)
-    expect(notices(w).filter(n => n.input.text === RELOAD_NOTICE).length).toBe(1)
+    // 3.35: the mod reloads itself (no reload notice); the held release's one reply says it is loading
+    expect(notices(w).filter(n => n.input.text === RELOAD_NOTICE).length).toBe(0)
+    expect(w.commands).toEqual(['reload-plugins'])
     releaseReq(w, NOW + 30_000, { hold: 'question', note: 'use ints' })
     for (let i = 0; i < 3; i += 1) {
       await clock.advance(2_000)
     }
-    expect(waits(w).map(n => n.input.text.includes('ask the developer to restart Claude Code (/exit, then claude --continue') &&
-      !n.input.text.includes('/reload-plugins'))).toEqual([true])
+    expect(waits(w).map(n => n.input.text.includes('the new PA3 is loading (the mod reloads itself, no restart)'))).toEqual([true])
     expect(w.sends).toEqual([])
-    await $.session.start(START) // the reload: a new process, the new mod
+    await $.session.start(START) // the reload: the new mod's load
     await until(clock, () => w.sends.includes('NOTE: use ints'))
     expect([waits(w).length, loopOf(w).holds]).toEqual([1, []])
   })
@@ -3109,14 +3146,15 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect([loopOf(w).holds, notices(w).filter(n => n.input.text.startsWith('waiting: ')).length]).toEqual([[], 0])
   })
 
-  // 3.28.1 T14: the 8-hour release check (pa_ledger.py update-check), its picker, the clean stop, the statusline's marker.
+  // 3.28.1 T14: the release check (pa_ledger.py update-check; 3.35.2: every 15 minutes, no picker under `upgrade: auto`),
+  // the picker under `ask`, the clean stop, the statusline's marker.
   const CHECK = '/.claude/pa3/pa_ledger.py update-check'
   const STAMP = '/.claude/pa3/update.json'
   const RELM = `${BASE}/release.json`
   const RELEASE = 'PA3: update available: 2 commits (x) (version 3.28.1 -> 3.28.2). Say `update pa3` to run it.'
-  const checkAnswer = (w: W) => (argv: string[]): Ran => {
+  const checkAnswer = (w: W, mode = 'auto') => (argv: string[]): Ran => {
     if (argv.slice(1, 3).join(' ') === CHECK) {
-      return ok(`${JSON.stringify({ line: RELEASE, mode: 'auto', version: '3.28.2', kind: 'hotfix', title: 'Fixes' })}\n`)
+      return ok(`${JSON.stringify({ line: RELEASE, mode, version: '3.28.2', kind: 'hotfix', title: 'Fixes' })}\n`)
     }
     if (argv[1] === 'tools/pa3_update.py') {
       w.files.set(MARKER, marker({ at: (NOW + 3_600_000) / 1000, from: { phase: '3.28.1', git: 'aaaa1111cc' }, to: { phase: '3.28.2', git: 'bbbb2222dd' } }))
@@ -3128,21 +3166,25 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
   const relOf = (w: W): unknown => (JSON.parse(w.files.get(LOOP) ?? '{}') as { release?: unknown }).release ?? null
   const old = JSON.stringify({ checked_at: (NOW - 8 * 3_600_000) / 1000 })
 
-  test('3.28.1 T14: no check within 8 hours of the last; the start empties the release marker (the restart loaded it)', async ($, on) => {
+  test('3.35.2: no check within 15 minutes of the last, then one; the start empties the release marker (the restart loaded it)', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
-    const w = world(on, { [RELM]: '{"version":"3.28.2","kind":"hotfix","state":"install"}', [STAMP]: JSON.stringify({ checked_at: (NOW - 7 * 3_600_000) / 1000 }) })
-    w.answer = checkAnswer(w)
+    const w = world(on, { [RELM]: '{"version":"3.28.2","kind":"hotfix","state":"install"}', [STAMP]: JSON.stringify({ checked_at: (NOW - 60_000) / 1000 }) })
+    w.answer = (argv: string[]): Ran => (argv.slice(1, 3).join(' ') === CHECK ? ok('') : defaultAnswer(argv))
     await $.session.start(START)
     await clock.advance(20_000)
     expect(ran(w, CHECK).length).toBe(0)
     expect(w.files.get(RELM)).toBe('{}\n')
+    expect(RELEASE_CHECK_MS).toBe(15 * 60_000)
+    await clock.advance(14 * 60_000)
+    expect(ran(w, CHECK).length).toBe(1)
+    expect(ran(w, CHECK)[0]).not.toContain('--now') // the timed check may skip its fetch; only `update pa3` forces one
   })
 
   test('3.28.2 T16: the start after an install says it is loaded, once; a plain start says nothing', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
-    const LOADED = '**Project Architect 3.28.2 is installed and loaded. Ready to continue work.**'
+    const LOADED = '**Project Architect 3.28.2 is installed and loaded.**'
     const w = world(on, { [RELM]: '{"version":"3.28.2","kind":"hotfix","state":"install"}', '/.claude/pa3/VERSION': '3.28.2\n',
-      [STAMP]: JSON.stringify({ checked_at: (NOW - 7 * 3_600_000) / 1000 }) })
+      [STAMP]: JSON.stringify({ checked_at: (NOW - 60_000) / 1000 }) })
     await $.session.start(START)
     await clock.advance(20_000)
     expect(notices(w).filter(n => n.input.text.includes(LOADED)).length).toBe(1)
@@ -3154,9 +3196,9 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
   // sb, 2026-11-05: the check found 3.32.2, the run installed 3.32.3, the marker named 3.32.2: the restart said nothing.
   test('3.32.4: a marker naming an older release than the one installed: the start says the installed one loaded', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
-    const LOADED = '**Project Architect 3.28.3 is installed and loaded. Ready to continue work.**'
+    const LOADED = '**Project Architect 3.28.3 is installed and loaded.**'
     const w = world(on, { [RELM]: '{"version":"3.28.2","kind":"hotfix","state":"installed"}', '/.claude/pa3/VERSION': '3.28.3\n',
-      [STAMP]: JSON.stringify({ checked_at: (NOW - 7 * 3_600_000) / 1000 }) })
+      [STAMP]: JSON.stringify({ checked_at: (NOW - 60_000) / 1000 }) })
     await $.session.start(START)
     await clock.advance(20_000)
     expect(notices(w).filter(n => n.input.text.includes(LOADED)).length).toBe(1)
@@ -3166,7 +3208,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
   test('3.32.4: a marker naming a newer release than the one installed: no loaded line', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [RELM]: '{"version":"3.28.4","kind":"hotfix","state":"later"}', '/.claude/pa3/VERSION': '3.28.3\n',
-      [STAMP]: JSON.stringify({ checked_at: (NOW - 7 * 3_600_000) / 1000 }) })
+      [STAMP]: JSON.stringify({ checked_at: (NOW - 60_000) / 1000 }) })
     await $.session.start(START)
     await clock.advance(20_000)
     expect(notices(w).filter(n => n.input.text.includes('is installed and loaded')).length).toBe(0)
@@ -3176,12 +3218,12 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
   // restart said the release loaded, and Claude kept asking for one.
   test('3.32.12: no release marker, a reported run that installed this release: the start says it loaded, once', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
-    const LOADED = '**Project Architect 3.28.3 is installed and loaded. Ready to continue work.**'
+    const LOADED = '**PA3 updated to 3.28.3** (hotfix)' // 3.35.2: the update's one line
     const at = (NOW - 600_000) / 1000
     const w = world(on, { [RELM]: '{}\n', '/.claude/pa3/VERSION': '3.28.3\n',
       [MARKER]: marker({ at, from: { phase: '3.28.2', git: 'aaaa1111cc' }, to: { phase: '3.28.3', git: 'bbbb2222dd' } }),
       [LOOP]: JSON.stringify({ v: 1, state: 'off', holds: [], updateSeenAt: at * 1000 }),
-      [STAMP]: JSON.stringify({ checked_at: (NOW - 7 * 3_600_000) / 1000 }) })
+      [STAMP]: JSON.stringify({ checked_at: (NOW - 60_000) / 1000 }) })
     await $.session.start(START)
     await clock.advance(20_000)
     expect(notices(w).filter(n => n.input.text.includes(LOADED)).length).toBe(1)
@@ -3193,10 +3235,10 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
 
   test('3.32.12: a run whose report already says it loaded (a run while Claude Code was closed): no second line', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
-    const LOADED = '**Project Architect 3.28.3 is installed and loaded. Ready to continue work.**'
+    const LOADED = '**PA3 updated to 3.28.3** (hotfix)' // 3.35.2: the update's one line
     const w = world(on, { '/.claude/pa3/VERSION': '3.28.3\n', [`${BASE}/update.log`]: 'pa3_update: done\n',
       [MARKER]: marker({ at: (NOW - 60_000) / 1000, from: { phase: '3.28.2', git: 'aaaa1111cc' }, to: { phase: '3.28.3', git: 'bbbb2222dd' } }),
-      [STAMP]: JSON.stringify({ checked_at: (NOW - 7 * 3_600_000) / 1000 }) })
+      [STAMP]: JSON.stringify({ checked_at: (NOW - 60_000) / 1000 }) })
     await $.session.start(START)
     await clock.advance(20_000)
     expect(notices(w).filter(n => n.input.text.includes(LOADED)).length).toBe(1)
@@ -3210,7 +3252,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     const running = '{"version":"3.28.4","kind":"hotfix","state":"running"}'
     const w = world(on, { [RELM]: running, '/.claude/pa3/VERSION': '3.28.3\n',
       [LOOP]: JSON.stringify({ v: 1, state: 'off', holds: [], release: { version: '3.28.2', kind: 'hotfix', asked: '', step: 'done' } }),
-      [STAMP]: JSON.stringify({ checked_at: (NOW - 7 * 3_600_000) / 1000 }) })
+      [STAMP]: JSON.stringify({ checked_at: (NOW - 60_000) / 1000 }) })
     await $.session.start(START)
     await clock.advance(20_000)
     expect(relOf(w)).toBe(null)
@@ -3219,7 +3261,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
 
   test('3.33: the first start offers the one-time catch-up when .run/ holds older work, once', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
-    const w = world(on, { [`${ROOT}/.run/P37/census/sites.jsonl`]: '{}\n', [STAMP]: JSON.stringify({ checked_at: (NOW - 7 * 3_600_000) / 1000 }) })
+    const w = world(on, { [`${ROOT}/.run/P37/census/sites.jsonl`]: '{}\n', [STAMP]: JSON.stringify({ checked_at: (NOW - 60_000) / 1000 }) })
     const asked = askWith(on, w, ['Catch up now (Recommended)'])
     const offers = (): number => asked.filter(a => a.q.includes('one-time catch-up')).length
     await $.session.start(START)
@@ -3235,7 +3277,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
   test('3.33: a 3.29 marker gets the catch-up; "Not now" offers it again at the next start, a yes never again', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [`${ROOT}/.run/P37/census/sites.jsonl`]: '{}\n', [`${ROOT}/.run/mod/run-review.json`]: '{"offered":"3.29","at":1,"asked":"x"}\n',
-      [STAMP]: JSON.stringify({ checked_at: (NOW - 7 * 3_600_000) / 1000 }) })
+      [STAMP]: JSON.stringify({ checked_at: (NOW - 60_000) / 1000 }) })
     const asked = askWith(on, w, ['Not now', 'Catch up now (Recommended)'])
     const offers = (): number => asked.filter(a => a.q.includes('one-time catch-up')).length
     await $.session.start(START)
@@ -3257,7 +3299,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     // the generation start already done this session (a phase plan starts the curator's run first)
     const w = world(on, { [`${ROOT}/${PLAN}`]: plan, [`${ROOT}/.run/9.1/logs/x.log`]: 'x\n',
       [LOOP]: loopAt({ state: 'off', holds: [], genStart: { kind: 'gen', sid: 'S1', step: 'done' } }),
-      [STAMP]: JSON.stringify({ checked_at: (NOW - 7 * 3_600_000) / 1000 }) })
+      [STAMP]: JSON.stringify({ checked_at: (NOW - 60_000) / 1000 }) })
     const asked = askWith(on, w, ['Not now'])
     const offers = (): number => asked.filter(a => a.q.includes('one-time catch-up')).length
     await $.session.start(START)
@@ -3279,7 +3321,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     const clock = mock.clock(on, { now: NOW })
     const merge = JSON.stringify({ version: '3.33.0', card: ["- Tool data: no tool reads a phase's scratch by a fixed path."], claude_md: [], at: 1 })
     const w = world(on, { [`${ROOT}/.run/mod/card-merge.json`]: merge, [`${ROOT}/.run/mod/run-review.json`]: '{"asked":"","v":"3.33"}\n',
-      [STAMP]: JSON.stringify({ checked_at: (NOW - 7 * 3_600_000) / 1000 }) })
+      [STAMP]: JSON.stringify({ checked_at: (NOW - 60_000) / 1000 }) })
     const asked = askWith(on, w, [])
     await $.session.start(START)
     await clock.advance(20_000)
@@ -3287,7 +3329,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     const sent = notices(w).filter(n => n.input.text.includes('Merge each into its file'))
     expect(sent).toHaveLength(1)
     expect(sent[0]?.input.text).toContain("- Tool data: no tool reads a phase's scratch by a fixed path.")
-    expect(sent[0]?.input.text).toContain('Ready to continue work?')
+    expect(sent[0]?.input.text).toContain('Work goes on by itself meanwhile.') // 3.35: no continue ask
     expect(JSON.parse(w.files.get(`${ROOT}/.run/mod/card-merge.json`) ?? '{}').handed).toBeGreaterThan(0)
     await $.session.start(START)
     await clock.advance(20_000)
@@ -3302,7 +3344,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
   test('3.29.2, 3.33: the catch-up offer waits for the update check, then says what it is and that it is recommended', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [`${ROOT}/.run/P37/census/sites.jsonl`]: '{}\n', [`${ROOT}/${START_CHECK}`]: '{}',
-      [STAMP]: JSON.stringify({ checked_at: (NOW - 7 * 3_600_000) / 1000 }) })
+      [STAMP]: JSON.stringify({ checked_at: (NOW - 60_000) / 1000 }) })
     const asked = askWith(on, w, ['Not now'])
     const offers = (): string[] => asked.map(a => a.q).filter(t => t.includes('one-time catch-up'))
     await $.session.start(START)
@@ -3321,7 +3363,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     const w = world(on, {
       [`${ROOT}/phase-ends/current/tasks/T1.md`]: '# T1\n- generalizable: a pin falls to an in-place update\nGotchas: generalizable: x\n',
       [`${ROOT}/phase-ends/phase-3.39/tasks/T7.md`]: '- generalizable: an older one\n- harness: not counted\n',
-      [STAMP]: JSON.stringify({ checked_at: (NOW - 7 * 3_600_000) / 1000 }) })
+      [STAMP]: JSON.stringify({ checked_at: (NOW - 60_000) / 1000 }) })
     const asked = askWith(on, w, ['Add the banking task (Recommended)'])
     const offers = (): string[] => asked.map(a => a.q).filter(t => t.includes('brings back cookbook banking'))
     await $.session.start(START)
@@ -3340,7 +3382,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
   test('3.30: no lesson marked for the cookbook: no banking picker, and the marker says it was checked', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [`${ROOT}/phase-ends/current/tasks/T1.md`]: '- harness: only this\n',
-      [STAMP]: JSON.stringify({ checked_at: (NOW - 7 * 3_600_000) / 1000 }) })
+      [STAMP]: JSON.stringify({ checked_at: (NOW - 60_000) / 1000 }) })
     const asked = askWith(on, w, [])
     await $.session.start(START)
     await clock.advance(20_000)
@@ -3350,7 +3392,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
 
   test('3.29 T6: a .run/ holding only PA3\'s own entries gets no offer', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
-    const w = world(on, { [`${ROOT}/.run/status.json`]: '{}\n', [STAMP]: JSON.stringify({ checked_at: (NOW - 7 * 3_600_000) / 1000 }) })
+    const w = world(on, { [`${ROOT}/.run/status.json`]: '{}\n', [STAMP]: JSON.stringify({ checked_at: (NOW - 60_000) / 1000 }) })
     const asked = askWith(on, w, [])
     await $.session.start(START)
     await clock.advance(20_000)
@@ -3358,20 +3400,19 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(w.files.has(`${ROOT}/.run/mod/run-review.json`)).toBe(true)
   })
 
-  test('3.28.1 T14: 8 hours on, a picker while the task runs; install: at the clean stop, then a toast and no new task', async ($, on) => {
+  test('3.35.2: under upgrade: auto, no picker: the release check finds it, it installs at the clean stop, nothing in chat, then no new task', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [STAMP]: old })
     w.answer = checkAnswer(w)
-    const asked = askWith(on, w, ['Install after the current task'])
+    const asked = askWith(on, w, [])
     await $.session.start(START)
     await clock.advance(10_000)
     expect(experts(w).length).toBe(1)
     expect(ran(w, CHECK).length).toBe(1)
-    expect(asked.map(a => a.q)).toEqual(['Project Architect 3.28.2, a hotfix (Fixes), is out. Install it? Tasks keep running ' +
-      'while you decide.\nNot now: I ask again in 8 hours. When you\'re back at this machine, just tell Claude you\'re back ' +
-      'and want the update — it installs after the current task. Or restart (/exit, then claude --continue) and it installs ' +
-      'on the way in.'])
-    expect(notices(w).filter(n => n.input.text.startsWith('‹pa› PA3 3.28.2, a hotfix, is out')).length).toBe(1)
+    expect(asked).toEqual([]) // his word: "no picker, default upgrade auto"
+    expect(notices(w).filter(n => n.input.text.includes('3.28.2')).length).toBe(0) // nothing in chat until it loaded
+    expect(relOf(w)).toMatchObject({ version: '3.28.2', step: 'install' })
+    expect(entries(w, 'mod-decision').some(p => (w.files.get(p) ?? '').includes('PA3 3.28.2, a hotfix (Fixes), is out (the release check): it installs at the clean stop'))).toBe(true)
     expect(w.files.get(RELM)).toBe('{"version":"3.28.2","kind":"hotfix","state":"install"}\n')
     expect(ran(w, 'tools/pa3_update.py').length).toBe(0) // the task runs on
     await $.turn.complete(complete('E1', 'STATUS: done\nCOMMIT: abc'))
@@ -3379,12 +3420,21 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     await clock.advance(4_000)
     expect(ran(w, 'tools/pa3_update.py')).toEqual([['py', 'tools/pa3_update.py', '--detach']])
     expect(relOf(w)).toMatchObject({ version: '3.28.2', step: 'done' })
+    // 3.35: installed, the mod reloads itself: no restart line, no toast, no task on the old code meanwhile
+    expect(w.commands).toEqual(['reload-plugins'])
+    expect(w.files.get(RELM)).toBe('{"version":"3.28.2","kind":"hotfix","state":"loading"}\n')
+    expect(notices(w).filter(n => n.input.text.startsWith('‹pa› PA3 updated from 3.28.1')).length).toBe(0)
+    const toasts = (): number => [...w.files.keys()].filter(p => p.endsWith('-toast.json')).length + toastCauses(w).length
+    const toastsBefore = toasts()
+    await clock.advance(30_000)
+    expect(experts(w).length).toBe(1)
+    await pastReload(clock) // no reload in a test: the fallback, as before 3.35
     const done = notices(w).filter(n => n.input.text.startsWith('‹pa› PA3 updated from 3.28.1'))
     expect(done.length).toBe(1)
     expect(done[0]?.input.text).toContain('"Project Architect 3.28.2, a hotfix (<the title of its CHANGES.md heading>), is installed."') // 3.28.2 T16
     expect(done[0]?.input.text).toContain('\n\n**To load it: /exit, then claude --continue (not /clear)**\n\n')
-    expect([...w.files.keys()].filter(p => p.endsWith('-toast.json')).length + toastCauses(w).length).toBeGreaterThan(0)
-    await clock.advance(30_000)
+    expect(toasts()).toBeGreaterThan(toastsBefore)
+    expect(w.files.get(RELM)).toBe('{"version":"3.28.2","kind":"hotfix","state":"installed"}\n')
     expect(experts(w).length).toBe(1) // installed: no task starts on the old code
   })
 
@@ -3394,7 +3444,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     const STEPS = 'PA3: update available: 2 commits (x) (version 3.28.4 -> 3.28.5). Upgrade: auto: before the first task run ' +
       '`py tools/pa3_update.py` (one command, never chained); then announce from /c/project-architect-3.0/CHANGES.md.'
     w.answer = (argv: string[]): Ran => argv.slice(1, 3).join(' ') === CHECK
-      ? ok(`${JSON.stringify({ line: STEPS, mode: 'auto', version: '3.28.5', kind: 'hotfix', title: 'Fixes' })}\n`)
+      ? ok(`${JSON.stringify({ line: STEPS, mode: 'ask', version: '3.28.5', kind: 'hotfix', title: 'Fixes' })}\n`) // 3.35.2: the picker is ask's
       : defaultAnswer(argv)
     askWith(on, w, [])
     await $.session.start(START)
@@ -3408,10 +3458,10 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(ctx[0]).not.toContain('pa3_update.py')
   })
 
-  test('3.28.1 T14: not now: the work goes on, no install; release({hold: "update"}) installs it after all', async ($, on) => {
+  test('3.28.1 T14 (upgrade: ask): not now: the work goes on, no install; release({hold: "update"}) installs it after all', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [STAMP]: old })
-    w.answer = checkAnswer(w)
+    w.answer = checkAnswer(w, 'ask')
     const asked = askWith(on, w, ['Not now (I\'m away or busy)'])
     await $.session.start(START)
     await clock.advance(10_000)
@@ -3436,7 +3486,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
 
   // 3.28.2 T17: a paused task is a clean stop; release update with the install chosen is accepted; the hook's install.
   const chosen = { version: '3.28.2', kind: 'hotfix', asked: 'a1', step: 'install' }
-  const fresh = JSON.stringify({ checked_at: (NOW - 7 * 3_600_000) / 1000 })
+  const fresh = JSON.stringify({ checked_at: (NOW - 60_000) / 1000 })
 
   test('3.32.5: the 8-hour check that cannot reach PA3\'s source says so, with the manual update\'s command', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
@@ -3448,6 +3498,9 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(ran(w, CHECK).length).toBe(1)
     expect(notices(w).filter(n => n.input.text === offlineNotice('py tools/pa3_update.py', 'check')).length).toBe(1)
     expect(relOf(w)).toBeNull() // nothing was found, so nothing is asked
+    await clock.advance(15 * 60_000) // 3.35.2: the next check, still offline: said once until a check gets an answer
+    expect(ran(w, CHECK).length).toBe(2)
+    expect(notices(w).filter(n => n.input.text === offlineNotice('py tools/pa3_update.py', 'check')).length).toBe(1)
   })
 
   // his concern, 2026-11-05: a user whose update fails must hear it in the session, with the command, and no work runs
@@ -3474,6 +3527,8 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     w.files.set(MARKER, marker({ at: (NOW + 60_000) / 1000 })) // then an update goes through (a manual run)
     w.files.set(`${BASE}/update.log`, 'pa3_update: done\n')
     await until(clock, () => relm()['state'] !== 'failed')
+    expect(relm()).toEqual({ version: '3.24.0', kind: 'feature update', state: 'loading' }) // 3.35: the mod reloads itself
+    await pastReload(clock)
     expect(relm()).toEqual({ version: '3.24.0', kind: 'feature update', state: 'installed' })
   })
 
@@ -3510,9 +3565,9 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(ran(w, 'tools/pa3_update.py')).toEqual([['py', 'tools/pa3_update.py', '--detach']])
   })
 
-  test('3.28.5 T18: the run starts: installing on the marker, Claude told once; it ends with exit 0: installed', async ($, on) => {
+  test('3.28.5 T18, 3.35.2: the run starts: installing on the marker, nothing in chat; it ends with exit 0: installed', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
-    const INSTALLING = 'Installing Project Architect 3.28.2 now; please wait, I\'ll tell you when it\'s done.'
+    const INSTALLING = 'Installing Project Architect 3.28.2 now'
     const w = world(on, { [LOOP]: running({ holds: ['stopped', 'talk'], release: chosen }), [STAMP]: fresh })
     w.answer = (argv: string[]): Ran => {
       if (argv[1] === 'tools/pa3_update.py') { // detached: the run goes on
@@ -3527,12 +3582,14 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(ran(w, 'tools/pa3_update.py').length).toBe(1)
     expect(w.files.get(RELM)).toBe('{"version":"3.28.2","kind":"hotfix","state":"running"}\n')
     await clock.advance(30_000)
-    expect(notices(w).filter(n => n.input.text.includes(INSTALLING)).length).toBe(1)
+    expect(notices(w).filter(n => n.input.text.includes(INSTALLING)).length).toBe(0)
     w.files.set(MARKER, marker({ at: (NOW + 40_000) / 1000, from: { phase: '3.28.1', git: 'aaaa1111cc' }, to: { phase: '3.28.2', git: 'bbbb2222dd' } }))
     w.files.set(`${BASE}/update.log`, 'pa3_update: done\n')
     await clock.advance(10_000)
+    expect(w.files.get(RELM)).toBe('{"version":"3.28.2","kind":"hotfix","state":"loading"}\n') // 3.35: reloading itself
+    await pastReload(clock)
     expect(w.files.get(RELM)).toBe('{"version":"3.28.2","kind":"hotfix","state":"installed"}\n')
-    expect(notices(w).filter(n => n.input.text.includes(INSTALLING)).length).toBe(1)
+    expect(notices(w).filter(n => n.input.text.includes(INSTALLING)).length).toBe(0)
   })
 
   test('3.32.4: the run installs a newer release than the one asked about: the toast and the marker name it', async ($, on) => {
@@ -3551,6 +3608,8 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     w.files.set(MARKER, marker({ at: (NOW + 40_000) / 1000, from: { phase: '3.28.1', git: 'aaaa1111cc' }, to: { phase: '3.28.3', git: 'cccc3333ee' } }))
     w.files.set(`${BASE}/update.log`, 'pa3_update: done\n')
     await clock.advance(10_000)
+    expect(w.files.get(RELM)).toBe('{"version":"3.28.3","kind":"hotfix","state":"loading"}\n') // 3.35: reloading itself
+    await pastReload(clock)
     expect(w.files.get(RELM)).toBe('{"version":"3.28.3","kind":"hotfix","state":"installed"}\n')
     expect(toastReqs(w)).toContainEqual({ cause: 'input', body: 'Project Architect 3.28.3 hotfix installed · /exit, then claude --continue (not /clear)' })
   })
@@ -3566,12 +3625,12 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     w.files.set(LOOP, JSON.stringify({ ...(JSON.parse(w.files.get(LOOP) ?? '{}') as object), release: null }))
     releaseReq(w, clock.now(), { hold: 'update' })
     await clock.advance(10_000)
-    expect(notices(w).map(n => n.input.text).filter(t => t.startsWith('refused:'))).toEqual(['refused: there is no newer PA3 release'])
+    expect(notices(w).map(n => n.input.text).filter(t => t.startsWith('refused:'))).toEqual(['refused: there is no newer PA3 release (checked just now)']) // 3.35.1: checked when asked
   })
 
   test('3.28.2 T17: the session start\'s run installs the chosen release: the next start says loaded, once', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
-    const LOADED = '**Project Architect 3.28.2 is installed and loaded. Ready to continue work.**'
+    const LOADED = '**Project Architect 3.28.2 is installed and loaded.**'
     const w = world(on, { [LOOP]: loopAt({ release: chosen }), [RELM]: '{"version":"3.28.2","kind":"hotfix","state":"install"}',
       [MARKER]: marker({ state: 'running' }), '/.claude/pa3/VERSION': '3.28.1\n', [STAMP]: fresh })
     await $.session.start(START)
@@ -3593,7 +3652,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
 
   test('3.28.2 T17: the hook\'s run starts, a restart loads the new mod, then the run ends: loaded, no restart line', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
-    const LOADED = '**Project Architect 3.28.2 is installed and loaded. Ready to continue work.**'
+    const LOADED = '**PA3 updated to 3.28.2** (hotfix): <what changed, in one plain sentence>. No action needed; work goes on.'
     const w = world(on, { [LOOP]: loopAt({ release: chosen }), [RELM]: '{"version":"3.28.2","kind":"hotfix","state":"install"}',
       [MARKER]: marker({ state: 'running' }), '/.claude/pa3/VERSION': '3.28.1\n', [STAMP]: fresh })
     await $.session.start(START) // the old mod; the session-start hook's run is going
@@ -3608,6 +3667,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     const done = notices(w).filter(n => n.input.text.startsWith('‹pa› PA3 updated from 3.28.1'))
     expect(done.length).toBe(1)
     expect(done[0]?.input.text).toContain(LOADED)
+    expect(done[0]?.input.toast).toBe('update') // 3.35.2: the toast, raised with Claude's line
     expect(done[0]?.input.text).not.toContain('To load it')
     expect(ran(w, 'tools/pa3_update.py').length).toBe(0)
   })
@@ -3616,7 +3676,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
   // runs; VERSION may already name the release the start hook's background install is putting in place.
   test('3.30.2: VERSION rewritten before this start read it: the old build claims nothing loaded; the end asks the restart', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
-    const LOADED = '**Project Architect 3.30.2 is installed and loaded. Ready to continue work.**'
+    const LOADED = '**Project Architect 3.30.2 is installed and loaded.**'
     const RUNNING = '{"version":"3.30.2","kind":"hotfix","state":"running"}'
     const w = world(on, { [RELM]: RUNNING, [MARKER]: marker({ state: 'running' }), '/.claude/pa3/VERSION': 'version: 3.30.2\ngit: bbbb2222\n',
       [STAMP]: fresh }, { PA_MOD_BUILD: '{"version":"3.30.1","git":"aaaa1111"}' })
@@ -3626,16 +3686,132 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     w.files.set(MARKER, marker({ at: (NOW + 11_000) / 1000, from: { phase: '3.30.1', git: 'aaaa1111' }, to: { phase: '3.30.2', git: 'bbbb2222' } }))
     w.files.set(`${BASE}/update.log`, 'pa3_update: done\n')
     await clock.advance(10_000)
+    // 3.35: the old build reloads the mod itself; the restart line only if no new mod loads (the fallback)
+    expect(w.commands).toEqual(['reload-plugins'])
+    expect(notices(w).filter(n => n.input.text.startsWith('‹pa› PA3 updated from 3.30.1')).length).toBe(0)
+    await pastReload(clock)
     const done = notices(w).filter(n => n.input.text.startsWith('‹pa› PA3 updated from 3.30.1'))
     expect(done.length).toBe(1)
     expect(done[0]?.input.text).toContain('To load it: /exit, then claude --continue')
     expect(done[0]?.input.text).not.toContain('already runs')
-    expect(notices(w).filter(n => n.input.text === RELOAD_NOTICE).length).toBe(1)
+    expect(notices(w).filter(n => n.input.text === RELOAD_NOTICE).length).toBe(0)
+  })
+
+  test('3.35 (GitHub #27): an install reloads the mod itself; the reloaded mod says loaded with what changed, once; no restart line', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const env: Record<string, string> = { PA_MOD_BUILD: '{"version":"3.30.1","git":"aaaa1111"}' }
+    const w = world(on, { [RELM]: '{"version":"3.30.2","kind":"hotfix","state":"running"}', [MARKER]: marker({ state: 'running' }),
+      '/.claude/pa3/VERSION': 'version: 3.30.2\ngit: bbbb2222\n', [STAMP]: fresh }, env)
+    await $.session.start(START)
+    await clock.advance(10_000)
+    w.files.set(MARKER, marker({ at: (NOW + 11_000) / 1000, from: { phase: '3.30.1', git: 'aaaa1111' }, to: { phase: '3.30.2', git: 'bbbb2222' } }))
+    w.files.set(`${BASE}/update.log`, 'pa3_update: done\n')
+    await clock.advance(10_000)
+    expect(w.commands).toEqual(['reload-plugins'])
+    expect(w.files.get(RELM)).toBe('{"version":"3.30.2","kind":"hotfix","state":"loading"}\n')
+    env['PA_MOD_BUILD'] = '{"version":"3.30.2","git":"bbbb2222"}' // the reload: the new build's load
+    await $.session.start(START)
+    await clock.advance(10_000)
+    const loaded = notices(w).filter(n => n.input.text.includes('**PA3 updated to 3.30.2** (hotfix)')) // 3.35.2: the one line
+    expect(loaded.length).toBe(1)
+    expect(loaded[0]?.input.toast).toBe('update') // 3.35.2: the toast, raised with Claude's line
+    expect(loaded[0]?.input.text).toContain('PA3 updated from 3.30.1 to 3.30.2, and this session loaded it by itself (no restart)')
+    expect(loaded[0]?.input.text).toContain('CHANGES.md for the entries after 3.30.1 up to 3.30.2')
+    expect(w.files.get(RELM)).toBe('{}\n')
+    await pastReload(clock) // the reload ended the wait: no fallback, no restart line
+    expect(notices(w).filter(n => n.input.text.includes('To load it: /exit, then claude --continue')).length).toBe(0)
+    expect(notices(w).filter(n => n.input.text.includes('**PA3 updated to 3.30.2**')).length).toBe(1)
+  })
+
+  test('3.35.1, 3.35.2: an open project whose machine install moved ahead installs it for itself before any new task, nothing in chat', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { '/.claude/pa3/VERSION': 'version: 3.35.1\ngit: bbbb2222\n', [STAMP]: fresh,
+      [`${ROOT}/.claude/pa.json`]: PA.replace('"upgrade":"ask"', '"upgrade":"auto"'), // the test world asks; projects auto
+      [`${ROOT}/.claude/pa3-managed.json`]: JSON.stringify({ phase: '3.35.0', git: 'aaaa1111' }) })
+    w.answer = argv => {
+      if (argv[1] === 'tools/pa3_update.py') {
+        w.files.set(MARKER, marker({ state: 'running', at: (NOW + 5_000) / 1000, from: { phase: '3.35.0', git: 'aaaa1111' } }))
+        return ok('pa3_update: started\n')
+      }
+      return defaultAnswer(argv)
+    }
+    await $.session.start(START)
+    for (let i = 0; i < 20 && ran(w, 'tools/pa3_update.py').length === 0; i += 1) {
+      await clock.advance(2_000)
+    }
+    expect(notices(w).filter(n => n.input.text.includes('3.35.1')).length).toBe(0)
+    expect(entries(w, 'mod-decision').some(p => (w.files.get(p) ?? '').includes('this project has PA3 3.35.0\'s files'))).toBe(true)
+    expect(ran(w, 'tools/pa3_update.py')).toEqual([['py', 'tools/pa3_update.py', '--detach']])
+    expect(experts(w).length).toBe(0) // no task starts on the old files
+  })
+
+  // TerrainDiffusion 2026-12-03: its start installed 3.35.1 and reloaded within a minute, so the note read `update` all
+  // session; SB put 3.35.2 on the machine and Terrain never noticed.
+  test('3.35.3: after a start whose check began an install (note `update`), the machine moving ahead is still caught', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { '/.claude/pa3/VERSION': 'version: 3.35.2\ngit: cccc3333\n', [STAMP]: fresh,
+      [`${ROOT}/${START_CHECK}`]: JSON.stringify({ session: 'S1', at: NOW / 1000, update: true, state: 'done' }),
+      [`${ROOT}/.claude/pa.json`]: PA.replace('"upgrade":"ask"', '"upgrade":"auto"'),
+      [`${ROOT}/.claude/pa3-managed.json`]: JSON.stringify({ phase: '3.35.1', git: 'bbbb2222' }) })
+    w.answer = argv => {
+      if (argv[1] === 'tools/pa3_update.py') {
+        w.files.set(MARKER, marker({ state: 'running', at: (NOW + 5_000) / 1000, from: { phase: '3.35.1', git: 'bbbb2222' } }))
+        return ok('pa3_update: started\n')
+      }
+      return defaultAnswer(argv)
+    }
+    await $.session.start(START)
+    for (let i = 0; i < 40 && ran(w, 'tools/pa3_update.py').length === 0; i += 1) {
+      await clock.advance(2_000)
+    }
+    expect(ran(w, 'tools/pa3_update.py')).toEqual([['py', 'tools/pa3_update.py', '--detach']])
+    expect(relOf(w)).toMatchObject({ version: '3.35.2', step: 'running' })
+  })
+
+  test('3.35.1: a project already on the machine\'s install asks nothing', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { '/.claude/pa3/VERSION': 'version: 3.35.1\ngit: bbbb2222\n', [STAMP]: fresh,
+      [`${ROOT}/.claude/pa3-managed.json`]: JSON.stringify({ phase: '3.35.1', git: 'bbbb2222' }) })
+    await $.session.start(START)
+    for (let i = 0; i < 6; i += 1) {
+      await clock.advance(2_000)
+    }
+    expect(notices(w).filter(n => n.input.text.includes('is now installed on this machine')).length).toBe(0)
+    expect(ran(w, 'tools/pa3_update.py').length).toBe(0)
+    expect(experts(w).length).toBe(1)
+  })
+
+  test('3.35.1: "update pa3" with no release known checks now and installs what it finds', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { [STAMP]: fresh })
+    w.answer = checkAnswer(w)
+    await $.session.start(START)
+    await clock.advance(4_000)
+    expect(ran(w, CHECK).length).toBe(0) // the 15-minute check is not due
+    releaseReq(w, clock.now(), { hold: 'update' })
+    await clock.advance(4_000)
+    expect(ran(w, CHECK).length).toBe(1)
+    expect(ran(w, CHECK)[0]).toContain('--now') // 3.35.2: asked for, it always fetches
+    expect(notices(w).map(n => n.input.text).filter(t => t.startsWith('released: update'))).toEqual(
+      ['released: update (PA3 3.28.2 found just now; it installs at the clean stop, now if no expert or coder is working)'])
+  })
+
+  test('3.35.2: a session start\'s catch-up with no release record says nothing in chat while it runs (3.35.1 told Claude)', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { [MARKER]: marker({ state: 'running', from: { phase: '3.30.2', git: 'aaaa1111' } }),
+      '/.claude/pa3/VERSION': 'version: 3.35.0\ngit: bbbb2222\n', [STAMP]: fresh })
+    await $.session.start(START)
+    const said = (): number => notices(w).filter(n =>
+      n.input.text.includes('PA3 3.35.0 is installed on this machine; installing it for this project now (from 3.30.2)')).length
+    await clock.advance(4_000)
+    expect(said()).toBe(0)
+    await clock.advance(8_000)
+    expect(said()).toBe(0)
   })
 
   test('3.30.2: a start whose own build is the installed one says loaded, once', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
-    const LOADED = '**Project Architect 3.30.2 is installed and loaded. Ready to continue work.**'
+    const LOADED = '**Project Architect 3.30.2 is installed and loaded.**'
     const w = world(on, { [RELM]: '{"version":"3.30.2","kind":"hotfix","state":"install"}', '/.claude/pa3/VERSION': 'version: 3.30.2\ngit: bbbb2222\n',
       [STAMP]: fresh }, { PA_MOD_BUILD: '{"version":"3.30.2","git":"bbbb2222"}' })
     await $.session.start(START)
@@ -3652,6 +3828,8 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     w.files.set(MARKER, marker({ at: (NOW + 11_000) / 1000, from: { phase: '3.30.2', git: 'aaaa1111' }, to: { phase: '3.30.2', git: 'bbbb2222' } }))
     w.files.set(`${BASE}/update.log`, 'pa3_update: done\n')
     await clock.advance(10_000)
+    expect(w.commands).toEqual(['reload-plugins']) // 3.35: a rebuild reloads itself too
+    await pastReload(clock)
     const done = notices(w).filter(n => n.input.text.startsWith('‹pa› PA3 updated from 3.30.2'))
     expect(done.length).toBe(1)
     expect(done[0]?.input.text).toContain('To load it: /exit, then claude --continue')
@@ -3666,7 +3844,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     await clock.advance(10_000)
     const done = notices(w).filter(n => n.input.text.startsWith('‹pa› PA3 updated from 3.30.2'))
     expect(done.length).toBe(1)
-    expect(done[0]?.input.text).toContain('**Project Architect 3.30.3 is installed and loaded. Ready to continue work.**')
+    expect(done[0]?.input.text).toContain('**PA3 updated to 3.30.3** (hotfix)') // 3.35.2: the one line
     expect(done[0]?.input.text).not.toContain('restart: needed')
     expect(done[0]?.input.text).not.toContain('To load it')
   })
@@ -3940,7 +4118,8 @@ describe('the phase close (T6b)', () => {
   // 3.24 T13A (decision 1): the next generation starts only in a new session or after /clear
   test('release(generation) is refused: the park stays, no gen.start; the refusal says a new session or /clear', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
-    const w = noPlanWorld(on, { [LOOP]: loopAt({ state: 'off', holds: ['generation'], genStart: { kind: 'gen', sid: 'S1', step: 'done' } }) })
+    // 3.35: the parking session (S1, as a real park records it) is what refuses, not a missing session hold
+    const w = noPlanWorld(on, { [LOOP]: loopAt({ state: 'off', holds: ['generation'], genParkSid: 'S1', genStart: { kind: 'gen', sid: 'S1', step: 'done' } }) })
     w.answer = launchDoc({ curate: CURATE })
     releaseReq(w, NOW, { hold: 'generation' })
     await $.session.start(START)
@@ -3971,10 +4150,11 @@ describe('the phase close (T6b)', () => {
     expect([loopOf(w).holds, genOf(w)]).toEqual([['generation', 'session'], null])
   })
 
-  // 3.23 T13d.c11: a session start (startup, resume or clear) keeps the park under held(session); only the developer's
-  // message and Claude's release({hold: 'session'}) begin the next generation's start (was T13b.c3: startup/clear lifted it).
+  // 3.23 T13d.c11 kept the park under held(session) at a session start; 3.35: the park's own `generation` hold keeps it,
+  // and Claude's release({hold: 'generation'}) on the developer's word begins the next generation's start (refused only
+  // in the session that parked).
   for (const source of ['startup', 'resume', 'clear'] as const) {
-    test(`SessionStart ${source} holds the generation park in session; the release begins gen.start`, async ($, on) => {
+    test(`SessionStart ${source}: the generation park holds by itself; its release begins gen.start`, async ($, on) => {
       const clock = mock.clock(on, { now: NOW })
       const w = noPlanWorld(on, { [LOOP]: loopAt({ state: 'off', holds: ['generation'] }), [`${BASE}/S1/state.json`]: PRIOR })
       w.answer = launchDoc({ curate: CURATE })
@@ -3985,13 +4165,13 @@ describe('the phase close (T6b)', () => {
       for (let i = 0; i < 3; i += 1) {
         await clock.advance(2_000)
       }
-      expect([loopOf(w).holds, genOf(w), asked.length, w.spawns.length]).toEqual([['generation', 'session'], null, 0, 0])
+      expect([loopOf(w).holds, genOf(w), asked.length, w.spawns.length]).toEqual([['generation'], null, 0, 0])
       await $.prompt.submit({ text: 'hi, what is next?', origin: { kind: 'composer' }, wait: false })
       for (let i = 0; i < 3; i += 1) {
         await clock.advance(2_000)
       }
-      expect([loopOf(w).holds, genOf(w), asked.length]).toEqual([['generation', 'session'], null, 0])
-      releaseReq(w, NOW + 12_000, { hold: 'session' })
+      expect([loopOf(w).holds, genOf(w), asked.length]).toEqual([['generation'], null, 0])
+      releaseReq(w, NOW + 12_000, { hold: 'generation' })
       await clock.advance(2_000)
       expect([loopOf(w).holds, genOf(w)?.kind, genOf(w)?.sid]).toEqual([[], 'gen', 'S1'])
     })

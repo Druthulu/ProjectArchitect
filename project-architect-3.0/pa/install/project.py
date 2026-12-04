@@ -958,10 +958,15 @@ def bootstrap(env, skip=None):
     mark = env.man.mark()
     ped = getattr(env, "phase_ends_dir", "phase-ends")
     skip = skip or set()
+    fresh_run = not os.path.isdir(env.path(".run"))      # 3.35: no .run/ yet: no earlier work to catch up with
 
     for rel in (".run", ".run/logs", ped, ped + "/current",
                 "docs", "cookbook", "rules"):
         _ensure_dir(env, env.path(rel))
+    if fresh_run:
+        # 3.35 (the 2026-12-03 reload test: a brand-new project got the one-time .run/ catch-up question): the
+        # catch-up's marker (mod/pa/hooks/loop.ts RUN_REVIEW_MARKER, CATCH_UP_V) says nothing was due.
+        place(env, ".run/mod/run-review.json", text=json.dumps({"asked": "", "v": "3.33"}) + "\n")
     for sub in CURRENT_SUBDIRS:
         _ensure_dir(env, env.path(ped + "/current/" + sub))
 
@@ -1122,7 +1127,6 @@ def copy_files(env):
     env.ladder_preset = _preset(env)        # the model ladder, resolved once (3.10.6 T2)
     env.ladder_override = _raw_pa_json(env).get("ladder")
     _pa_json_preset(env)                    # 3.24 T12e: pa.json agrees with the rendered agents
-    _pa_json_version(env)                   # 3.32.15: and names the version that refreshed it
 
     pairs = copy_agents(env, up)
     # 3.24 T5: retired agents are pruned with every other file no longer shipped (up.prune below),
@@ -1907,6 +1911,10 @@ def commit(env):
 
 def close(env):
     """P10: the manifest, the commit and the relaunch line."""
+    # 3.32.15: pa.json names the version that refreshed the project. 3.35: last, so a session reading it mid-run
+    # does not take a refresh still under way for done (TerrainDiffusion, 2026-12-03: "3.35.0, the latest" at 15:24,
+    # the run ended 15:27)
+    _pa_json_version(env)
     man = env.man
     counts = "%d created, %d updated, %d already current, %d left alone" % (
         len(man.created), len(man.updated) + len(man.forced), len(man.skipped),

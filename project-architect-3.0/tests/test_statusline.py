@@ -3352,10 +3352,20 @@ class ReleaseLineTest(LedgerCase):
         write_json(marker, {"state": "running", "at": time.time() - 60})
         self.assertIn("⬆ Project Architect 3.28.2 hotfix installing · please wait", self.lines())
         write_json(marker, {"state": "running", "at": time.time() - 3600})   # stale: not running
-        self.assertIn("⬆ Project Architect 3.28.2 hotfix installed · /exit, then claude --continue (not /clear)", self.lines())
+        # 3.35.2: `install` waits for this project's clean stop though the machine has it (another project's update)
+        self.assertIn("⬆ Project Architect 3.28.2 hotfix · installs after the current task", self.lines())
+        self.assertFalse(any("/exit" in ln for ln in self.lines()))
         write_json(marker, {"state": "done", "rc": 0, "at": time.time()})
         self.release({"version": "3.28.2", "kind": "hotfix", "state": "installed"})
         self.assertIn("⬆ Project Architect 3.28.2 hotfix installed · /exit, then claude --continue (not /clear)", self.lines())
+
+    def test_loading_while_the_mod_reloads_itself(self):
+        """3.35 (GitHub #27): installed and the mod's own /reload-plugins queued: `loading`, no restart line."""
+        self.installed("3.28.2")
+        self.release({"version": "3.28.2", "kind": "hotfix", "state": "loading"})
+        lines = self.lines()
+        self.assertIn("⬆ Project Architect 3.28.2 hotfix installed · loading", lines)
+        self.assertFalse(any("/exit" in ln for ln in lines))
 
     def test_checking_for_updates_while_the_start_check_runs(self):
         """3.29.2: the start hook's check under way reads checking; its answer, or an old note, shows nothing."""

@@ -2339,7 +2339,7 @@ def _installed_key():
 
 
 def _release_line(project, colors):
-    """3.28.1 T14: the mod's ``.run/mod/release.json`` (``{version, kind, state}``, the 8-hour check's release; the
+    """3.28.1 T14: the mod's ``.run/mod/release.json`` (``{version, kind, state}``, the release check's release; the
     mod empties it when it starts) against the installed VERSION: below it, the update installs at the next restart
     (state ``later``) or after the current task; reached, it is installed and waits for the restart. '' with no
     release. 3.28.5 T18: while the run goes (state ``running``, or the run marker ``.run/mod/update.json`` running and
@@ -2368,8 +2368,12 @@ def _release_line(project, colors):
             isinstance(run, dict) and run.get("state") == "running" and isinstance(at, (int, float))
             and time.time() - at < 20 * 60):
         return _paint("⬆ Project Architect %s %s installing · please wait" % (version, kind), GREEN, colors)
+    if _text(doc.get("state")) == "loading":    # 3.35: installed; the mod reloads itself (/reload-plugins)
+        return _paint("⬆ Project Architect %s %s installed · loading" % (version, kind), GREEN, colors)
     have = _installed_key()
-    if have is not None and have >= want:  # 3.28.2 T16: "(not /clear)" in red, the rest green
+    # 3.35.2: a release waiting for this project's clean stop (`install`) waits on, though another project's update
+    # already put it on the machine (with 15-minute checks it often has): no restart line for it
+    if have is not None and have >= want and _text(doc.get("state")) != "install":  # 3.28.2 T16: "(not /clear)" red
         return (_paint("⬆ Project Architect %s %s installed · /exit, then claude --continue " % (version, kind), GREEN, colors)
                 + _paint("(not /clear)", RED, colors))
     text = ("⬆ Project Architect %s %s available · installs at your next restart" % (version, kind)

@@ -1002,8 +1002,24 @@ export function updateOf(s: LoopState): UpdateAsk | null {
     : { line: str(o['line']), asked: str(o['asked']), answer: typeof o['answer'] === 'string' ? o['answer'] : null }
 }
 
-/** 3.28.1 T14: a running session checks for a newer release this often (the session start checks too). */
-export const RELEASE_CHECK_MS = 8 * 3_600_000
+/** 3.28.1 T14: a running session checks for a newer release this often (the session start checks too). 3.35.2 (his
+ * word: "lets do 15 minute updates"): was 8 hours; one fetch serves the machine (session_start.py MOD_FETCH_FRESH_S). */
+export const RELEASE_CHECK_MS = 15 * 60_000
+/** 3.32.9: the journal roll-up's period while a session runs (register.tsx); 3.35.2: its own, the update check's was. */
+export const JOURNAL_ROLLUP_MS = 8 * 3_600_000
+/** 3.35.2: under `upgrade: ask`, a release put off ("Not now") is asked again this long after its picker. */
+export const RELEASE_ASK_AGAIN_MS = 8 * 3_600_000
+/** 3.35.2: an update's kind from the two versions: the first two numbers differ, a feature update; else a hotfix. */
+export function updateKind(from: string, to: string): string {
+  const two = (v: string): string | null => /^\d+\.\d+/.exec(v)?.[0] ?? null
+  const f = two(from), t = two(to)
+  return f !== null && t !== null && f !== t ? 'feature update' : 'hotfix'
+}
+/** 3.35.2: Claude's one line once an update loaded by itself (his words from the silent-updates note); its notice
+ * carries the `update` toast (his word: "toast and push once an update happens. just to alert the user that an pa
+ * update happened, no action required"), raised with that line (one toast, in the your-turn toast's place). */
+const updatedLine = (version: string, kind: string): string =>
+  `**PA3 updated to ${version}** (${kind}): <what changed, in one plain sentence>. No action needed; work goes on.`
 /** The check's release (`{version, kind, state}`, state `later` | `install`) for the statusline's green line
  * (pa/statusline.py): "available", "installs after the current task", then "installed" once the installed VERSION
  * reaches it. The mod empties it when it starts. */
@@ -1013,10 +1029,17 @@ export const RELEASE_MARKER = '.run/mod/release.json'
 export const RESTART = '/exit, then claude --continue (not /clear); you\'ll pick up where you left off'
 /** 3.28.2 T16: the restart line Claude relays on its own line, after a blank line, in bold. */
 export const RESTART_LINE = '**To load it: /exit, then claude --continue (not /clear)**'
-/** 3.28.2 T16: the first start after an installed release: Claude's first line, so the restart doesn't read as a loop. */
-export const loadedNotice = (version: string): string =>
-  `‹pa› PA3 ${version} was installed and this start loaded it. Say this one line first, before anything else:\n\n` +
-  `**Project Architect ${version} is installed and loaded. Ready to continue work.**\n\nThen carry on as usual.`
+/** 3.28.2 T16: the first start after an installed release: Claude's first line, so the restart doesn't read as a loop.
+ * 3.35: also the mod's own reload after an install (no restart): with `from`, what changed comes with it (the install's
+ * report waits for this, so Claude says it once); work goes on by itself (no session hold). */
+export const loadedNotice = (version: string, from = '', pa3 = ''): string =>
+  (from !== '' && from !== version
+    ? `‹pa› PA3 updated from ${from} to ${version}, and this session loaded it by itself (no restart). Read ` +
+      `${pa3}/CHANGES.md for the entries after ${from} up to ${version}, then tell the developer this one line, ` +
+      `before anything else:\n\n${updatedLine(version, updateKind(from, version))}\n\nWork goes on by itself; carry ` +
+      'on as usual.'
+    : `‹pa› PA3 ${version} was installed and this start loaded it. Say this one line first, before anything else:\n\n` +
+      `**Project Architect ${version} is installed and loaded.**\n\nThen carry on as usual: work goes on by itself.`)
 /** 3.29.1 T8: the start hook's note that this session start's update check has answered (pa/hooks/session_start.py
  * `_start_checked`): `{session, at (s), update}`. */
 export const START_CHECK = '.run/mod/start-check.json'
@@ -1167,9 +1190,10 @@ export const CLEANUP_OPTIONS: readonly string[] = ['Delete them', 'Not now']
 export const cleanupQuestion = (summary: string, checked: string): string =>
   `Delete the items Claude listed above${summary === '' ? '' : ` (${summary})`}? ${checked}. Only those items are ` +
   'deleted, each by name; nothing outside .run/ is touched.'
-/** 3.29.7: work waits for the developer's go after the update's after-restart work. */
-const CONTINUE_ASK = ' No work resumes until they say so: ask "Ready to continue work?", and on their yes, in any words, ' +
-  'call release({hold: "session"}), and release({hold: "stopped"}) too when a task is held.'
+/** 3.29.7: work waits for the developer's go after the update's after-restart work. 3.35: only after the work he chose
+ * (the cleanup or the catch-up now): the mod holds the loop then (`session`), and Claude lets it go when that is done. */
+const CONTINUE_ASK = ' Work waits while you do it: when it is done, call release({hold: "session"}) (and ' +
+  'release({hold: "stopped"}) too when a task is held) and tell them work goes on.'
 export const runReviewNotice = (go: boolean): string => go
   ? '‹pa› The developer chose the one-time `.run/` cleanup in the mod\'s picker. Do it now, as your instructions say: ' +
     'review, then show them what you would keep, rebuild or delete; write exactly the items to delete to ' +
@@ -1177,7 +1201,7 @@ export const runReviewNotice = (go: boolean): string => go
     '(never delete anything yourself). When the cleanup is done (or they stop it), the update\'s after-restart work ' +
     'is done.' + CONTINUE_ASK
   : '‹pa› The developer put off the one-time `.run/` cleanup; do nothing about it unless they ask, it is not asked again. ' +
-    'The update\'s after-restart work is done.' + CONTINUE_ASK
+    'Tell them in one line; work goes on by itself.'
 /** 3.33: the catch-up's version in the cleanup marker (`v`): a marker without it (3.29's) is offered the catch-up once. */
 export const CATCH_UP_V = '3.33'
 /** 3.33: PA3 lines a project edited, which the update's card refresh could not swap (pa/install/project.py writes it). */
@@ -1267,12 +1291,10 @@ export const catchUpNotice = (go: boolean, merge: { card: string[]; claudeMd: st
     'the update\'s after-restart work is done; a held task\'s resume note (release stopped, note) names what moved.' +
     CONTINUE_ASK
   : '‹pa› The developer put off the one-time 3.33 catch-up; it is offered again at the next session start.' +
-    mergeText(merge) + (merge.card.length + merge.claudeMd.length === 0 ? ' The update\'s after-restart work is done.'
-      : ' When that is done, the update\'s after-restart work is done.') + CONTINUE_ASK
-/** 3.33: after an update whose card refresh left lines to merge, with no catch-up due. */
+    mergeText(merge) + ' Tell them in one line; work goes on by itself.' // 3.35: no hold, no "Ready to continue work?"
+/** 3.33: after an update whose card refresh left lines to merge, with no catch-up due. 3.35: work goes on meanwhile. */
 export const mergeNotice = (merge: { card: string[]; claudeMd: string[] }): string =>
-  `‹pa› The update's after-restart work:${mergeText(merge)} When that is done, the update's after-restart work is done.` +
-  CONTINUE_ASK
+  `‹pa› The update's after-restart work:${mergeText(merge)} Work goes on by itself meanwhile.`
 /** 3.30: the one-time cookbook banking of the lessons the 3.2 close stopped promoting: offered once per project with
  * the mod's picker when its task summaries mark lessons for the cookbook (`tools/task_log.py gotchas`). */
 export const BANK_MARKER = '.run/mod/bank-backlog.json'
@@ -1324,10 +1346,10 @@ export function releaseNotice(version: string, kind: string): string {
     'current task. Tasks keep running; no answer means not now. Tell the developer this once, in one line. Whenever ' +
     'they say, in any words, that they want the update now, call release({hold: "update"}).'
 }
-/** 3.28.5 T18: the chosen release's run started (once per install): Claude says so in one line. */
-export const installingNotice = (version: string): string =>
-  `‹pa› the install of PA3 ${version} has started. Tell the developer this one line now:\n\n` +
-  `Installing Project Architect ${version} now; please wait, I'll tell you when it's done.`
+/** 3.35.1: how often an open project compares the machine's install with its own record. 3.35.2: the installing
+ * lines (3.28.5 T18's, 3.35.1's machine-ahead and project-catch-up lines) are gone: an update says nothing in chat
+ * until it loaded (loadedNotice). */
+export const AHEAD_CHECK_MS = 60_000
 
 // 3.24 T6: the update run's marker and log (tools/pa3_update.py writes both; pa/health.py writes the running marker of a
 // run the session-start hook starts). The mod starts no task while the marker says running and reports a finished run once.
@@ -1400,29 +1422,38 @@ export function updateDoneNotice(m: UpdateMarker, o: { conflicts: boolean; resta
     : m.from.phase === m.to.phase && m.from.git === m.to.git
       ? `‹pa› the PA3 update finished; the project stays at ${recordText(m.to)}. Tell the developer once.`
       : `‹pa› PA3 updated from ${recordText(m.from)} to ${recordText(m.to)}. Read ${pa3}/CHANGES.md for the entries after ${m.from.phase || 'the old version'} up to ${m.to.phase || 'the new one'} and tell the developer in plain words what changed.` +
-        // 3.28.1 T14: the mod and the agents load at a session start; /clear starts none, /reload-plugins skips the agents
+        // 3.28.1 T14: the mod loads at a session start or /reload-plugins (3.35: agents, skills and settings reload by
+        // themselves, tested on 2.1.335; the mod reloads itself after an install, and this restart line is its fallback)
         // 3.28.2 T16: the restart on its own bold line after a blank line, so it stands out
         // 3.28.2 T17: a restart already loaded the new mod before the run ended: the loaded line, no restart
         (o.loaded === true
-          ? ` This session already runs ${m.to.phase} (a restart loaded it before the run ended): no restart for it. Then say this one line:\n\n**Project Architect ${m.to.phase} is installed and loaded. Ready to continue work.**\n\nThen carry on as usual.`
+          ? ` This session already runs ${m.to.phase} (a restart loaded it before the run ended): no restart for it. Tell them in this one line:\n\n${updatedLine(m.to.phase, updateKind(m.from.phase, m.to.phase))}\n\nThen carry on as usual: work goes on by itself.`
           : ` Then tell them once, in this shape: the line "Project Architect ${m.to.phase}, a ${releaseKindText(m.from.phase, m.to.phase)}, is installed.", a blank line, then on its own line:\n\n${RESTART_LINE}\n\nStart no work until then: if they ask for work, say that bold line again.`)
+  // 3.35.1: no restart for `restart: needed` (a pin or the mod switch changed): Claude Code reloads settings files by
+  // itself (2.1.335 docs), and the mod's reload re-reads pa.json (TerrainDiffusion 2026-12-03: told, and not needed)
   return head +
-    (o.restart ? ' A setting changed that takes effect only once Claude Code restarts (restart: needed): tell the developer to restart it.' : '') +
     (o.conflicts ? ` Some files the developer edited also changed in PA3 (${UPGRADE_MD}): an expert resolves them at the next boundary, then the project step runs once more.` : '')
 }
 
-/** Said once when the mod's own files changed under a running session (3.24 T2 row P11i: no hot reload). */
-export const RELOAD_NOTICE = `‹pa› the PA3 mod's own files changed in this update: the new mod and agents load at the next start of Claude Code (${RESTART}). No task starts until then; tell the developer once, with the update.`
+/** Said once when the mod's own files changed under a running session (3.24 T2 row P11i: no hot reload). 3.35: only when
+ * the mod's own reload is not tried (a setting that needs a restart, files to merge); else the mod reloads itself. */
+export const RELOAD_NOTICE = `‹pa› the PA3 mod's own files changed in this update: the new mod loads at the next start of Claude Code (${RESTART}). No task starts until then; tell the developer once, with the update.`
+/** 3.35: how long the mod waits for its own `/reload-plugins` (queued until the session is idle) before the restart line:
+ * a reload replaces this module, so a wait still running here at the end means it never happened. */
+export const RELOAD_WAIT_MS = 10 * 60_000
 
 /** 3.29.1 T8: why the session start's update gate holds work back (autopilot's `gateWhy`). */
 export const GATE_CHECK = 'the update check has not answered'
 export const GATE_RUN = 'an update is running'
 export const GATE_STALE = 'the new mod is not loaded yet'
+export const GATE_LOADING = 'the new mod is loading' // 3.35: its own /reload-plugins is queued
 export const GATE_FAILED = 'the PA3 update failed: a manual update is required' // 3.32.5
 
 /** 3.32.1 T5 (#6): the one reply to a work hold's release the update gate holds back; it stays queued and goes through by itself. */
 export function gateWaitReply(hold: string, why: string): string {
-  const what = why === GATE_STALE
+  const what = why === GATE_LOADING
+    ? 'the new PA3 is loading (the mod reloads itself, no restart): it goes through once it has loaded'
+    : why === GATE_STALE
     ? `the new PA3 is not loaded yet: ask the developer to restart Claude Code (${RESTART})`
     : why === GATE_FAILED ? 'the last PA3 update failed and a manual update is required (its notice gave the command): ' +
         'it goes through once PA3 is updated, or if the developer says to go on without updating: then call ' +

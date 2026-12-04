@@ -133,7 +133,7 @@ A command that may run longer than a few minutes (a bake, a backtest, a batch) r
 completion notice wakes you: read its output, finish, and hand back your report. A run expected to take more than
 about 10 minutes runs under PA3's guard, `{{PY}} tools/pa_guard.py --log <file> --estimate <seconds> -- <command>`
 (log, a stall stop but never a time limit, statusline progress; a counted job prints `PROGRESS: <what> <n>/<m>` or
-`PROGRESS: <count> <unit> left` lines; a script started again without them gets one first; nested work prints a line per count, the inner one every few minutes; a background shell's output file ends with Claude Code's `[exited with code N]` line; the call's description,
+`PROGRESS: <count> <unit> left` lines; a script started again without them gets one first; before every guarded launch (a script started again included) the script is checked to print progress every few minutes, an inner count when a step takes longer, and fixed first; `--estimate` from measured times; a background shell's output file ends with Claude Code's `[exited with code N]` line; the call's description,
 the run's title on the statusline, says what it does). Shorter commands run in the
 foreground with a raised timeout (`BASH_MAX_TIMEOUT_MS` is set). A command that can wait for input or never ends (an
 interpreter with no script, a server, a watcher) never runs in the foreground: Claude Code keeps it running after the

@@ -2,6 +2,47 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.35.3 — Every open project notices a newer PA3
+
+- An open project now notices within a minute when another project on the machine has installed a newer PA3, also
+  in a session whose start installed an update itself (before, such a session never noticed).
+- Saying "update pa3" to Claude now always starts the update check; before, Claude could take the words as handled.
+
+## 3.35.2 — Updates install by themselves, no question asked
+
+- PA3 now checks for a new release every 15 minutes while you work (it was every 8 hours). One check serves every
+  open project on the machine, so GitHub is asked at most once every 15 minutes.
+- A release it finds installs by itself, with no picker: the running task finishes first, nothing running is
+  stopped, and the next task starts on the new version a minute or so later. Nothing is said in chat while it
+  installs; the statusline shows it.
+- Once it has loaded, Claude says one line: "PA3 updated to X (hotfix): what changed. No action needed; work goes
+  on.", and a desktop notification says the same (and Discord, when a webhook is set).
+- A project with `upgrade: ask` in `.claude/pa.json` still gets the picker; "Not now" asks again in 8 hours.
+- A check that cannot reach PA3's source says so once, not at every check, until it gets an answer again.
+- A project waiting to install a release another project already put on the machine no longer shows the restart
+  line on its statusline.
+
+## 3.35.1 — Every project catches up with the machine's PA3, and says so
+
+- A project that was open when another project installed a newer PA3 notices it within a minute, says so, and
+  installs it for itself after the current task, then loads it with no restart. No new task starts on its old
+  files meanwhile.
+- While a project is brought up to the machine's PA3, Claude says so, and the project only names its new
+  version once that is done.
+- Saying "update pa3" now checks for a new release right away instead of waiting for the 8-hourly check.
+- An update that changed a setting no longer asks for a restart: Claude Code picks settings up by itself.
+
+## 3.35.0 — Updates load themselves, and work goes on
+
+- An update no longer needs a restart. Once PA3 has installed it, it loads the new release itself, says so in the
+  chat with what changed, and work carries on. Only if that reload doesn't happen does Claude ask you to restart
+  (`/exit`, then `claude --continue`).
+- A session start no longer waits for you to say "continue": the work picks up where it left off by itself. Only a
+  pause you asked for holds until you release it.
+- The one-time `.run/` catch-up question no longer holds the running task, and a brand-new project isn't asked it.
+- When an expert or coder starts a long run, PA3 reminds it at that moment to print both counts for nested work, so
+  the statusline shows real progress and time left from the start.
+
 ## 3.34.4 — Long nested runs show both counts
 
 - A long run that works through batches of items now shows both counts on its statusline line, such as

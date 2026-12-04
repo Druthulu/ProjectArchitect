@@ -841,8 +841,9 @@ class UpdateCheckTest(unittest.TestCase):
             fh.write("{}\n")
         return root
 
-    def test_check_main_the_mods_2_hour_check(self):
-        """3.28.1 T14: update-check prints the release (mode, version, kind, title) or nothing."""
+    def test_check_main_the_mods_release_check(self):
+        """3.28.1 T14: update-check prints the release (mode, version, kind, title) or nothing. 3.35.2: within
+        MOD_FETCH_FRESH_S of any fetch it reads the clone as it is (one fetch serves the machine); --now fetches."""
         import contextlib
         import io
         import json as _json
@@ -855,9 +856,18 @@ class UpdateCheckTest(unittest.TestCase):
         with open(os.path.join(self.pusher, "project-architect-3.0", "CHANGES.md"), "w") as fh:
             fh.write("# PA3 changes\n\n## 3.11.1 — The hotfix\n- x\n")
         self._release("hotfix", version="3.11.1")
+        stamp = os.path.join(self.pa3_dir, "update.json")
+        with open(stamp, encoding="utf-8") as fh:
+            fetched_at = _json.load(fh)["checked_at"]
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             session_start.check_main([root])
+        self.assertEqual(out.getvalue(), "")               # 3.35.2: fetched just now: no second fetch
+        with open(stamp, encoding="utf-8") as fh:
+            self.assertEqual(_json.load(fh)["checked_at"], fetched_at)   # the stamp keeps the fetch's time
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            session_start.check_main([root, "--now"])       # the developer's `update pa3`
         doc = _json.loads(out.getvalue())
         self.assertEqual((doc["mode"], doc["version"], doc["kind"], doc["title"]),
                          ("auto", "3.11.1", "hotfix", "The hotfix"))
@@ -876,8 +886,9 @@ class UpdateCheckTest(unittest.TestCase):
         self.assertEqual(session_start.release_kind("unknown", "3.32.1", changes), ("hotfix", "Holds that answer"))
 
     def test_check_main_says_offline(self):
-        """3.32.5: a source that does not answer prints {"offline": true}: the mod's 8-hour check says so, with the
-        command for a manual update."""
+        """3.32.5: a source that does not answer prints {"offline": true}: the mod's check says so, with the
+        command for a manual update. 3.35.2: another project's check within MOD_FETCH_FRESH_S reads the stamp's
+        offline without fetching."""
         import contextlib
         import io
         import json as _json
@@ -887,6 +898,32 @@ class UpdateCheckTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             session_start.check_main([self._governed()])
         self.assertEqual(_json.loads(out.getvalue()), {"offline": True})
+        calls = []
+        real = session_start._fetch_clone
+        session_start._fetch_clone = lambda clone, wait_s: calls.append(clone) or True
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                session_start.check_main([self._governed()])
+        finally:
+            session_start._fetch_clone = real
+        self.assertEqual((_json.loads(out.getvalue()), calls), ({"offline": True}, []))
+
+    def test_check_main_fetches_once_the_last_fetch_is_old(self):
+        """3.35.2: a stamp older than MOD_FETCH_FRESH_S (no project fetched lately): the check fetches and finds."""
+        import contextlib
+        import io
+        import json as _json
+        import time as _time
+        from pa.hooks import session_start
+        root = self._governed()
+        self._release("hotfix", version="3.11.1")
+        with open(os.path.join(self.pa3_dir, "update.json"), "w", encoding="utf-8") as fh:
+            _json.dump({"checked_at": _time.time() - session_start.MOD_FETCH_FRESH_S - 5, "status": "ok"}, fh)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            session_start.check_main([root])
+        self.assertEqual(_json.loads(out.getvalue())["version"], "3.11.1")
 
     def _assert_steps(self, result, root):
         self.assertIsNotNone(result)

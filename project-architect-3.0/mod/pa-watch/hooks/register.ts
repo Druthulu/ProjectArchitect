@@ -144,6 +144,13 @@ const shellPaths = (command: string, resultText: string): { cmd: string; out?: s
     ...(glog === '' ? {} : { guard: `${at(glog)}.guard.json` }),
   }
 }
+/** 3.35: what an agent reads right after it starts a run under PA3's guard (the Bash result's `context`). */
+export const guardLaunchNote = (id: string): string =>
+  `PA3: this run (${id}) is under the guard, and its statusline line shows only what it prints. It must print a ` +
+  '`PROGRESS:` line at least every few minutes, and when one step of its count takes longer (a batch of keys), its ' +
+  'inner count too, each with its own word (`PROGRESS: batches 2/7`, `PROGRESS: keys 41/187`), into the guard log. ' +
+  `If it does not, stop it now (TaskStop ${id}), add them (a small side reporter into the log works for a ` +
+  'script you cannot change), and start it again. --estimate comes from measured times when you have them.'
 /** 3.34 (C4): PA3's guard exits 124 on a stall, its only stop (3.34.2: the overrun stop, 125, removed: "not force
  * timelimits"); the line's reason when the status file has none. */
 const GUARD_REASON: Readonly<Record<number, string>> = { 124: 'no CPU and no output for 10 min' }
@@ -620,6 +627,7 @@ export const register: Register = on => {
         // 3.28.1 T15: a background shell is recorded under its agent until its completion notice (session.append).
         // 3.32.1 T3: so is a call Claude Code moved to the background at its time limit (`moved: true`).
         const r = await next(e)
+        let launchNote = '' // 3.35: a guarded run's launch reminder, read by the agent in the same turn
         const res = r.result as { backgroundTaskId?: unknown } | undefined
         const bg = args['run_in_background'] === true
         const id = typeof res?.backgroundTaskId === 'string' ? res.backgroundTaskId
@@ -635,10 +643,15 @@ export const register: Register = on => {
           const desc = String(args['description'] ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
           const rec: ShellRec = { id, name: shellName(guarded ?? command), at: Date.now(), type, ...(bg ? {} : { moved: true }), proc: await procOf($), ...shellPaths(command, said), ...(desc === '' ? {} : { desc }) }
           await shellsEdit($, s => ({ ...s, [agent]: [...(s[agent] ?? []).filter(x => x.id !== id), rec] }))
+          if (guarded !== undefined) {
+            launchNote = guardLaunchNote(id)
+          }
         }
         // 3.32.20: the files the command changed (Claude Code's `bashEditDiff`), one card (edit.bashEditOf).
         await editCard(root => bashEditOf(r, root))
-        return r
+        // 3.35 (bfm 2026-12-03: an old loop relaunched under 3.34.4 printed only `batches 0/20`, ~13 h for an hour):
+        // the long-run rule at the moment of the launch, so a run without its counts is fixed within seconds
+        return launchNote === '' ? r : { ...r, context: [...(r.context ?? []), launchNote] }
       }
       if (e.tool === 'Agent' || e.tool === 'Task') {
         // 3.32.1 T5: the new helper's parent is the caller, recorded for pa (parents.json) and in its facts when empty.

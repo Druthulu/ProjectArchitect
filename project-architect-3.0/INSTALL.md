@@ -1,6 +1,6 @@
 # Installing Project Architect 3.0
 
-Project Architect 3.0, version 3.34.4: PA 3.3 (the version is the phase that published it).
+Project Architect 3.0, version 3.35.3: PA 3.3 (the version is the phase that published it).
 
 PA 3.2 is one session: you open a bare `claude` and talk with Claude, your partner. When you
 approve a plan, the mod (a Claude Code plugin the installer sets up) runs its tasks inside that
@@ -241,8 +241,8 @@ Then start working: open a bare `claude` in the repo and talk with Claude.
 Open a bare `claude` in the repository. The mod sees `mod: on` and becomes active, the
 session-start hook runs its health check (below), and Claude works out with you where the
 project stands: generation planning for a new project, the next phase plan, or the task that was
-running. Nothing starts on its own: at every session start the loop waits until you want the
-work to go on and Claude lets it. Claude drafts each plan and the mod shows it in the plan-mode
+running. At a session start the loop picks up where it left off by itself; only a pause you asked
+for holds until you release it. Claude drafts each plan and the mod shows it in the plan-mode
 view for your approval; then the tasks run in the same session while you keep talking with
 Claude.
 
@@ -307,10 +307,16 @@ as PA3 writes it in those rules and its hook commands).
 
 If an update fails, Claude says "Automatic update failed: manual update required" and gives that
 command; the statusline shows the same in red, and no task starts until PA3 is updated (tell Claude to
-go on without updating and work goes on for that session). A release found while a session runs is
-offered every 8 hours until it is installed. A session start, or the 8-hour check, that cannot reach
-PA3's source says so once, with the same command. The fetch behind a check is never cut off: a slow
-one finishes in the background and the next check uses it.
+go on without updating and work goes on for that session). While a session runs, the mod checks for a
+release every 15 minutes; one fetch serves the machine (a check skips its fetch when any project fetched in
+the last 14 minutes, and `update pa3` always fetches). Under `upgrade: auto` a release it finds installs at
+the next clean stop with no question (the running task finishes, no new task starts meanwhile), the mod
+reloads itself, and Claude says one line, "PA3 updated to X (hotfix): what changed. No action needed; work
+goes on", with a desktop toast (cause `update`; also to Discord when a webhook is set). Nothing is said in
+chat while it installs; the statusline shows it. Under `upgrade: ask` the picker asks, and "Not now" asks
+again in 8 hours. A session start, or a running check, that cannot reach PA3's source says so once, with
+the same command, until a check gets an answer. The fetch behind a check is never cut off: a slow one
+finishes in the background and the next check uses it.
 
 Agents or skills you edited that do not merge are listed in `.claude/pa3-upgrade/UPGRADE.md`. Each
 line is settled by appending ` | resolve: keep`, ` | resolve: upstream` or ` | resolve: merged: <path>`

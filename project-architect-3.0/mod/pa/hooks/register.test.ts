@@ -5,7 +5,7 @@ import type { Engine, On } from 'claude-code'
 
 import { stamp } from './journal'
 import { pingUsd } from './policy'
-import { RELEASE_CHECK_MS } from './loop'
+import { JOURNAL_ROLLUP_MS } from './loop'
 
 const ROOT = '/r'
 const BASE = `${ROOT}/.run/mod`
@@ -1518,7 +1518,7 @@ describe('router journal, rotation, warming, toast', () => {
   })
 
   test('3.32.9: the roll-up runs again every 8 hours while the session runs, not only at its start', async ($, on) => {
-    expect(RELEASE_CHECK_MS).toBe(8 * 3_600_000)                         // the period without the trial knob
+    expect(JOURNAL_ROLLUP_MS).toBe(8 * 3_600_000)                        // the period without the trial knob
     const clock = mock.clock(on, { now: OCT })
     world(on, { [`${ROOT}/.claude/pa.json`]: PY }, { USERPROFILE: 'H', PA_MOD_ROLLUP_EVERY_MS: '5000' })
     const n = net(on)

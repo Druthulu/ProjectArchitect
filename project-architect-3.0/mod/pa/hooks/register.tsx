@@ -28,7 +28,7 @@ import type { Elements, EngineInterface, Register, RenderElement } from 'claude-
 import type { Band, BandRow, FeedDrawn, FeedEdit, FeedRun, Work } from '../types'
 
 import { decide, ERROR_FILE, errorText, HEARTBEAT_FILE, heartbeatText, ledgerPath, paSetting, releaseOf, versionOf } from './activation'
-import { armAutopilot, sessionStartPending } from './autopilot'
+import { armAutopilot } from './autopilot'
 import { BUILD } from './build'
 import {
   type BandAgent, bandCells, bandHex, bandIds, bandStepOf, bandView, borderOf, type Card, type CardStyle, cardStyleOf, claudeCard, claudeRows, coderIdOf, finishCardOf,
@@ -45,7 +45,7 @@ import {
   modelName, switchHeldLines,
 } from './feed'
 import { driveOf, EXT_SEEN, EXT_STATUS, extAt, externalReminder, INTAKE_WAITS, intakeDue, LOOP_FILE, loopAgentIds, nextIdOf, ownsLoop, parseLoop, planPhase, projectName, queuedTo, RESTART_LINE, sessionTitle, setupNotice, SHELLS_FILE, shellsOf, shellsOut, statusWord, talkLine } from './loop'
-import { desktopText, expertsOf, ownerLive, ownerProcOf, PARENTS_FILE, parentsOf, redirectOf, RELEASE_CHECK_MS, SECOND_WINDOW_TEXT, taskChild, withParents } from './loop'
+import { desktopText, expertsOf, JOURNAL_ROLLUP_MS, ownerLive, ownerProcOf, PARENTS_FILE, parentsOf, redirectOf, SECOND_WINDOW_TEXT, taskChild, withParents } from './loop'
 import {
   answerLine, APPROVED, askBody, decisionLine, dialogCopy, DIALOG_FILE, dialogJson, FALLBACK_OPTIONS, FALLBACK_QUESTION, fallbackLine, installs, isReplan,
   dialogKey, dropAgentDialogs, holdingAgent, learnedFile, PLAN_PANE, planBody, planFilePath, planLogLines, presentHold, slugArgv, slugFile, trialLine,
@@ -548,8 +548,8 @@ export const register: Register = (on, options) => {
       const pingAfterMs = Number((await $.env.get('PA_MOD_PING_AFTER_MS')) ?? '') || undefined
       // Trial knob (3.31 T6): the filing's quiet time in ms instead of pa.json's journal.file_quiet_min.
       const fileQuietMs = Number((await $.env.get('PA_MOD_FILE_QUIET_MS')) ?? '') || undefined
-      // Trial knob (3.32.9): the journal roll-up's period in ms instead of RELEASE_CHECK_MS (8 h, the update check's).
-      const rollupEveryMs = Number((await $.env.get('PA_MOD_ROLLUP_EVERY_MS')) ?? '') || RELEASE_CHECK_MS
+      // Trial knob (3.32.9): the journal roll-up's period in ms instead of JOURNAL_ROLLUP_MS (8 h).
+      const rollupEveryMs = Number((await $.env.get('PA_MOD_ROLLUP_EVERY_MS')) ?? '') || JOURNAL_ROLLUP_MS
       // 3.31 T2: the newest `claude/record` entry's `through`, the session's `filedThrough` when newer: read once per
       // arm. 3.31 T2b: from TOPICS.md's `# filed through:` header (records.py index), never a journal scan; no
       // TOPICS.md, no record.
@@ -576,7 +576,7 @@ export const register: Register = (on, options) => {
               await log('rollup.error', { reason, err: clip(String(err), 300) })
             }
           }
-          // 3.32.9: and every RELEASE_CHECK_MS (8 h, the update check's rhythm) while the session runs: a session can last
+          // 3.32.9: and every JOURNAL_ROLLUP_MS (8 h; was the update check's, 15 min since 3.35.2) while the session runs: a session can last
           // weeks, and the start's run alone left every finished day loose until the next launch. One chain per process:
           // only a session start arms it.
           const everyEightHours = (): void => {
@@ -2035,11 +2035,10 @@ export const register: Register = (on, options) => {
         // autopilot's tick pushes `talk`).
         const root = await $.session.root()
         const loop = parseLoop(await $.fs.read(`${root}/${LOOP_FILE}`).catch(() => null))
-        // 3.24 T12c: before this session start's first owning tick, a loop that would act gets the `session` line now.
-        const pending = sessionStartPending(await $.session.id()) && loop.state !== 'off' &&
-          !loop.holds.some(h => h !== 'talk' && h !== 'window')
+        // 3.24 T12c gave a loop that would act the `session` line before the start's first owning tick; 3.35: a start holds
+        // nothing, so the line is the loop's own.
         const coop = driveOf(await $.fs.read(`${root}/.claude/pa.json`).catch(() => null)) === 'coop' // 3.32 B8: no hold or idle line
-        const held = talkLine(pending ? { ...loop, holds: [...loop.holds, 'session'] } : loop, coop)
+        const held = talkLine(loop, coop)
         // 3.23 T5c: while a task runs, the running-now note (digest.runningNow) from the watcher's facts files.
         let running = ''
         const lt = loop.task

@@ -918,6 +918,10 @@ _CHECK = {"offline": False}  # 3.30.2: this start's fetch got no answer (the sta
 # 3.32.5: how long a check waits for the package clone's fetch. Claude Code ends this hook at 15 s (the SessionStart
 # timeout in settings), so a start cannot wait much longer; the fetch itself is never cut off (_fetch_clone).
 FETCH_WAIT_S = 8
+# 3.35.2: the mod's release check runs every 15 minutes in each open project (RELEASE_CHECK_MS); one fetch serves the
+# machine: a check skips its fetch when any project's fetched (or started fetching) within this long, and reads the
+# shared clone as it is. Two fetches of one clone at once fail on git's lock, and a failed fetch reads as offline.
+MOD_FETCH_FRESH_S = 14 * 60
 
 
 def _fetch_clone(clone, wait_s):
@@ -944,11 +948,13 @@ def _fetch_clone(clone, wait_s):
         return None
 
 
-def _update_check(inp, cfg):
+def _update_check(inp, cfg, fresh_s=0):
     """Check for PA3 updates from the package clone (main session; see ``_check_due``).
 
     Every check fetches the clone and rewrites the update.json stamp (the doctor row reads it).
-    3.28 T5: the once-a-day freshness gate is gone.
+    3.28 T5: the once-a-day freshness gate is gone. 3.35.2: ``fresh_s`` (the mod's check): no fetch when the stamp
+    says a fetch ended or began less than ``fresh_s`` ago; the clone is read as it is, the stamp keeps its time, and
+    a stamp that says offline stays offline (the mod says so once until a fetch works again).
     """
     _CHECK["offline"] = False
     if not _check_due(inp):
@@ -966,7 +972,17 @@ def _update_check(inp, cfg):
     now = _time.time()
 
     import subprocess
-    fetched = _fetch_clone(clone, FETCH_WAIT_S)
+    from .. import fsutil
+    last = fsutil.read_json(stamp_path, None) if fresh_s else None
+    last_at = last.get("checked_at") if isinstance(last, dict) else None
+    if isinstance(last_at, (int, float)) and 0 <= now - last_at < fresh_s:
+        if last.get("status") == "offline":
+            _CHECK["offline"] = True
+            return None
+        now = last_at    # the stamp below keeps the last fetch's time
+        fetched = True
+    else:
+        fetched = _fetch_clone(clone, FETCH_WAIT_S)
     if fetched is None:
         # 3.32.5: still fetching, in the background: no answer yet, which is not offline; the next check reads it
         _write_stamp(stamp_path, {"checked_at": now, "status": "fetching"})
@@ -1079,8 +1095,9 @@ def _update_check(inp, cfg):
 
 
 def check_main(argv):
-    """3.28.1 T14: ``pa_ledger.py update-check <project>``, the mod's 2-hour release check: the same check as a
-    session start (``_update_check``: the clone's fetch, the I48 version comparison). Prints ``{"mode",
+    """3.28.1 T14: ``pa_ledger.py update-check <project>``, the mod's release check (3.35.2: every 15 minutes, one
+    fetch per machine: ``MOD_FETCH_FRESH_S``): the same check as a session start (``_update_check``: the clone's
+    fetch, the I48 version comparison). Prints ``{"mode",
     "version", "kind", "title"}`` (3.28.6 T19: the facts only, never the hook's line and its steps) when a newer release is out (mode: the project's ``upgrade``; kind and title: ``release_kind``,
     3.32.11 T11: a jump across a feature release is a ``feature update`` titled by the feature releases crossed), else nothing; exit 0. The mod installs it
     at its next clean stop (no task running)."""
@@ -1088,8 +1105,11 @@ def check_main(argv):
     import re as _re
     import subprocess
     from .. import config as _config, fsutil, health
-    root = os.path.abspath(argv[0]) if argv else os.getcwd()
-    line = _update_check({"source": "startup", "cwd": root}, _config.load())
+    now_flag = "--now" in argv    # 3.35.2: the developer's `update pa3` always fetches
+    rest = [a for a in argv if a != "--now"]
+    root = os.path.abspath(rest[0]) if rest else os.getcwd()
+    line = _update_check({"source": "startup", "cwd": root}, _config.load(),
+                         fresh_s=0 if now_flag else MOD_FETCH_FRESH_S)
     if not line:
         if _CHECK["offline"]:   # 3.32.5: the source did not answer: the mod says so, with the manual update's command
             print(_json.dumps({"offline": True}))

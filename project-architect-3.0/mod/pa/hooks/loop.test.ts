@@ -5,7 +5,7 @@ import {
   agentFor, effortFor, effortHint, bandLine, closeNotice, plannerIdOf, defaultLoop, keepSummary, summariesOf, editIsDecision, FORWARD_TTL_MS, NO_CONTRACT_QUIET_MS, OWNER_STALE_MS, ownsLoop, parseLoop, popHold, pushHold, queuedTo, releaseHold, routeStatus,
   desktopText, ownerLive, ownerProcOf, SECOND_WINDOW_TEXT, runEnded, RUN_QUIET_MS, serializeLoop, silenceReleases, takesOver, taskCountIn, topHold, waitSpec, windowResumes, planCounts, projectName, sessionTitle,
   quietReply, nextPhaseOf, recalcSessions, withPhaseSid, archiveOf, bgJobOf, curateQuestion, firstRunLine, intakeCapNotice, intakeDue, intakeOwed, intakeTriesOf,
-  markerOf, modFilesKey, shellsOf, externalReminder, setupNotice, runRunning, runToReport, RUN_REPORT_MS, RUN_STALE_MS, updateDoneNotice, updateOutcome, UPDATE_LOG, UPGRADE_MD,
+  markerOf, modFilesKey, shellsOf, externalReminder, setupNotice, runRunning, runToReport, RUN_REPORT_MS, RUN_STALE_MS, updateDoneNotice, updateKind, updateOutcome, UPDATE_LOG, UPGRADE_MD,
   extHealthOf, extHealthNotice, generalizableCount, bankQuestion, bankTask, bankNotice, startCheckOffline, startCheckState,
   batchDoneNotice, batchOf, driveOf, talkLine, withDrive, doneInName, STALL_NOTICE_MS, proposalOf,
   stopNotice, UNREAD_CHARS, cardMergeOf, openPhaseOf, finishedTaskDirs, catchUpNotice, mergeNotice, mergeText, CATCH_UP_QUESTION, mergeSeenOf, mergeSeenText, unseenMerge,
@@ -432,6 +432,10 @@ describe('the update run (3.24 T6)', () => {
     expect(updateOutcome('note: ! x kept yours; upstream staged later\n')).toEqual({ conflicts: false, restart: false })
     expect(updateOutcome('')).toEqual({ conflicts: false, restart: false })
   })
+  test('3.35.2: updateKind: the first two numbers differ, a feature update; else a hotfix', async () => {
+    expect([updateKind('3.35.1', '3.35.2'), updateKind('3.35.2', '3.36.0'), updateKind('', '3.36.0')]).toEqual(['hotfix', 'feature update', 'hotfix'])
+  })
+
   test('updateDoneNotice: update from X to Y, unchanged, repair, failure, restart, conflicts', async () => {
     const no = { conflicts: false, restart: false }
     const up = updateDoneNotice(markerOf(mk({}))!, no, '/h/.claude/pa3', '')
@@ -457,13 +461,13 @@ describe('the update run (3.24 T6)', () => {
     expect(bad).toContain(UPDATE_LOG)
     expect(bad).toContain('\nboom\n')
     const both = updateDoneNotice(markerOf(mk({}))!, { conflicts: true, restart: true }, '/p', '')
-    expect(both).toContain('restart: needed')
+    expect(both).not.toContain('restart: needed') // 3.35.1: no restart asked for it (settings reload by themselves)
     expect(both).toContain(UPGRADE_MD)
-    // 3.28.2 T17: a restart already loaded the new mod: the loaded line, no restart line; restart: needed still asks
+    // 3.28.2 T17: a restart already loaded the new mod: the loaded line, no restart line; 3.35.1: restart: needed asks nothing
     const loaded = updateDoneNotice(markerOf(mk({}))!, { conflicts: false, restart: true, loaded: true }, '/p', '')
-    expect(loaded).toContain('\n\n**Project Architect 3.24 is installed and loaded. Ready to continue work.**\n\n')
+    expect(loaded).toContain('\n\n**PA3 updated to 3.24** (feature update): <what changed, in one plain sentence>. No action needed; work goes on.\n\n') // 3.35.2
     expect(loaded).not.toContain('To load it')
-    expect(loaded).toContain('restart: needed')
+    expect(loaded).not.toContain('restart: needed')
   })
   test('modFilesKey: the sorted mod/ entries; another file or unreadable does not count', async () => {
     const a = modFilesKey('{"files":{"mod/pa/b.ts":"2","tools/x.py":"9","mod/pa/a.ts":"1"}}')
@@ -660,14 +664,14 @@ describe('3.33', () => {
     const go = catchUpNotice(true, none)
     expect(go).toContain('run_cleanup.py --cites')
     expect(go).toContain('cleanup({summary})')
-    expect(go).toContain('Ready to continue work?')
+    expect(go).toContain('call release({hold: "session"})') // 3.35: the chosen catch-up holds the loop until it ends
     expect(go).not.toContain('Merge each')
     const merge = { card: ["- Tool data: no tool reads a phase's scratch"], claudeMd: [] }
     expect(catchUpNotice(true, merge)).toContain("HOW_WE_WORK.md:\n  - Tool data: no tool reads a phase's scratch")
     const later = catchUpNotice(false, merge)
     expect(later).toContain('offered again at the next session start')
-    expect(later).toContain("When that is done, the update's after-restart work is done.")
-    expect(catchUpNotice(false, none)).toContain("start. The update's after-restart work is done.")
+    expect(later).toContain('work goes on by itself') // 3.35: put off, nothing holds
+    expect(catchUpNotice(false, none)).toContain('start. Tell them in one line; work goes on by itself.')
     expect(mergeNotice(merge)).toContain('Merge each into its file')
     expect(mergeText(none)).toBe('')
     expect(CATCH_UP_QUESTION).toContain('Catch up now?')

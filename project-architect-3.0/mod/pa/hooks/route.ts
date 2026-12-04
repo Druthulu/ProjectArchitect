@@ -502,7 +502,7 @@ export function heardDeveloper(s: RouterState): RouterState {
 /** `pa_ledger.py toast` argv: titled with the project folder's name. */
 export function toastArgv(python: string, ledger: string, sid: string, root: string, t: ToastOut): string[] {
   const name = root.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) ?? root
-  const what = t.turn === true ? 'your turn' : t.cause === 'input' ? 'needs your input' : t.cause === 'review' ? 'review waiting' : 'Claude asks'
+  const what = t.turn === true ? 'your turn' : t.cause === 'input' ? 'needs your input' : t.cause === 'review' ? 'review waiting' : t.cause === 'update' ? 'updated' : 'Claude asks'
   return [python, ledger, 'toast', '--session', sid, '--cause', t.cause, '--title', `PA3 · ${name} · ${what}`, '--body', t.body, '--project', root]
 }
 
