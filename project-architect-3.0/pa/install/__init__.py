@@ -175,8 +175,7 @@ def build_parser():
     p.add_argument("--label", metavar="EMAIL=LABEL", action="append", default=None,
                    help="account label for config.json (repeatable)")
     p.add_argument("--source", metavar="URL|PATH", default=None,
-                   help="git clone source for the package (default: install.source from config; "
-                        "an existing clone keeps its own remote)")
+                   help="no longer used (3.36): PA3 installs only signed releases from its own source")
     p.add_argument("--no-clone", dest="no_clone", action="store_true",
                    help="skip the clone step and use the package next to pa_install.py")
     p.add_argument("--allow-stale", dest="allow_stale", action="store_true",

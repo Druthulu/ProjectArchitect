@@ -1085,9 +1085,32 @@ export const UPDATE_ENV: Readonly<Record<string, string>> = { PYTHONUTF8: '1' }
 /** 3.30.2: said once when this start's update check got no answer, so the statusline's vanished line is no mystery.
  * 3.32.5: the 8-hour check says it too (`check`), and both give the command that updates PA3 by hand. */
 export const offlineNotice = (cmd: string, when: 'start' | 'check' = 'start'): string =>
-  `‹pa› The update check ${when === 'start' ? 'at this start' : 'PA3 runs every 8 hours'} could not reach PA3's source, so ` +
-  'no update was looked for. PA3 checks again at the next start and every 8 hours. Tell the developer in one line, with ' +
+  `‹pa› The update check ${when === 'start' ? 'at this start' : 'PA3 runs every 15 minutes'} could not reach PA3's source, so ` +
+  'no update was looked for. PA3 checks again every 15 minutes. Tell the developer in one line, with ' +
   `the command that updates PA3 by hand, to type in the prompt: \`! ${cmd}\`.`
+
+/** 3.36: this start's update check refused the source or its newest release (pa.release), why; '' none. */
+export function startCheckRefused(text: string | null, sid: string, startAt: number): string {
+  let doc: unknown = null
+  try {
+    doc = text === null ? null : JSON.parse(text)
+  } catch {
+    doc = null
+  }
+  const o = typeof doc === 'object' && doc !== null ? (doc as Record<string, unknown>) : {}
+  const at = typeof o['at'] === 'number' ? o['at'] * 1000 : 0
+  const why = typeof o['refused'] === 'string' ? o['refused'] : ''
+  return o['session'] === sid && at >= startAt - START_CHECK_SKEW_MS ? why : ''
+}
+/** 3.36: an update refused (its source, or its newest release's signature, failed PA3's check): nothing was
+ * installed and the installed PA3 is unchanged, so work goes on; the statusline's red line until a check passes. */
+export const refusedNotice = (why: string, reinstall: string): string =>
+  `‹pa› A PA3 update was refused: ${why}. Nothing was installed: the PA3 already installed is unchanged, and work ` +
+  'goes on. Tell the developer once, in plain words, that an update did not pass the PA3 signature check and was not ' +
+  `installed, and that to fix it they ${reinstall}.`
+/** 3.36: the reinstall step when the update check does not say it (pa.release.REINSTALL). */
+export const REINSTALL_STEP = 'download PA3 again from https://github.com/Druthulu/ProjectArchitect (Code, then ' +
+  'Download ZIP) and run install.cmd (Windows) or ./install.sh from its project-architect-3.0 folder'
 
 /** 3.32.5: an update that failed: a manual update is required, and no work starts until it is done or the developer
  * skips it for the session. */

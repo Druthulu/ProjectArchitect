@@ -1,7 +1,7 @@
 #!/bin/sh
 # install.sh -- WSL/Linux/macOS bootstrap: find (or install) a Python 3.12+
-# interpreter, clone or pull the package source, then hand off every argument
-# to pa_install.py --root.  No other logic lives here; see pa_install.py --help.
+# interpreter, then hand off every argument to pa_install.py --root (3.36: it clones
+# PA3's source and installs only a signed release).  No other logic lives here; see pa_install.py --help.
 #
 #   install.sh [--dry-run] [--yes] [--config-dir DIR] [--source URL] ...
 set -eu
@@ -60,24 +60,12 @@ if [ -z "$config_dir" ]; then
     config_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 fi
 
-clone="$config_dir/pa3-src"
-
-# Clone or pull when git is available
+# 3.36: with git, this script's own installer (the one just downloaded) clones PA3's source, or puts a clone's
+# origin back and fetches it, checks the newest release's signature and installs exactly that release; nothing
+# from the clone runs first
 if command -v git >/dev/null 2>&1; then
-    if [ -z "$source_url" ]; then
-        source_url=$("$py" -c "import sys,os;sys.path.insert(0,'$here');from pa import config;print(config.DEFAULTS['install']['source'])" 2>/dev/null || echo "https://github.com/Druthulu/ProjectArchitect.git")
-    fi
-    if [ -d "$clone/.git" ]; then
-        git -C "$clone" fetch --quiet >/dev/null 2>&1 || true
-        git -C "$clone" pull --ff-only >/dev/null 2>&1 || true
-    else
-        git clone -c core.autocrlf=false "$source_url" "$clone" >/dev/null 2>&1 || true
-    fi
-    if [ -f "$clone/project-architect-3.0/pa_install.py" ]; then
-        exec "$py" "$clone/project-architect-3.0/pa_install.py" --root "$@"
-    fi
+    exec "$py" "$here/pa_install.py" --root "$@"
 fi
-
 if ! command -v git >/dev/null 2>&1; then
     echo "git not found on PATH; running the local installer without a clone."
 fi

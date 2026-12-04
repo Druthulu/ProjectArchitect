@@ -191,34 +191,23 @@ def git_short_hash(path):
     return out
 
 
-def _behind_count(clone):
-    """How many commits the clone is behind its upstream (0 when unknown)."""
-    exe = shutil.which("git")
-    if not exe:
-        return 0
-    out = _run([exe, "-C", clone, "rev-list", "--count", "HEAD..@{u}"], timeout=10)
-    if out:
-        line = out.strip().splitlines()[0].strip() if out.strip() else ""
-        if line.isdigit():
-            return int(line)
-    return 0
-
-
-def ensure_clone(env, source):
+def ensure_clone(env, source=None):
     """Clone or update the package source repository under the config dir.
 
     Returns ``{status, path, head, behind, cause}``; status is one of
-    ``cloned|pulled|current|offline|absent``.  Never raises.
+    ``cloned|pulled|current|offline|refused|absent``.  Never raises.
 
-    ``cause`` is ``None`` unless status is ``offline``; then it is the last
-    non-empty stderr line of the failed fetch/clone, the exception text, or
-    ``pull --ff-only failed``.  ``behind`` is ``None`` (unknown) after a failed
-    fetch or fresh clone: the stale ``@{u}`` count is not real.  A pull that fails
-    after a good fetch keeps the real count.
+    3.36: the clone fetches only from PA3's source (``pa.release.expected_source``: the update URL, or the
+    developer file's ``source``); ``source`` (was ``install.source``) is no longer read. An existing clone's
+    ``origin`` is put back to it first (this install is run on purpose: it is the repair for an update refused
+    over a wrong origin), then ``pa.release.move`` fetches the tags and checks out exactly the newest signed
+    release; a first clone does the same after ``git clone``. ``refused``: the newest release did not verify (or
+    there is none); nothing installs. ``cause`` (offline, refused) says why. ``behind`` is 0 on the release.
 
     3.32.5: no time limit. It was 8 s: a first clone or fetch on a slow link was
     killed and the install stopped as offline.
     """
+    from .. import release
     clone_dir_name = getattr(env, "_clone_dir_name", None) or "pa3-src"
     clone = os.path.join(env.config_dir, clone_dir_name)
     result = {"status": "absent", "path": sm.abs_fwd(clone), "head": None, "behind": 0,
@@ -226,6 +215,7 @@ def ensure_clone(env, source):
     exe = shutil.which("git")
     if not exe:
         return result
+    want = release.expected_source(env.config_dir)
 
     def _offline(cause, head=None):
         result.update(status="offline", head=head, behind=None, cause=cause)
@@ -239,56 +229,38 @@ def ensure_clone(env, source):
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
         return lines[-1] if lines else fallback
 
-    if os.path.isdir(os.path.join(clone, ".git")):
-        # existing clone: fetch + pull
+    fresh = not os.path.isdir(os.path.join(clone, ".git"))
+    if fresh:
         try:
+            os.makedirs(os.path.dirname(clone), exist_ok=True)
             proc = subprocess.run(
-                [exe, "-C", clone, "fetch", "--quiet"],
+                [exe, "clone", "-c", "core.autocrlf=false", want, clone],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            return _offline(_exc_cause(exc), git_short_hash(clone))
+            return _offline(_exc_cause(exc))
         if proc.returncode != 0:
-            return _offline(_stderr_cause(proc, "git fetch exited %d" % proc.returncode),
-                            git_short_hash(clone))
-        behind = _behind_count(clone)
-        result["behind"] = behind
-        if behind == 0:
-            result["status"] = "current"
-            result["head"] = git_short_hash(clone)
-            return result
-        # pull --ff-only
-        try:
-            pull = subprocess.run([exe, "-C", clone, "pull", "--ff-only"],
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            pulled = pull.returncode == 0
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pulled = False
-        if pulled:
-            result["status"] = "pulled"
-            result["behind"] = 0
-        else:
-            result["status"] = "offline"                          # behind keeps the real n
-            result["cause"] = "pull --ff-only failed"
-        result["head"] = git_short_hash(clone)
-        return result
-
-    # no clone yet: git clone
-    try:
-        os.makedirs(os.path.dirname(clone), exist_ok=True)
-        proc = subprocess.run(
-            [exe, "clone", "-c", "core.autocrlf=false", source, clone],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        return _offline(_exc_cause(exc))
-    if proc.returncode != 0:
-        return _offline(_stderr_cause(proc, "git clone exited %d" % proc.returncode))
-    result["status"] = "cloned"
+            return _offline(_stderr_cause(proc, "git clone exited %d" % proc.returncode))
+    elif not release.same_source(release.origin(clone), want):
+        release.reset_origin(clone, env.config_dir)
+    out = release.move(clone, env.config_dir)
+    status = out.get("status")
     result["head"] = git_short_hash(clone)
+    if status in ("moved", "current"):
+        result["status"] = "cloned" if fresh else ("pulled" if status == "moved" else "current")
+        return result
+    if status == "offline":
+        return _offline(out.get("why") or "git fetch failed", result["head"])
+    result.update(status="refused", cause=out.get("why") or "no signed release")
     return result
 
 
 def clone_warning(info):
-    """The one-line ``WARN clone offline: ...`` for an offline :func:`ensure_clone` result, else ``None``."""
+    """The one-line ``WARN clone offline: ...`` for an offline :func:`ensure_clone` result, ``FAIL release
+    refused: ...`` for a refused one (3.36), else ``None``."""
+    if info and info.get("status") == "refused":
+        from .. import release
+        return "FAIL release refused: %s; nothing was installed. To reinstall PA3: %s" % (
+            info.get("cause") or "no signed release", release.REINSTALL)
     if not info or info.get("status") != "offline":
         return None
     behind = info.get("behind")
@@ -1136,26 +1108,22 @@ def install_root(opts):
     env.clone_path = None
     env.clone_head = None
     if not no_clone and not opts.dry_run:
-        source = getattr(opts, "source", None)
-        if not source:
-            try:
-                source = pa_config.DEFAULTS["install"]["source"]
-            except (KeyError, TypeError):
-                source = None
-        if source:
-            clone_info = ensure_clone(env, source)
-            env.clone_path = clone_info["path"]
-            env.clone_head = clone_info["head"]
-            _note("clone       %s (%s, head %s%s)"
-                  % (clone_info["path"], clone_info["status"],
-                     clone_info["head"] or "n/a",
-                     ", behind %s" % clone_info["behind"] if clone_info["behind"] else ""))
-            warning = clone_warning(clone_info)
-            if warning:
-                print(warning)
-                if not getattr(opts, "allow_stale", False):
-                    print("pass --allow-stale to install from it anyway")
-                    return 2                                      # before R2: nothing written
+        clone_info = ensure_clone(env)                            # 3.36: the source is PA3's (pa.release)
+        env.clone_path = clone_info["path"]
+        env.clone_head = clone_info["head"]
+        _note("clone       %s (%s, head %s%s)"
+              % (clone_info["path"], clone_info["status"],
+                 clone_info["head"] or "n/a",
+                 ", behind %s" % clone_info["behind"] if clone_info["behind"] else ""))
+        warning = clone_warning(clone_info)
+        if warning and clone_info.get("status") == "refused":
+            print(warning)
+            return 2                                              # 3.36: never past a release that fails
+        if warning:
+            print(warning)
+            if not getattr(opts, "allow_stale", False):
+                print("pass --allow-stale to install from it anyway")
+                return 2                                          # before R2: nothing written
 
     r2 = copy_package(env, opts)
     r3 = init_ledger(env, opts)

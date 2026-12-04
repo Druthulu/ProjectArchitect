@@ -89,8 +89,7 @@ class DefaultsTest(unittest.TestCase):
         """The install, card and guard groups exist in DEFAULTS with the expected keys."""
         d = config.DEFAULTS
         self.assertIn("install", d)
-        self.assertEqual(d["install"]["source"],
-                         "https://github.com/Druthulu/ProjectArchitect.git")
+        self.assertNotIn("source", d["install"])                # 3.36: the update URL is pa.release's constant
         self.assertEqual(d["install"]["clone_dir"], "pa3-src")
         self.assertNotIn("update_check_hours", d["install"])   # 3.28 T5: the once-a-day gate is gone
         self.assertNotIn("fetch_timeout_s", d["install"])      # 3.32.5: a fetch is never cut off

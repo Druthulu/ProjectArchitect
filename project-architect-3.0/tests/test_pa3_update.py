@@ -49,10 +49,21 @@ class Pa3UpdateTest(unittest.TestCase):
     def test_steps_exact(self):
         clone = fwd(os.path.join(self.cfg, "pa3-src"))
         inst = "%s/project-architect-3.0/pa_install.py" % clone
-        self.assertEqual(upd.steps(self.root, self.cfg), [
-            ["git", "-C", clone, "pull", "--ff-only"],
+        self.assertEqual(upd.steps(self.root, self.cfg, "/p/pa3"), [
+            ["/x/py", "/p/pa3/pa_ledger.py", "release", "move", clone],   # 3.36: the installed copy's release check
             ["/x/py", inst, "--root", "--yes"],
             ["/x/py", inst, "--project", fwd(self.root), "--yes"]])
+
+    def test_record_names_the_installed_version(self):
+        """3.36.2 (bfm): "from X to Y" is the installed package's version, not the changelog heading (3.36 under
+        3.36.1); a record with no installed version keeps its phase."""
+        rec = os.path.join(self.root, ".claude", "pa3-managed.json")
+        with open(rec, "w", encoding="utf-8") as fh:
+            json.dump({"phase": "3.36", "upstream_version": "3.36.1", "git": "22ebc6d6"}, fh)
+        self.assertEqual(upd._record(self.root), {"phase": "3.36.1", "git": "22ebc6d6"})
+        with open(rec, "w", encoding="utf-8") as fh:
+            json.dump({"phase": "3.35.3", "git": "2af5af06"}, fh)
+        self.assertEqual(upd._record(self.root)["phase"], "3.35.3")
 
     def test_dry_run_prints_three_steps(self):
         rc, out = self.run_main("--dry-run")
@@ -60,7 +71,7 @@ class Pa3UpdateTest(unittest.TestCase):
         lines = out.splitlines()
         self.assertTrue(lines[0].startswith("pa3_update: dry-run (root %s, clone " % fwd(self.root)), out)
         self.assertEqual([ln.split(": ")[1] for ln in lines[1:]], ["1/3", "2/3", "3/3"], out)
-        self.assertIn("pull --ff-only", lines[1])
+        self.assertIn("pa_ledger.py release move", lines[1])         # 3.36: was git pull --ff-only
         self.assertTrue(lines[3].endswith("--project %s --yes" % fwd(self.root)), out)
 
     def test_no_pa_json_exits_2(self):
@@ -110,7 +121,7 @@ class Pa3UpdateTest(unittest.TestCase):
             with contextlib.redirect_stdout(buf):
                 rc = upd.main([], root=self.root, config_dir=self.cfg, pa3_dir=os.path.join(self.dir, "pa3"))
         self.assertEqual(rc, 2, buf.getvalue())
-        self.assertEqual([c[3] for c in ran], ["pull"])
+        self.assertEqual([c[2:4] for c in ran], [["release", "move"]])   # 3.36: step 1 is the release check
         self.assertIn("pa3_update: refused:", buf.getvalue())
 
     def test_detach(self):

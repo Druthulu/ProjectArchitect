@@ -592,6 +592,22 @@ class TestSecondRun(ProjectCase):
             self.install()
             self.assertEqual(read(rel), before)
 
+    def test_upgrade_drops_install_source(self):
+        # 3.36: the update URL is PA3's constant (pa.release); a refresh drops pa.json's install.source, keeps the rest
+        rel = self.path(".claude", "pa.json")
+        self.install()
+        text = read(rel)
+        self.assertNotIn('"source"', text)                        # a fresh pa.json never has it
+        doc = json.loads(text)
+        doc["install"] = {"source": "https://example.com/fork.git", "clone_dir": "pa3-src", "fetch_timeout_s": 8}
+        write(rel, json.dumps(doc, indent=2) + "\n")
+        out = self.install()
+        got = json.loads(read(rel))
+        self.assertEqual(got["install"], {"clone_dir": "pa3-src", "fetch_timeout_s": 8}, out)
+        before = read(rel)
+        self.install()
+        self.assertEqual(read(rel), before)
+
     def test_upgrade_refreshes_the_methodology_with_force(self):
         # 3.3 T12: docs/project-architect.md is a packaged file; a pa3 upgrade restores it
         self.install()

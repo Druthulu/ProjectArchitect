@@ -4456,26 +4456,37 @@ def _doctor_floor(doc):
 
 
 def _doctor_released(doc):
-    """3.24 T4: the installed VERSION ``tree:`` against the clone's ``@{u}`` package tree; a release
-    candidate differs by design, so a difference WARNs."""
+    """3.24 T4: the installed VERSION ``tree:`` against the newest signed release's package tree (3.36: was the
+    clone's ``@{u}``); a release candidate differs by design, so a difference WARNs; a release that does not
+    verify FAILs."""
+    from . import release
     tree = _version_lines(fsutil.read_text(os.path.join(paths.install_dir(), "VERSION"), "")).get("tree")
     clone = paths.package_clone_dir()
     if not tree or not os.path.isdir(clone):
         return
+    ok, why = release.origin_ok(clone)
+    if not ok:
+        doc.fail("release: %s; %s" % (why, release.REINSTALL))
+        return
+    rel = release.newest(clone)
+    if rel.get("refused"):
+        doc.fail("release: %s; %s" % (rel["refused"], release.REINSTALL))
+        return
     up = ""
-    try:
-        proc = subprocess.run(["git", "-C", clone, "rev-parse", "@{u}:project-architect-3.0"],
-                              capture_output=True, text=True, timeout=5)
-        up = proc.stdout.strip() if proc.returncode == 0 else ""
-    except (OSError, subprocess.SubprocessError):
-        up = ""
+    if rel.get("commit"):
+        try:
+            proc = subprocess.run(["git", "-C", clone, "rev-parse", "%s:project-architect-3.0" % rel["commit"]],
+                                  capture_output=True, text=True, timeout=5)
+            up = proc.stdout.strip() if proc.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            up = ""
     if not up:
-        doc.warn("release: the clone's upstream package tree is unreadable (%s)" % clone)
+        doc.warn("release: the clone holds no signed release (%s)" % clone)
     elif up == tree:
-        doc.ok("release: the root is the clone's released package (tree %s)" % tree[:12])
+        doc.ok("release: the root is signed release %s (tree %s)" % (rel["tag"], tree[:12]))
     else:
-        doc.warn("release: the root's tree %s is not the clone's upstream %s (a release candidate, or "
-                 "an update to take)" % (tree[:12], up[:12]))
+        doc.warn("release: the root's tree %s is not signed release %s's %s (a release candidate, or "
+                 "an update to take)" % (tree[:12], rel["tag"], up[:12]))
 
 
 def _gen3_pins(settings):

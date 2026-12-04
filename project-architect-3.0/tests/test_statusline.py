@@ -3359,6 +3359,12 @@ class ReleaseLineTest(LedgerCase):
         self.release({"version": "3.28.2", "kind": "hotfix", "state": "installed"})
         self.assertIn("⬆ Project Architect 3.28.2 hotfix installed · /exit, then claude --continue (not /clear)", self.lines())
 
+    def test_refused_update_red(self):
+        """3.36: an update refused (its source or newest release failed the signature check): red, no version."""
+        self.release({"state": "refused", "why": "v3.36.1 did not verify as a PA3 release (it is not signed)"})
+        colored = statusline.render(self.payload, config.defaults())
+        self.assertIn(statusline.RED + "⬆ PA3 update refused · it failed the signature check (ask Claude)", colored)
+
     def test_loading_while_the_mod_reloads_itself(self):
         """3.35 (GitHub #27): installed and the mod's own /reload-plugins queued: `loading`, no restart line."""
         self.installed("3.28.2")

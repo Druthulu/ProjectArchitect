@@ -2353,6 +2353,10 @@ def _release_line(project, colors):
             failed = _text(doc.get("version"))
             return _paint("⬆ Project Architect %supdate failed · manual update required (ask Claude)"
                           % ((failed + " ") if failed else ""), RED, colors)
+    if isinstance(doc, dict) and _text(doc.get("state")) == "refused":
+        # 3.36: an update refused (its source or its newest release failed PA3's signature check): nothing was
+        # installed; red until a check passes (the mod empties the marker then)
+        return _paint("⬆ PA3 update refused · it failed the signature check (ask Claude)", RED, colors)
     if want is None:
         # 3.29.2: the start hook's update check is under way (its note says checking, at most 2 minutes old)
         sc = _read_json(os.path.join(project, ".run", "mod", "start-check.json"), None)

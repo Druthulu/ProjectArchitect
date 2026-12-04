@@ -24,6 +24,8 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 
 from pa import config, health  # noqa: E402
+sys.path.insert(0, os.path.join(HERE, "tests"))
+import release_fixture as rf  # noqa: E402  (3.36: the fixture upstream signs its releases)
 from pa.hooks import session_start as ss  # noqa: E402
 from pa.hooks import user_prompt_submit as ups  # noqa: E402
 
@@ -64,6 +66,8 @@ class HealthFixtureTest(unittest.TestCase):
         git(S, "init", "-q", "-b", "main", cls.up)
         git(cls.up, "add", "-A")
         git(cls.up, "commit", "-qm", "release 3.24.0")
+        rf.sign(cls.up, "3.24.0")              # 3.36: only a signed release installs
+        rf.trust(cls.cfg, cls.up)              # the fixture home's developer file: this upstream, the fixture key
         git(S, "clone", "-q", cls.up, cls.clone)
         inst = os.path.join(cls.clone, PKG, "pa_install.py")
         cls._check([sys.executable, inst, "--root", "--no-clone", "--yes"], S)
@@ -147,7 +151,13 @@ class HealthFixtureTest(unittest.TestCase):
         with open(os.path.join(self.up, PKG, "CHANGES.md"), "a", encoding="utf-8", newline="\n") as fh:
             fh.write("\n## %s\n- fix\n" % version)
         git(self.up, "commit", "-qam", "release " + version)
-        git(self.clone, "fetch", "-q")
+        rf.sign(self.up, version)              # 3.36: a release is a signed tag
+        git(self.clone, "fetch", "-q", "--tags")
+
+    def untag(self, version):
+        """3.36: a release these tests only compare drops its tag again (later tests' releases are lower)."""
+        for repo in (self.up, self.clone):
+            git(repo, "tag", "-d", "v" + version)
 
     def no_beat_session(self, p):
         """Session p0 left a heartbeat, p1 left none; returns p2's session-start line."""
@@ -370,6 +380,7 @@ class HealthFixtureTest(unittest.TestCase):
             self.assertGreater(key("3.30"), key("3.29.9"), key)
         self.bump("3.30")
         self.assertEqual(health.newer_release(self.pa3, self.clone), "3.30")
+        self.untag("3.30")
 
     def test_08c_a_fix_above_a_two_part_release_is_newer_everywhere(self):
         """3.30.1: a three-part fix reads newer than the two-part 3.30 in every installed comparator, and here."""
@@ -427,8 +438,12 @@ class HealthFixtureTest(unittest.TestCase):
             self.assertGreater(key("3.35.1"), key("3.35.0"), key)
             self.assertGreater(key("3.35.2"), key("3.35.1"), key)
             self.assertGreater(key("3.35.3"), key("3.35.2"), key)
+            self.assertGreater(key("3.36.0"), key("3.35.3"), key)
+            self.assertGreater(key("3.36.1"), key("3.36.0"), key)
+            self.assertGreater(key("3.36.2"), key("3.36.1"), key)
         self.bump("3.30.1")
         self.assertEqual(health.newer_release(self.pa3, self.clone), "3.30.1")
+        self.untag("3.30.1")
 
     def test_09_newer_fix_ask_offers_auto_installs(self):
         self.bump("3.24.1")

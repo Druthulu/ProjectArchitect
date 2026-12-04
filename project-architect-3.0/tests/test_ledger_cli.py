@@ -519,11 +519,29 @@ class DoctorModTest(unittest.TestCase):
         git("-C", self.clone, "remote", "add", "origin", origin)
         git("-C", self.clone, "push", "-q", "-u", "origin", "HEAD")
         tree = git("-C", self.clone, "rev-parse", "HEAD:project-architect-3.0")
-        self._write("pa3/VERSION", "version: 3.24\ntree: %s\n" % tree)
-        self.assertTrue(self._rows(ledger_cli._doctor_released)[0].startswith("OK"))
-        self._write("pa3/VERSION", "version: 3.24\ntree: %s\n" % ("0" * 40))
-        rows = self._rows(ledger_cli._doctor_released)
-        self.assertTrue(rows[0].startswith("WARN") and "release candidate" in rows[0], rows)
+        # 3.36: the released tree is the newest signed release tag's (the fixture key, trusted by the developer file)
+        from unittest import mock
+        from pa import paths as _paths
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import release_fixture as rf
+        cfgdir = os.path.join(self.tmp, "cfg-dev")
+        rf.trust(cfgdir, origin)
+        with mock.patch.object(_paths, "config_dir", lambda: cfgdir):
+            self._write("pa3/VERSION", "version: 3.24\ntree: %s\n" % tree)
+            rows = self._rows(ledger_cli._doctor_released)
+            self.assertTrue(rows[0].startswith("WARN") and "no signed release" in rows[0], rows)
+            rf.unsigned(self.clone, "3.24")
+            rows = self._rows(ledger_cli._doctor_released)
+            self.assertTrue(rows[0].startswith("FAIL") and "it is not signed" in rows[0], rows)
+            rf.sign(self.clone, "3.24")
+            rows = self._rows(ledger_cli._doctor_released)
+            self.assertTrue(rows[0].startswith("OK") and "signed release v3.24" in rows[0], rows)
+            self._write("pa3/VERSION", "version: 3.24\ntree: %s\n" % ("0" * 40))
+            rows = self._rows(ledger_cli._doctor_released)
+            self.assertTrue(rows[0].startswith("WARN") and "release candidate" in rows[0], rows)
+            git("-C", self.clone, "remote", "set-url", "origin", os.path.join(self.tmp, "elsewhere"))
+            rows = self._rows(ledger_cli._doctor_released)
+            self.assertTrue(rows[0].startswith("FAIL") and "origin is" in rows[0], rows)
 
     def test_project_32(self):
         from pa.install import ladder

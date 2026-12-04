@@ -15,6 +15,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from pa import config, db, paths  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+import release_fixture as rf  # noqa: E402  (3.36: fixture upstreams sign their releases)
 
 
 def _setup_ledger(tmpdir):
@@ -764,7 +766,8 @@ class UpdateCheckTest(unittest.TestCase):
             fh.write("3.11\n")                    # 3.24 T4 / I48: the package VERSION decides offers
         _git_run(["-C", self.clone, "add", "-A"])
         _git_run(["-C", self.clone, "commit", "-q", "-m", "initial"])
-        _git_run(["-C", self.clone, "push", "-q", "origin", "HEAD"])
+        rf.sign(self.clone, "3.11")               # 3.36: a release is a signed tag
+        _git_run(["-C", self.clone, "push", "-q", "origin", "HEAD", "--tags"])
 
         # second clone to push extra commits (tests call _push) so origin is ahead
         self.pusher = os.path.join(self.tmpdir, "pusher")
@@ -789,11 +792,17 @@ class UpdateCheckTest(unittest.TestCase):
         self._orig_clone_dir = _paths.package_clone_dir
         _paths.install_dir = lambda: self.pa3_dir
         _paths.package_clone_dir = lambda config_dir=None: self.clone
+        # 3.36: the developer file names the fixture origin as PA3's source and trusts the fixture key
+        self.cfgdir = os.path.join(self.tmpdir, "cfg")
+        rf.trust(self.cfgdir, self.origin)
+        self._orig_config_dir = _paths.config_dir
+        _paths.config_dir = lambda: self.cfgdir
 
     def _cleanup(self):
         import pa.paths as _paths
         _paths.install_dir = self._orig_install_dir
         _paths.package_clone_dir = self._orig_clone_dir
+        _paths.config_dir = self._orig_config_dir
         os.environ.pop("PA_LEDGER_DIR", None)
         from pa.hooks import _PROJECT_ROOTS
         _PROJECT_ROOTS.clear()
@@ -822,7 +831,8 @@ class UpdateCheckTest(unittest.TestCase):
             fh.write(version + "\n")
         _git_run(["-C", self.pusher, "add", "-A"])
         _git_run(["-C", self.pusher, "commit", "-q", "-m", msg])
-        _git_run(["-C", self.pusher, "push", "-q", "origin", "HEAD"])
+        rf.sign(self.pusher, version)             # 3.36: a release is a signed tag
+        _git_run(["-C", self.pusher, "push", "-q", "origin", "HEAD", "--tags"])
 
     def _release(self, msg, version="3.12"):
         """A package change and a VERSION bump in one commit."""
@@ -893,7 +903,9 @@ class UpdateCheckTest(unittest.TestCase):
         import io
         import json as _json
         from pa.hooks import session_start
-        _git_run(["-C", self.clone, "remote", "set-url", "origin", os.path.join(self.tmpdir, "nonexistent.git")])
+        gone = os.path.join(self.tmpdir, "nonexistent.git")
+        _git_run(["-C", self.clone, "remote", "set-url", "origin", gone])
+        rf.trust(self.cfgdir, gone)               # 3.36: the source itself is unreachable (not a wrong origin)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             session_start.check_main([self._governed()])
@@ -1016,11 +1028,12 @@ class UpdateCheckTest(unittest.TestCase):
             fh.write("{}\n")
         self.assertIn("`%s tools/pa3_update.py`" % sys.executable.replace("\\", "/"),
                       _update_steps(self.clone, root, "ask"))
-        self.assertEqual(
+        py = sys.executable.replace("\\", "/")
+        self.assertEqual(                         # 3.36: the installed copy's release check, then the root step
             _update_steps(self.clone, None, "ask"),
-            "Say `update pa3` to run `git -C %s pull --ff-only` and "
+            "Say `update pa3` to run `%s %s/pa_ledger.py release move %s` and "
             "`%s %s/project-architect-3.0/pa_install.py --root --yes`, then restart."
-            % (c, sys.executable.replace("\\", "/"), c))
+            % (py, self.pa3_dir.replace("\\", "/"), c, py, c))
 
     def test_legacy_behind_clone_names_project_refresh(self):
         root = self._governed()
@@ -1194,9 +1207,40 @@ class UpdateCheckTest(unittest.TestCase):
         self.assertEqual(fetches[0].wait(timeout=60), 0)   # never killed: it ended on its own, and worked
         self.assertIn("feature S", ss._update_check(self._inp(), config.defaults()))
 
+    def test_wrong_origin_refused(self):
+        """3.36: a clone whose origin is not PA3's source is refused before any fetch, with the reinstall step."""
+        import contextlib
+        import io
+        from pa.hooks import session_start as ss
+        _git_run(["-C", self.clone, "remote", "set-url", "origin", os.path.join(self.tmpdir, "elsewhere.git")])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ss.check_main([self._governed(), "--now"])
+        doc = json.loads(out.getvalue())
+        self.assertIn("the PA3 clone's origin is", doc["refused"])
+        self.assertIn("install.cmd", doc["reinstall"])
+        with open(os.path.join(self.pa3_dir, "update.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["status"], "refused")
+
+    def test_an_unsigned_release_is_refused_not_offered(self):
+        """3.36: the newest tag upstream is unsigned: refused, never offered, never an older release instead."""
+        import contextlib
+        import io
+        from pa.hooks import session_start as ss
+        with open(os.path.join(self.pusher, "project-architect-3.0", "VERSION"), "w") as fh:
+            fh.write("3.12\n")
+        _git_run(["-C", self.pusher, "commit", "-qam", "release 3.12"])
+        rf.unsigned(self.pusher, "3.12")
+        _git_run(["-C", self.pusher, "push", "-q", "origin", "HEAD", "--tags"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ss.check_main([self._governed(), "--now"])
+        self.assertIn("v3.12 did not verify as a PA3 release (it is not signed)", json.loads(out.getvalue())["refused"])
+
     def test_unreachable_origin_offline(self):
-        _git_run(["-C", self.clone, "remote", "set-url", "origin",
-                  os.path.join(self.tmpdir, "nonexistent.git")])
+        gone = os.path.join(self.tmpdir, "nonexistent.git")
+        _git_run(["-C", self.clone, "remote", "set-url", "origin", gone])
+        rf.trust(self.cfgdir, gone)               # 3.36: the source itself is unreachable (not a wrong origin)
         from pa.hooks.session_start import _update_check
         result = _update_check(self._inp(), config.defaults())
         self.assertIsNone(result)
@@ -1230,6 +1274,7 @@ class RecordBehindTest(unittest.TestCase):
         _git_run(["init", "--bare", "-q", self.origin])
         _git_run(["-C", self.clone, "remote", "add", "origin", self.origin])
         _git_run(["-C", self.clone, "push", "-q", "-u", "origin", "HEAD"])
+        rf.sign(self.clone, "3.11")               # 3.36: the released root is the newest signed release
         self.tree = _git_run(["-C", self.clone, "rev-parse", "HEAD:project-architect-3.0"],
                              text=True).stdout.strip()
         self.pa3_dir = os.path.join(self.tmpdir, "pa3")
@@ -1241,11 +1286,17 @@ class RecordBehindTest(unittest.TestCase):
         self._orig_clone_dir = _paths.package_clone_dir
         _paths.install_dir = lambda: self.pa3_dir
         _paths.package_clone_dir = lambda config_dir=None: self.clone
+        # 3.36: the developer file names the fixture origin as PA3's source and trusts the fixture key
+        self.cfgdir = os.path.join(self.tmpdir, "cfg")
+        rf.trust(self.cfgdir, self.origin)
+        self._orig_config_dir = _paths.config_dir
+        _paths.config_dir = lambda: self.cfgdir
 
     def _cleanup(self):
         import pa.paths as _paths
         _paths.install_dir = self._orig_install_dir
         _paths.package_clone_dir = self._orig_clone_dir
+        _paths.config_dir = self._orig_config_dir
         from pa.hooks import _PROJECT_ROOTS
         _PROJECT_ROOTS.clear()
         shutil.rmtree(self.tmpdir, ignore_errors=True)

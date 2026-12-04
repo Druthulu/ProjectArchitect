@@ -3175,7 +3175,10 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(ran(w, CHECK).length).toBe(0)
     expect(w.files.get(RELM)).toBe('{}\n')
     expect(RELEASE_CHECK_MS).toBe(15 * 60_000)
-    await clock.advance(14 * 60_000)
+    // the last check 15 min back (a restart reads the stamp: 14 min of ticks ran near the 5 s time limit)
+    w.files.set(STAMP, JSON.stringify({ checked_at: (clock.now() - RELEASE_CHECK_MS) / 1000 }))
+    await $.session.start(START)
+    await clock.advance(10_000)
     expect(ran(w, CHECK).length).toBe(1)
     expect(ran(w, CHECK)[0]).not.toContain('--now') // the timed check may skip its fetch; only `update pa3` forces one
   })
@@ -3488,6 +3491,45 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
   const chosen = { version: '3.28.2', kind: 'hotfix', asked: 'a1', step: 'install' }
   const fresh = JSON.stringify({ checked_at: (NOW - 60_000) / 1000 })
 
+  // 3.36: PA3 installs only signed release tags (pa/release.py); a refusal installs nothing and holds no work
+  const WHY = 'v3.36.1 did not verify as a PA3 release (it is not signed)'
+  test('3.36: a refused update is told once with the reinstall step, a red marker, no work held; a passing check ends it', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { [STAMP]: old })
+    let refused = true
+    w.answer = (argv: string[]): Ran => (argv.slice(1, 3).join(' ') === CHECK
+      ? ok(refused ? `${JSON.stringify({ refused: WHY, reinstall: 'download PA3 again' })}\n` : '')
+      : defaultAnswer(argv))
+    askWith(on, w, [])
+    await $.session.start(START)
+    await clock.advance(10_000)
+    const told = (): Notice[] => notices(w).filter(n => n.input.text.includes(`A PA3 update was refused: ${WHY}`))
+    expect(told().length).toBe(1)
+    expect(told()[0]?.input.text).toContain('to fix it they download PA3 again')
+    expect(JSON.parse(w.files.get(RELM) ?? '{}')).toEqual({ state: 'refused', why: WHY })
+    expect(experts(w).length).toBe(1) // nothing was installed: work goes on
+    await $.session.start(START) // the next check: a start re-arms it from the old stamp (15 min of ticks is too slow)
+    await clock.advance(10_000)
+    expect([ran(w, CHECK).length, told().length]).toEqual([2, 1]) // once per reason
+    refused = false
+    await $.session.start(START)
+    await clock.advance(10_000)
+    expect(w.files.get(RELM)).toBe('{}\n')
+  })
+
+  test('3.36: a start whose own check refused the release says so once', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { [STAMP]: fresh,
+      [`${ROOT}/${START_CHECK}`]: JSON.stringify({ session: 'S1', at: NOW / 1000, update: false, state: 'done', refused: WHY }) })
+    await $.session.start(START)
+    for (let i = 0; i < 4; i += 1) {
+      await clock.advance(2_000)
+    }
+    expect(notices(w).filter(n => n.input.text.includes(`A PA3 update was refused: ${WHY}`)).length).toBe(1)
+    expect(notices(w).some(n => n.input.text.includes('install.cmd'))).toBe(true) // the reinstall step by default
+    expect(w.spawns.length).toBe(1) // still an answer: work goes on
+  })
+
   test('3.32.5: the 8-hour check that cannot reach PA3\'s source says so, with the manual update\'s command', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [STAMP]: old })
@@ -3498,7 +3540,8 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(ran(w, CHECK).length).toBe(1)
     expect(notices(w).filter(n => n.input.text === offlineNotice('py tools/pa3_update.py', 'check')).length).toBe(1)
     expect(relOf(w)).toBeNull() // nothing was found, so nothing is asked
-    await clock.advance(15 * 60_000) // 3.35.2: the next check, still offline: said once until a check gets an answer
+    await $.session.start(START) // 3.35.2: the next check, still offline: said once until a check gets an answer
+    await clock.advance(10_000) // (a start re-arms the check from the old stamp; 15 min of ticks ran near 5 s)
     expect(ran(w, CHECK).length).toBe(2)
     expect(notices(w).filter(n => n.input.text === offlineNotice('py tools/pa3_update.py', 'check')).length).toBe(1)
   })
@@ -3766,6 +3809,21 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     }
     expect(ran(w, 'tools/pa3_update.py')).toEqual([['py', 'tools/pa3_update.py', '--detach']])
     expect(relOf(w)).toMatchObject({ version: '3.35.2', step: 'running' })
+  })
+
+  // bfm 2026-12-04: 3.36.1 had no changelog heading of its own, so the record's phase said 3.36 and the check reinstalled
+  // 3.36.1 every minute. The record's installed version decides.
+  test('3.36.2: a record whose phase is the feature heading but whose installed version is the machine\'s asks nothing', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { '/.claude/pa3/VERSION': 'version: 3.36.1\ngit: 22ebc6d6\n', [STAMP]: fresh,
+      [`${ROOT}/.claude/pa.json`]: PA.replace('"upgrade":"ask"', '"upgrade":"auto"'),
+      [`${ROOT}/.claude/pa3-managed.json`]: JSON.stringify({ phase: '3.36', upstream_version: '3.36.1', git: '22ebc6d6' }) })
+    await $.session.start(START)
+    for (let i = 0; i < 40; i += 1) {
+      await clock.advance(2_000)
+    }
+    expect(ran(w, 'tools/pa3_update.py').length).toBe(0)
+    expect(relOf(w)).toBe(null)
   })
 
   test('3.35.1: a project already on the machine\'s install asks nothing', async ($, on) => {

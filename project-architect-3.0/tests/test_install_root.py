@@ -25,6 +25,8 @@ from pa import db  # noqa: E402
 from pa.install import build_parser, main as install_main  # noqa: E402
 from pa.install import root as install  # noqa: E402
 from pa.install import settings_merge as sm  # noqa: E402
+sys.path.insert(0, os.path.join(PKG, "tests"))
+import release_fixture as rf  # noqa: E402  (3.36: the fixture source signs its releases)
 
 FIXTURES = os.path.join(PKG, "tests", "fixtures")
 WIN_FIXTURE = os.path.join(FIXTURES, "settings_user_win.json")
@@ -84,6 +86,10 @@ def run_install(argv, ledger_dir):
     argv = list(argv)
     if "--root" in argv and "--source" not in argv and "--no-clone" not in argv:
         argv.append("--no-clone")                 # hermetic: never clone install.source (GitHub)
+    if "--project" in argv and "--no-clone" not in argv and "--pa3-dir" not in argv:
+        # 3.36: hermetic too: a project install with the real ~/.claude/pa3 maintains the clone its VERSION names,
+        # the developer's real one (it fetched and pulled it on every run, and 3.36 put its origin back to GitHub)
+        argv.append("--no-clone")
     buf = io.StringIO()
     try:
         with redirect_stdout(buf):
@@ -293,11 +299,11 @@ class RootWindowsTest(unittest.TestCase):
             text = fh.read()
         from pa import __version__
         self.assertIn("version: %s" % __version__, text)
-        self.assertEqual(text.splitlines()[0], "version: 3.35.3")  # I11
+        self.assertEqual(text.splitlines()[0], "version: 3.36.2")  # I11
         self.assertRegex(text, r"git: [0-9a-f]{6,40}")
 
     def test_version_parse_forms_and_fallback(self):
-        """I11: ``pa.__version__`` reads a bare or ``version:`` first line, else ``3.35.3``."""
+        """I11: ``pa.__version__`` reads a bare or ``version:`` first line, else ``3.36.2``."""
         import pa
         self.assertEqual(pa.parse_version("3.11\n"), "3.11")
         self.assertEqual(pa.parse_version("version: 3.12\ngit: abc\n"), "3.12")
@@ -320,8 +326,8 @@ class RootWindowsTest(unittest.TestCase):
                                   text=True, check=True).stdout.strip()
         self.assertEqual(ver("3.12\n"), "3.12")
         self.assertEqual(ver("version: 3.15.3\ngit: abc\n"), "3.15.3")
-        self.assertEqual(ver(None), "3.35.3")
-        self.assertEqual(ver("garbage: x\n"), "3.35.3")
+        self.assertEqual(ver(None), "3.36.2")
+        self.assertEqual(ver("garbage: x\n"), "3.36.2")
 
     def test_ledger_has_every_table(self):
         conn = db.connect(os.path.join(self.ledger, "ledger.sqlite"), create=False)
@@ -1313,10 +1319,13 @@ def _make_source_repo(tmp):
         fh.write("__version__ = '3.0.0-test'\n")
     with open(os.path.join(pkg_dir, "pa_install.py"), "w") as fh:
         fh.write("# stub\n")
+    with open(os.path.join(pkg_dir, "VERSION"), "w") as fh:
+        fh.write("3.0.0\n")
     subprocess.run(["git", "-C", src, "add", "."], check=True, timeout=10,
                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     subprocess.run(["git", "-C", src, "commit", "-qm", "init"], check=True, timeout=30,
                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    rf.sign(src, "3.0.0")                       # 3.36: only a signed release installs
     return src
 
 
@@ -1330,6 +1339,7 @@ class CloneTest(unittest.TestCase):
         self.source = _make_source_repo(self.tmp)
         self.cfg_dir = os.path.join(self.tmp, "cfg")
         os.makedirs(self.cfg_dir)
+        rf.trust(self.cfg_dir, self.source)     # 3.36: the developer file: this source, the fixture key
 
     def test_clone_creates_repo_with_autocrlf_false(self):
         env = install.Env(config_dir=self.cfg_dir)
@@ -1351,19 +1361,47 @@ class CloneTest(unittest.TestCase):
         r2 = install.ensure_clone(env, self.source)
         self.assertIn(r2["status"], ("current", "pulled"))
 
+    def _commit(self, rel, text, msg):
+        with open(os.path.join(self.source, rel), "w") as fh:
+            fh.write(text)
+        subprocess.run(["git", "-C", self.source, "add", "-A"],
+                       check=True, timeout=10, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        subprocess.run(["git", "-C", self.source, "commit", "-qm", msg],
+                       check=True, timeout=30, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
     def test_second_run_pulls_new_commit(self):
+        """3.36: a new signed release is checked out; a commit with no release tag is not."""
         env = install.Env(config_dir=self.cfg_dir)
         install.ensure_clone(env, self.source)
-        # add a commit to source
-        f = os.path.join(self.source, "new.txt")
-        with open(f, "w") as fh:
-            fh.write("update\n")
-        subprocess.run(["git", "-C", self.source, "add", "new.txt"],
-                       check=True, timeout=10, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        subprocess.run(["git", "-C", self.source, "commit", "-qm", "update"],
-                       check=True, timeout=30, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self._commit("new.txt", "update\n", "update")          # no release: the clone stays on 3.0.0
+        self.assertEqual(install.ensure_clone(env, self.source)["status"], "current")
+        self._commit(os.path.join("project-architect-3.0", "VERSION"), "3.0.1\n", "release 3.0.1")
+        rf.sign(self.source, "3.0.1")
         r2 = install.ensure_clone(env, self.source)
         self.assertEqual(r2["status"], "pulled")
+
+    def test_a_wrong_origin_is_put_back_by_the_install(self):
+        """3.36: this install is run on purpose: it points a wrong origin back at PA3's source."""
+        env = install.Env(config_dir=self.cfg_dir)
+        install.ensure_clone(env)
+        clone = os.path.join(self.cfg_dir, "pa3-src")
+        subprocess.run(["git", "-C", clone, "remote", "set-url", "origin", os.path.join(self.tmp, "elsewhere")],
+                       check=True, timeout=10, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(install.ensure_clone(env)["status"], "current")
+        origin = subprocess.run(["git", "-C", clone, "remote", "get-url", "origin"],
+                                capture_output=True, text=True, timeout=10).stdout.strip()
+        self.assertEqual(origin.replace("\\", "/"), self.source.replace("\\", "/"))
+
+    def test_an_unsigned_release_refuses_the_install(self):
+        """3.36: the newest tag is unsigned: refused, nothing written, the reinstall step named."""
+        install.ensure_clone(install.Env(config_dir=self.cfg_dir))
+        self._commit(os.path.join("project-architect-3.0", "VERSION"), "3.0.1\n", "release 3.0.1")
+        rf.unsigned(self.source, "3.0.1")
+        rc, out, pa3 = self._root_run()
+        self.assertEqual(rc, 2, out)
+        self.assertIn("FAIL release refused: v3.0.1 did not verify as a PA3 release (it is not signed)", out)
+        self.assertIn("install.cmd", out)
+        self.assertFalse(os.path.exists(pa3))                      # nothing written
 
     def test_offline_for_unreachable_source(self):
         env = install.Env(config_dir=self.cfg_dir)
@@ -1373,6 +1411,7 @@ class CloneTest(unittest.TestCase):
         subprocess.run(["git", "-C", clone_path, "remote", "set-url", "origin",
                          "/nonexistent/path/repo.git"],
                        check=True, timeout=10, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        rf.trust(self.cfg_dir, "/nonexistent/path/repo.git")   # 3.36: the source itself is unreachable
         r = install.ensure_clone(env, "/nonexistent/path/repo.git")
         self.assertEqual(r["status"], "offline")
         self.assertIsNotNone(r["head"])
@@ -1383,6 +1422,7 @@ class CloneTest(unittest.TestCase):
         subprocess.run(["git", "-C", os.path.join(self.cfg_dir, "pa3-src"), "remote", "set-url",
                         "origin", os.path.join(self.tmp, "no-such-repo")],
                        check=True, timeout=10, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        rf.trust(self.cfg_dir, os.path.join(self.tmp, "no-such-repo"))   # 3.36: the source itself is unreachable
         return env
 
     def test_offline_carries_cause_and_unknown_behind(self):
@@ -1394,6 +1434,7 @@ class CloneTest(unittest.TestCase):
         self.assertIn("behind unknown: ", install.clone_warning(r))
 
     def test_fresh_clone_failure_is_offline_with_cause(self):
+        rf.trust(self.cfg_dir, os.path.join(self.tmp, "no-such-repo"))   # 3.36: the source itself is unreachable
         env = install.Env(config_dir=self.cfg_dir)
         r = install.ensure_clone(env, os.path.join(self.tmp, "no-such-repo"))
         self.assertEqual(r["status"], "offline")

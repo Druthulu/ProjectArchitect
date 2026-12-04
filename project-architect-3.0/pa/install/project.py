@@ -796,6 +796,23 @@ def _drop_json_key(text, key):
     return json.dumps(data, indent=2) + "\n"
 
 
+def _drop_install_source(text):
+    """3.36: ``text`` (pa.json) without ``install.source`` (the update source is PA3's constant, pa.release): the
+    ``"source": "...",`` entry removed in place, else the document rewritten."""
+    pat = re.compile(r'("install"\s*:\s*\{\s*)"source"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*')
+    new = pat.sub(lambda m: m.group(1), text, count=1)
+    try:
+        inst = json.loads(new).get("install")
+        if not (isinstance(inst, dict) and "source" in inst):
+            return new
+    except (ValueError, AttributeError):
+        pass
+    data = json.loads(text)
+    if isinstance(data.get("install"), dict):
+        data["install"].pop("source", None)
+    return json.dumps(data, indent=2) + "\n"
+
+
 def pa_json_mod(env):
     """3.24 T5: a pa3 upgrade's pa.json takes :func:`_mod_keys` (its other keys kept); a mode change
     marks ``restart: needed``. Returns the changed keys ``[(key, old, new)]``."""
@@ -822,6 +839,11 @@ def pa_json_mod(env):
             new = _put_json_key(new, "drive", "autopilot")
         changed.append(("rhythm", existing["rhythm"], None))
         new = _drop_json_key(new, "rhythm")
+    # 3.36: the update source is PA3's constant (pa.release); pa.json's ``install.source`` goes
+    inst = existing.get("install")
+    if isinstance(inst, dict) and "source" in inst:
+        changed.append(("install.source", inst["source"], None))
+        new = _drop_install_source(new)
     if not changed:
         env.man.skipped.append(rel)
         return []

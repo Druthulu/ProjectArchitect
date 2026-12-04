@@ -16,7 +16,7 @@ neither does a project whose mod never wrote one (a mod from before 3.24 writes 
 
 Healing (``heal``): once per session, logged, never a downgrade.  A damaged root, a missing
 registration or a mod that did not load starts ``tools/pa3_update.py`` detached: the update when
-the clone's ``@{u}`` holds a newer released VERSION and ``upgrade`` is ``auto``, else ``--repair``
+the newest signed release tag (3.36, pa.release) holds a newer VERSION and ``upgrade`` is ``auto``, else ``--repair``
 (the installed release again, from VERSION ``source:``); under ``ask`` the repair runs at once and
 the line also offers the newer release.  The session is marked healed after the run is started.
 pa3_update.py is single-flight under ``.run/mod/update.lock`` and writes the run marker
@@ -220,13 +220,17 @@ def _vkey(text):
 
 
 def newer_release(pa3=None, clone=None):
-    """The clone's ``@{u}`` package version when it is above the installed one (I48), else None."""
+    """The newest signed release's package version when it is above the installed one (I48), else None.
+    3.36: the release tag that verifies (pa.release), never the clone's ``@{u}``."""
     clone = clone or paths.package_clone_dir()
     if not os.path.isdir(clone):
         return None
-    remote = _git(clone, "show", "@{u}:project-architect-3.0/VERSION")
+    from . import release
+    rel = release.newest(clone)
+    if not rel.get("version"):
+        return None
     have = _vkey(_version_fields(fsutil.read_text(os.path.join(pa3 or paths.install_dir(), "VERSION"), "")).get("version"))
-    want = _vkey(remote)
+    want = _vkey(rel["version"])
     if want is None or (have is not None and want <= have):
         return None
     return ".".join(map(str, want))

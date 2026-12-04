@@ -1,7 +1,7 @@
 @echo off
 rem install.cmd -- Windows bootstrap: find (or install) a Python 3.12+
-rem interpreter, clone or pull the package source, then hand off every argument
-rem to pa_install.py --root.  No other logic lives here; see pa_install.py --help.
+rem interpreter, then hand off every argument to pa_install.py --root (3.36: it clones
+rem PA3's source and installs only a signed release).  No other logic lives here; see pa_install.py --help.
 rem
 rem   install.cmd [--dry-run] [--yes] [--config-dir DIR] [--source URL] ...
 setlocal
@@ -80,7 +80,7 @@ echo Using interpreter: %PY%
 
 call :parse_config_dir %*
 
-rem Clone or pull the package source when git is available
+rem Without git: the installer beside this script, with no clone
 where git >nul 2>nul
 if errorlevel 1 (
     echo git not found on PATH; running the local installer without a clone.
@@ -88,24 +88,8 @@ if errorlevel 1 (
     exit /b %ERRORLEVEL%
 )
 
-set "CLONE=%CONFIG_DIR%\pa3-src"
-if not defined SOURCE (
-    %PY% -c "import sys,os;sys.path.insert(0,os.path.join(r'%~dp0'));from pa import config;print(config.DEFAULTS['install']['source'])" 2>nul > "%TEMP%\pa3src.txt"
-    set /p SOURCE=<"%TEMP%\pa3src.txt"
-    del "%TEMP%\pa3src.txt" 2>nul
-    if not defined SOURCE set "SOURCE=https://github.com/Druthulu/ProjectArchitect.git"
-)
-
-if exist "%CLONE%\.git" (
-    git -C "%CLONE%" fetch --quiet >nul 2>nul
-    git -C "%CLONE%" pull --ff-only >nul 2>nul
-) else (
-    git clone -c core.autocrlf=false "%SOURCE%" "%CLONE%" >nul 2>nul
-)
-
-if exist "%CLONE%\project-architect-3.0\pa_install.py" (
-    %PY% "%CLONE%\project-architect-3.0\pa_install.py" --root %*
-) else (
-    %PY% "%~dp0pa_install.py" --root --no-clone %*
-)
+rem 3.36: this script's own installer (the one just downloaded) clones PA3's source, or puts a clone's
+rem origin back and fetches it, checks the newest release's signature and installs exactly that release;
+rem nothing from the clone runs first
+%PY% "%~dp0pa_install.py" --root %*
 exit /b %ERRORLEVEL%

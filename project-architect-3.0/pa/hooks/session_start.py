@@ -154,7 +154,8 @@ def run(inp, cfg):
         # 3.30.2: `offline` when its fetch got no answer: still an answer, and the mod tells Claude once
         try:
             from .. import health
-            _start_checked(mod_root, sid, health.run_running(mod_root), state="offline" if _CHECK["offline"] else "done")
+            _start_checked(mod_root, sid, health.run_running(mod_root), state="offline" if _CHECK["offline"] else "done",
+                           refused=_CHECK.get("refused") or "")
         except Exception as exc:
             log.log("start_check_failed", session_id=sid, error=str(exc)[:200])
     if source == "startup" and not agent_of(inp):
@@ -932,14 +933,21 @@ def _fetch_clone(clone, wait_s):
     3.32.5: the fetch was killed at 8 s and its download thrown away, so a clone that fetches slowly never caught
     up: WSL's, fetching over ``/mnt/z``, sat on 3.30.7 from 2026-10-30, every start "offline"."""
     import subprocess
+    from .. import release
+    ok, why = release.origin_ok(clone)     # 3.36: the clone fetches only from PA3's source
+    if not ok:
+        _CHECK["refused"] = why
+        return False
     kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
               "close_fds": True}
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     else:
         kwargs["start_new_session"] = True
-    try:
-        proc = subprocess.Popen(["git", "-C", clone, "fetch", "--quiet"], **kwargs)   # noqa: S603 - fixed argv
+    try:   # 3.36: the release tags (public main also carries unsigned bench commits)
+        proc = subprocess.Popen(["git", "-C", clone, "fetch", "--quiet", "--prune", "--prune-tags", "--tags", "--force",
+                                 "origin"],
+                                **kwargs)   # noqa: S603 - fixed argv
     except OSError:
         return False
     try:
@@ -957,6 +965,8 @@ def _update_check(inp, cfg, fresh_s=0):
     a stamp that says offline stays offline (the mod says so once until a fetch works again).
     """
     _CHECK["offline"] = False
+    _CHECK["refused"] = ""      # 3.36: the source or its newest release failed its check (why)
+    _CHECK["target"] = ""       # 3.36: the newest checked release's commit
     if not _check_due(inp):
         return None
 
@@ -979,6 +989,9 @@ def _update_check(inp, cfg, fresh_s=0):
         if last.get("status") == "offline":
             _CHECK["offline"] = True
             return None
+        if last.get("status") == "refused":
+            _CHECK["refused"] = str(last.get("why") or "PA3's update source failed its check")
+            return None
         now = last_at    # the stamp below keeps the last fetch's time
         fetched = True
     else:
@@ -987,10 +1000,25 @@ def _update_check(inp, cfg, fresh_s=0):
         # 3.32.5: still fetching, in the background: no answer yet, which is not offline; the next check reads it
         _write_stamp(stamp_path, {"checked_at": now, "status": "fetching"})
         return None
+    if not fetched and _CHECK["refused"]:
+        _write_stamp(stamp_path, {"checked_at": now, "status": "refused", "why": _CHECK["refused"]})
+        return None
     if not fetched:
         _write_stamp(stamp_path, {"checked_at": now, "status": "offline"})
         _CHECK["offline"] = True
         return None
+    # 3.36: the newest release tag, signed by a pinned key, or nothing (never main's tip, never an older tag)
+    from .. import release
+    rel = release.newest(clone)
+    if rel.get("refused"):
+        _CHECK["refused"] = rel["refused"]
+        _write_stamp(stamp_path, {"checked_at": now, "status": "refused", "why": rel["refused"]})
+        return None
+    target = rel.get("commit") or ""
+    if not target:
+        _write_stamp(stamp_path, {"checked_at": now, "status": "ok", "remote_version": ""})
+        return None
+    _CHECK["target"] = target
 
     # installed hash, package tree and version from VERSION git:/tree:/version: lines
     version_path = os.path.join(pa3_dir, "VERSION")
@@ -1014,17 +1042,17 @@ def _update_check(inp, cfg, fresh_s=0):
     if tree:
         try:
             r = subprocess.run(
-                ["git", "-C", clone, "rev-parse", "@{u}:project-architect-3.0"],
+                ["git", "-C", clone, "rev-parse", "%s:project-architect-3.0" % target],
                 capture_output=True, text=True, timeout=5)
             remote_tree = r.stdout.strip() if r.returncode == 0 else ""
         except (OSError, subprocess.SubprocessError):
             remote_tree = ""
-    # remote package version (I11): the clone's project-architect-3.0/VERSION where the tree id comes from
+    # remote package version (I11): the release's project-architect-3.0/VERSION where the tree id comes from
     # (3.24 T4 / I48: read with or without tree:, since it alone decides the offer)
     remote_version = ""
     try:
         r = subprocess.run(
-            ["git", "-C", clone, "show", "@{u}:project-architect-3.0/VERSION"],
+            ["git", "-C", clone, "show", "%s:project-architect-3.0/VERSION" % target],
             capture_output=True, text=True, timeout=5)
         if r.returncode == 0:
             from .. import parse_version
@@ -1036,7 +1064,7 @@ def _update_check(inp, cfg, fresh_s=0):
     # behind count
     try:
         r = subprocess.run(
-            ["git", "-C", clone, "rev-list", "--count", "HEAD..@{u}"] + scope,
+            ["git", "-C", clone, "rev-list", "--count", "HEAD..%s" % target] + scope,
             capture_output=True, text=True, timeout=5)
         behind = int(r.stdout.strip()) if r.returncode == 0 else 0
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -1045,7 +1073,7 @@ def _update_check(inp, cfg, fresh_s=0):
     # first three subject lines of the remote commits
     try:
         r = subprocess.run(
-            ["git", "-C", clone, "log", "--format=%s", "-3", "HEAD..@{u}"] + scope,
+            ["git", "-C", clone, "log", "--format=%s", "-3", "HEAD..%s" % target] + scope,
             capture_output=True, text=True, timeout=5)
         subjects = [s.strip() for s in r.stdout.strip().split("\n")
                     if s.strip()][:3]
@@ -1064,7 +1092,7 @@ def _update_check(inp, cfg, fresh_s=0):
     # remote HEAD
     try:
         r = subprocess.run(
-            ["git", "-C", clone, "rev-parse", "--short", "@{u}"],
+            ["git", "-C", clone, "rev-parse", "--short", target],
             capture_output=True, text=True, timeout=5)
         remote_head = r.stdout.strip() if r.returncode == 0 else "unknown"
     except (OSError, subprocess.SubprocessError):
@@ -1081,7 +1109,7 @@ def _update_check(inp, cfg, fresh_s=0):
     root = find_project_root((inp or {}).get("cwd"))
     steps = _update_steps(clone, root, _upgrade_mode(root))
 
-    # I48 (3.24 T4): a root takes only released code. The clone's @{u} package VERSION above the
+    # I48 (3.24 T4): a root takes only released code. The newest signed release's package VERSION above the
     # installed version: offers; a changed tree alone (a release candidate, an unreleased package
     # commit, bench results) or a clone below the root never offers. Was: tree or version changed.
     if not _version_above(remote_version, inst_version):
@@ -1111,7 +1139,10 @@ def check_main(argv):
     line = _update_check({"source": "startup", "cwd": root}, _config.load(),
                          fresh_s=0 if now_flag else MOD_FETCH_FRESH_S)
     if not line:
-        if _CHECK["offline"]:   # 3.32.5: the source did not answer: the mod says so, with the manual update's command
+        if _CHECK.get("refused"):   # 3.36: the source or its newest release failed its check: never installed
+            from .. import release
+            print(_json.dumps({"refused": _CHECK["refused"], "reinstall": release.REINSTALL}))
+        elif _CHECK["offline"]:   # 3.32.5: the source did not answer: the mod says so, with the manual update's command
             print(_json.dumps({"offline": True}))
         return 0
     stamp = fsutil.read_json(os.path.join(paths.install_dir(), "update.json"), None)
@@ -1120,7 +1151,8 @@ def check_main(argv):
         return 0
     changes = ""
     try:
-        r = subprocess.run(["git", "-C", paths.package_clone_dir(), "show", "@{u}:project-architect-3.0/CHANGES.md"],
+        r = subprocess.run(["git", "-C", paths.package_clone_dir(), "show",
+                            "%s:project-architect-3.0/CHANGES.md" % (_CHECK.get("target") or "HEAD")],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
         changes = r.stdout or ""
     except (OSError, subprocess.SubprocessError):
@@ -1186,14 +1218,17 @@ def _auto_run(root, sid, line):
             % (what, health.RELOAD))
 
 
-def _start_checked(root, sid, update_running, state="done"):
+def _start_checked(root, sid, update_running, state="done", refused=""):
     """3.29.1 T8: ``.run/mod/start-check.json``: this session start's update check has answered, and whether an
     update run is going (``{"session", "at" (s), "update", "state"}``). The mod holds every piece of work until it
     reads this for its own start (or its wait ends), then none while an update runs or until the restart loads it.
-    3.29.2: ``state: "checking"`` is written as the check begins (the statusline says so; the mod still waits)."""
+    3.29.2: ``state: "checking"`` is written as the check begins (the statusline says so; the mod still waits).
+    3.36: ``refused`` (why) when the source or its newest release failed the signature check (the mod says so)."""
     import time as _time
-    _write_mod_json(root, "start-check.json",
-                    {"session": sid, "at": _time.time(), "update": bool(update_running), "state": state})
+    doc = {"session": sid, "at": _time.time(), "update": bool(update_running), "state": state}
+    if refused:
+        doc["refused"] = refused
+    _write_mod_json(root, "start-check.json", doc)
 
 
 def _write_mod_json(root, name, doc):
@@ -1296,8 +1331,12 @@ def _update_steps(clone, root, mode):
         return _project_steps(clone, root, mode)
     clone_fwd = clone.replace("\\", "/")
     inst = _installer(clone)
-    return ("Say `update pa3` to run `git -C %s pull --ff-only` and `%s --root --yes`, "
-            "then restart." % (_word(clone_fwd), inst))
+    import sys as _sys
+    py = _sys.executable.replace("\\", "/")
+    ledger = "%s/pa_ledger.py" % paths.install_dir().replace("\\", "/")
+    # 3.36: the installed copy checks the signed release first (was `git pull --ff-only`)
+    return ("Say `update pa3` to run `%s %s release move %s` and `%s --root --yes`, "
+            "then restart." % (_word(py), _word(ledger), _word(clone_fwd), inst))
 
 
 def _record_behind(inp, cfg):
@@ -1305,8 +1344,8 @@ def _record_behind(inp, cfg):
 
     When ``_check_due`` (startup; resume in a ``mod: on`` project), main session, governed root
     with ``.claude/pa3-managed.json`` only. Behind: no record hash, or the record is an ancestor of it.
-    I48 (3.24 T4): offered only when the installed VERSION ``tree:`` equals the clone's ``@{u}``
-    package tree (a released root); a release candidate or a clone below the root is silent."""
+    I48 (3.24 T4): offered only when the installed VERSION ``tree:`` equals the newest signed release's package
+    tree (a released root; 3.36: was the clone's ``@{u}``); a release candidate or a clone below the root is silent."""
     if not _check_due(inp):
         return None
     root = find_project_root((inp or {}).get("cwd"))
@@ -1334,8 +1373,12 @@ def _record_behind(inp, cfg):
     if not inst or not tree or not os.path.isdir(clone):
         return None
     import subprocess
+    from .. import release
+    rel = release.newest(clone)
+    if not rel.get("commit"):
+        return None
     try:
-        r = subprocess.run(["git", "-C", clone, "rev-parse", "@{u}:project-architect-3.0"],
+        r = subprocess.run(["git", "-C", clone, "rev-parse", "%s:project-architect-3.0" % rel["commit"]],
                            capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return None

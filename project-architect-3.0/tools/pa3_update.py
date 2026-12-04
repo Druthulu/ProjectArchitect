@@ -2,7 +2,9 @@
 """pa3_update.py -- `update pa3` as one allow-listed command (3.10 T20).
 
 (no args)   run, in order, from the project root, stopping at the first failure:
-            1/3 `git -C <clone> pull --ff-only`
+            1/3 `<py> <pa3>/pa_ledger.py release move <clone>` (3.36: was `git pull --ff-only`): the installed
+                copy fetches the clone's tags, checks the newest release's signature against PA3's pinned keys
+                and checks out exactly that tag; a wrong origin or a release that does not verify stops here
             2/3 `<py> <clone>/project-architect-3.0/pa_install.py --root --yes`
             3/3 `<py> <clone>/project-architect-3.0/pa_install.py --project <root> --yes`
 --dry-run   print the three steps, run nothing
@@ -116,12 +118,13 @@ def python_for(root):
     return _fwd(py or sys.executable)
 
 
-def steps(root, config_dir=None):
-    """The three commands (argv lists) in order."""
+def steps(root, config_dir=None, pa3_dir=None):
+    """The three commands (argv lists) in order. 3.36: step 1 is the installed copy's release check (pa.release),
+    the code already trusted, never the fetched clone's."""
     clone = _fwd(clone_dir(config_dir))
     py = python_for(root)
     inst = "%s/project-architect-3.0/pa_install.py" % clone
-    return [["git", "-C", clone, "pull", "--ff-only"],
+    return [[py, "%s/pa_ledger.py" % _fwd(pa3_dir or install_dir()), "release", "move", clone],
             [py, inst, "--root", "--yes"],
             [py, inst, "--project", _fwd(root), "--yes"]]
 
@@ -165,14 +168,16 @@ LOCK_STALE_S = 20 * 60
 
 
 def _record(root):
-    """The project record's phase and git (``.claude/pa3-managed.json``), for "from X to Y"."""
+    """The project record's version and git (``.claude/pa3-managed.json``), for "from X to Y". 3.36.2: the installed
+    package's version (``upstream_version``) first; ``phase`` is the changelog's newest heading, "3.36" under 3.36.1,
+    and the mod compares this with the installed VERSION."""
     try:
         with open(os.path.join(root, ".claude", "pa3-managed.json"), encoding="utf-8") as fh:
             rec = json.load(fh)
     except (OSError, ValueError):
         rec = None
     rec = rec if isinstance(rec, dict) else {}
-    return {"phase": str(rec.get("phase") or rec.get("upstream_version") or ""), "git": str(rec.get("git") or "")}
+    return {"phase": str(rec.get("upstream_version") or rec.get("phase") or ""), "git": str(rec.get("git") or "")}
 
 
 def _take_lock(lock):
@@ -285,7 +290,7 @@ def _detach(root, run_dir, lock, repair):
 
 
 def main(argv=None, root=None, config_dir=None, pa3_dir=None):
-    ap = argparse.ArgumentParser(prog="pa3_update", description="update pa3: pull, root, project")
+    ap = argparse.ArgumentParser(prog="pa3_update", description="update pa3: the signed release, root, project")
     ap.add_argument("--dry-run", action="store_true", help="print the three steps, run nothing")
     ap.add_argument("--repair", action="store_true",
                     help="reinstall the installed release from its VERSION source: (no pull, root step only)")
@@ -305,7 +310,7 @@ def main(argv=None, root=None, config_dir=None, pa3_dir=None):
     else:
         why = None if os.path.isdir(clone) else (
             "pa3_update: no package clone at %s; run install.cmd / install.sh once" % _fwd(clone))
-        cmds = steps(root, config_dir)
+        cmds = steps(root, config_dir, pa3_dir)
     if why:
         print(why)
         if not args.dry_run and not args.detach:

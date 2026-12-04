@@ -99,7 +99,7 @@ import {
   genNotice, genStartOf, newGenStart, phaseEndsOf, renewalNotice, type UpdateAsk, updateNotice, updateOf, UPDATE_OPTIONS,
   archiveLines, bandLine, batchDoneNotice, batchOf, CHAIN_STEPS, closeNotice, driveOf, extHealthNotice, extHealthOf, extReviewLine, genEndOf, keepSummary, planPhase, closedLine, recalcSessions, summariesOf, planCounts, withDrive, withPhaseSid,
   BANK_MARKER, BANK_OPTIONS, bankNotice, bankQuestion, generalizableCount, SET_BACK, setAsideOf,
-  loadedNotice, olderRunWork, RUN_REVIEW_MARKER, runReviewNotice, CATCH_UP_V, CARD_MERGE_FILE, CARD_MERGE_SEEN, cardMergeOf, mergeSeenOf, mergeSeenText, unseenMerge, openPhaseOf, finishedTaskDirs, CATCH_UP_QUESTION, CATCH_UP_OPTIONS, catchUpNotice, mergeNotice, CLEANUP_ASK, CLEANUP_LIST, CLEANUP_OPTIONS, cleanupQuestion, START_CHECK, startCheckOffline, startCheckState, offlineNotice, manualUpdate, UPDATE_ENV, updateFailedNotice, pausedDoneNotice, pausedHandbackNotice, pausedNotice, markerOf, modFilesKey, RELOAD_NOTICE, RELOAD_WAIT_MS, AHEAD_CHECK_MS, RELEASE_ASK_AGAIN_MS, RELEASE_CHECK_MS, RELEASE_MARKER, releaseNotice, releaseOf, RELEASE_OPTIONS, releaseQuestion, runRunning, runToReport, UPDATE_LOG, UPDATE_MARKER, updateDoneNotice, updateFact, updateOutcome, updateSeenOf,
+  loadedNotice, olderRunWork, RUN_REVIEW_MARKER, runReviewNotice, CATCH_UP_V, CARD_MERGE_FILE, CARD_MERGE_SEEN, cardMergeOf, mergeSeenOf, mergeSeenText, unseenMerge, openPhaseOf, finishedTaskDirs, CATCH_UP_QUESTION, CATCH_UP_OPTIONS, catchUpNotice, mergeNotice, CLEANUP_ASK, CLEANUP_LIST, CLEANUP_OPTIONS, cleanupQuestion, START_CHECK, startCheckOffline, startCheckRefused, startCheckState, offlineNotice, refusedNotice, REINSTALL_STEP, manualUpdate, UPDATE_ENV, updateFailedNotice, pausedDoneNotice, pausedHandbackNotice, pausedNotice, markerOf, modFilesKey, RELOAD_NOTICE, RELOAD_WAIT_MS, AHEAD_CHECK_MS, RELEASE_ASK_AGAIN_MS, RELEASE_CHECK_MS, RELEASE_MARKER, releaseNotice, releaseOf, RELEASE_OPTIONS, releaseQuestion, runRunning, runToReport, UPDATE_LOG, UPDATE_MARKER, updateDoneNotice, updateFact, updateOutcome, updateSeenOf,
   UPGRADE_MD, upgradeLeftNotice, upgradeOf, UPGRADE_ROUNDS, FORWARD_TTL_MS, SHELLS_FILE, shellNotice, shellsOf, shellsOut, waitingShell,
   GATE_CHECK, GATE_FAILED, GATE_LOADING, GATE_RUN, GATE_STALE, gateWaitReply,
   noVerdict, SPAWN_RETRIES, SPAWN_RETRY_MS, spawnRetryOf,
@@ -283,6 +283,7 @@ let bankDue: { all: number; current: number } | null = null // 3.30: the one-tim
 let releaseCheckedAt = 0 // 3.28.1 T14: the release check's last run (ms; 3.35.2: every 15 min); 0 until the first tick
 let releaseAskedAt = 0 // 3.35.2: when this process last asked the release picker (`upgrade: ask` only)
 let checkOfflineTold = false // 3.35.2: the release check's offline line, once until a check gets an answer
+let refusedTold = '' // 3.36: the refused update's reason Claude was told ('' none)
 let modLoaded = '' // 3.28.2 T17: the PA3 release this process loaded (3.30.2: its own code's BUILD; a checkout reads VERSION)
 let modGit = '' // 3.30.2: the commit this process's code was installed from (BUILD.git); '' in a checkout
 let offlineToldSid = '' // 3.30.2: the session start whose timed-out update check Claude was told about
@@ -1005,12 +1006,35 @@ export function armAutopilot(on: On): void {
           const machineText = (await $.fs.read(`${pa3}/VERSION`).catch(() => null)) ?? ''
           const machine = machineText.split(/\r?\n/)[0]?.replace(/^version:/, '').trim() ?? ''
           const rec = objectOf((await $.fs.read(`${root}/.claude/pa3-managed.json`).catch(() => null)) ?? '')
-          const projV = strOf(rec?.['phase'])
+          // 3.36.2 (bfm 2026-12-04): the installed package's version, not `phase` (the changelog's newest heading):
+          // 3.36.1 had none of its own, so the record said 3.36 and this check reinstalled 3.36.1 every minute
+          const projV = strOf(rec?.['upstream_version']) || strOf(rec?.['phase'])
           const projGit = strOf(rec?.['git'])
           const machineGit = gitOfVersion(machineText)
           const ahead = machine !== '' && projV !== '' && versionAtLeast(machine, projV) === true &&
             (machine !== projV || (machineGit !== '' && projGit !== '' && !sameCommit(machineGit, projGit)))
           return ahead ? { version: machine, from: projV } : { version: '', from: projV }
+        }
+        // 3.36: an update refused (pa.release: a wrong source, or a newest release that does not verify): Claude is told
+        // once per reason; the release marker's `refused` is the statusline's red line (a failed install's marker is
+        // kept); nothing was installed, so no work is held. `clear` (a check that answered without it) ends the line.
+        const sayRefused = async (why: string, reinstall: string, clear: boolean): Promise<void> => {
+          const relM = objectOf((await $.fs.read(`${root}/${RELEASE_MARKER}`).catch(() => null)) ?? '')
+          if (why === '') {
+            if (clear && relM?.['state'] === 'refused') {
+              refusedTold = ''
+              await $.fs.write(`${root}/${RELEASE_MARKER}`, '{}\n').catch(quiet)
+            }
+            return
+          }
+          if (relM?.['state'] !== 'failed' && (relM?.['state'] !== 'refused' || relM['why'] !== why)) {
+            await $.fs.write(`${root}/${RELEASE_MARKER}`, `${JSON.stringify({ state: 'refused', why })}\n`).catch(quiet)
+          }
+          if (refusedTold !== why) {
+            refusedTold = why
+            await journal('mod', 'decision', {}, `PA3 update refused: ${why}. Nothing was installed.`)
+            await notice(refusedNotice(why, reinstall || REINSTALL_STEP))
+          }
         }
         const um = markerOf(await $.fs.read(`${root}/${UPDATE_MARKER}`).catch(() => null))
         if (um !== null && runToReport(um, updateSeenOf(s), now)) {
@@ -1171,6 +1195,9 @@ export function armAutopilot(on: On): void {
           } else if (!offline && r.exitCode === 0) {
             checkOfflineTold = false
           }
+          // 3.36: a refused source or release (pa.release): told once per reason, the statusline's red line; nothing
+          // was installed, so no work is held. A check that answers without it ends the line.
+          await sayRefused(strOf(found?.['refused']), strOf(found?.['reinstall']), r.exitCode === 0 && !offline)
           // 3.32.5: a release asked about is asked again until it is installed: after "Not now" (later), and after an
           // install that did not take (done, the same version still newer than the installed one). 3.35.2: under
           // `upgrade: ask` RELEASE_ASK_AGAIN_MS after its picker (the check runs every 15 minutes now); under `auto` only a
@@ -2655,6 +2682,11 @@ ${REPLAN_NOTICE}`)
         if (offlineToldSid !== sidNow && startCheckOffline(checkText, sidNow, startAt)) {
           offlineToldSid = sidNow
           await notice(offlineNotice(manualUpdate(python))) // 3.32.5: with the command for a manual update
+        }
+        // 3.36: this start's check refused the source or its newest release: said once (sayRefused)
+        const startRefused = startCheckRefused(checkText, sidNow, startAt)
+        if (startRefused !== '') {
+          await sayRefused(startRefused, '', false)
         }
         const runNow = markerOf(await $.fs.read(`${root}/${UPDATE_MARKER}`).catch(() => null))
         // 3.32.5: a failed update (the release marker's `failed`) holds work until PA3 is updated, or for this session

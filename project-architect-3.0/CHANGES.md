@@ -2,6 +2,23 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.36.2 — A project no longer reinstalls the update it has
+
+- After an update, a project could install the same release again every minute and say so each time; it now
+  compares the version it actually installed.
+
+## 3.36 — Signed and scanned releases
+
+- Every PA3 release is now signed. Before an update installs, PA3 checks its signature against the two signing keys
+  built into PA3. A release that does not pass, or a PA3 copy that fetches from anywhere but PA3's own repository, is
+  refused: nothing changes, work goes on, and Claude says how to fix it (download PA3 again and run its installer).
+- Every release is scanned on VirusTotal before it is published, and the release carries the result.
+- Updates install the newest release, never anything in between.
+- The installer scripts (`install.cmd`, `install.sh`) now run the installer you downloaded, which checks the release
+  it installs.
+- The offline line says PA3 checks again in 15 minutes (it still said 8 hours).
+- `install.source` in `.claude/pa.json` is no longer used; an update removes it.
+
 ## 3.35.3 — Every open project notices a newer PA3
 
 - An open project now notices within a minute when another project on the machine has installed a newer PA3, also
