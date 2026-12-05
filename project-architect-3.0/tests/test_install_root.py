@@ -43,6 +43,7 @@ PA_EVENTS = {
     "StopFailure": "stop_failure",
     "Notification": "notification",
     "PostModelSwitch": "model_switch",
+    "PreCompact": "pre_compact",  # 3.36.6 (GitHub #28)
     "SessionEnd": "session_end",
 }
 
@@ -210,7 +211,7 @@ class RootWindowsTest(unittest.TestCase):
         self.assertNotIn("ctx_guard", json.dumps(self.merged))
         self.assertIn("- hook PostToolUse:", self.out)
 
-    def test_eleven_pa_hook_events(self):
+    def test_twelve_pa_hook_events(self):
         self.assertEqual(sorted(self.merged["hooks"]), sorted(PA_EVENTS))
         for event, action in sorted(PA_EVENTS.items()):
             entries = hook_entries(self.merged, event)
@@ -299,11 +300,11 @@ class RootWindowsTest(unittest.TestCase):
             text = fh.read()
         from pa import __version__
         self.assertIn("version: %s" % __version__, text)
-        self.assertEqual(text.splitlines()[0], "version: 3.36.5")  # I11
+        self.assertEqual(text.splitlines()[0], "version: 3.36.6")  # I11
         self.assertRegex(text, r"git: [0-9a-f]{6,40}")
 
     def test_version_parse_forms_and_fallback(self):
-        """I11: ``pa.__version__`` reads a bare or ``version:`` first line, else ``3.36.5``."""
+        """I11: ``pa.__version__`` reads a bare or ``version:`` first line, else ``3.36.6``."""
         import pa
         self.assertEqual(pa.parse_version("3.11\n"), "3.11")
         self.assertEqual(pa.parse_version("version: 3.12\ngit: abc\n"), "3.12")
@@ -326,8 +327,8 @@ class RootWindowsTest(unittest.TestCase):
                                   text=True, check=True).stdout.strip()
         self.assertEqual(ver("3.12\n"), "3.12")
         self.assertEqual(ver("version: 3.15.3\ngit: abc\n"), "3.15.3")
-        self.assertEqual(ver(None), "3.36.5")
-        self.assertEqual(ver("garbage: x\n"), "3.36.5")
+        self.assertEqual(ver(None), "3.36.6")
+        self.assertEqual(ver("garbage: x\n"), "3.36.6")
 
     def test_ledger_has_every_table(self):
         conn = db.connect(os.path.join(self.ledger, "ledger.sqlite"), create=False)
@@ -798,7 +799,7 @@ class RootWslTest(unittest.TestCase):
         commands = [e["command"] for event in PA_EVENTS
                     for _m, e in hook_entries(self.merged, event)]
         commands.append(self.merged["statusLine"]["command"])
-        self.assertEqual(len(commands), 12)
+        self.assertEqual(len(commands), 13)
         for cmd in commands:
             self.assertTrue(cmd.startswith('"/usr/bin/python3" -I -X utf8 '), cmd)
             self.assertNotIn("\\", cmd)
@@ -966,7 +967,7 @@ class SettingsMergeTest(unittest.TestCase):
     def test_empty_settings_gain_every_key(self):
         merged, report = sm.merge({}, self.snippet)
         self.assertEqual(sorted(merged), sorted(self.snippet))
-        self.assertEqual(len(report["hooks_added"]), 11)
+        self.assertEqual(len(report["hooks_added"]), 12)   # 3.36.6: PreCompact
         self.assertEqual(report["statusline_old"], None)
 
     def test_merge_is_a_fixed_point(self):
@@ -1020,13 +1021,13 @@ class SettingsMergeTest(unittest.TestCase):
 
     def test_commands_split_right_with_spaces_in_both_paths(self):
         """3.33.4 (GitHub #23): a profile path with a space and a non-ASCII letter; a shell reads the interpreter and
-        the script as one word each, in all 11 hook commands and the statusline."""
+        the script as one word each, in all 12 hook commands and the statusline."""
         import shlex
         py, pa3 = "C:/Users/Jéan Dupont/AppData/Local/Programs/Python/Python314/python.exe", "C:/Users/Jéan Dupont/.claude/pa3"
         snippet = sm.fill(sm.load_snippet(), py, pa3)
         commands = [h["command"] for entries in snippet["hooks"].values() for e in entries for h in e["hooks"]]
         commands.append(snippet["statusLine"]["command"])
-        self.assertEqual(len(commands), 12)
+        self.assertEqual(len(commands), 13)
         for cmd in commands:
             words = shlex.split(cmd)
             self.assertEqual(words[:4], [py, "-I", "-X", "utf8"], cmd)

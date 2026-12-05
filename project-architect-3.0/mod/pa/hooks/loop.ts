@@ -232,6 +232,23 @@ export function desktopText(root: string, terminalLive: boolean): string {
 export const SECOND_WINDOW_TEXT = '**Project Architect runs in one window per project, and this project is already open in ' +
   'another window.**\n\nClose this window and continue working in that one.'
 
+/** 3.36.6 (GitHub #28): the wiki page on running PA3 with a Team or Enterprise login or managed settings. */
+export const TEAM_PAGE = 'https://github.com/Druthulu/ProjectArchitect/wiki/Team-and-Enterprise'
+
+/** 3.36.6 (GitHub #28): the answer to every message where Claude Code's built-in guard passes over PA3's mods: PA3's
+ * mods are installed as the person's, not the organization's (refusalOf's settings-read probe). */
+export const GUARD_TEXT = '**Project Architect can\'t run here: Claude Code\'s built-in guard (`cc-plugin-sec-default`) ' +
+  'skips hooks PA3 needs.**\n\nThe guard loads on a Team or Enterprise login and on a computer with managed settings. ' +
+  'There, PA3 runs only when your admin installs its two mods as your organization\'s. Without that it can\'t refuse ' +
+  'compaction, keep the main session small or pick up after `/clear`. The steps for your admin:\n\n' + TEAM_PAGE +
+  '\n\nPA3 does nothing until then. Once your admin has made the change, start Claude Code again (`/exit`, then `claude`).'
+
+/** 3.36.6: the answer to every message where the organization's managed settings set `allowManagedHooksOnly`. */
+export const HOOKS_ONLY_TEXT = '**Project Architect can\'t run here: your organization\'s managed settings turn on ' +
+  '`allowManagedHooksOnly`.**\n\nThat setting stops the hooks in your own settings file, and PA3 needs them: its ' +
+  'session start, its updates and its checks run there. PA3 does not support it:\n\n' + TEAM_PAGE +
+  '\n\nPA3 does nothing while it is on.'
+
 /** 3.28.1 T15: background shells (Bash `run_in_background`), recorded by pa-watch per agent in
  * `.run/mod/<sid>/shells.json` (`{ <agentId>: Shell[] }`) from start to completion notice; `exit` set when it ended badly. */
 export const SHELLS_FILE = 'shells.json'

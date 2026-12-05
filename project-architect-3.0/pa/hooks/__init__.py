@@ -35,7 +35,7 @@ import time
 
 EVENTS = ("session_start", "user_prompt_submit", "pre_tool_use", "post_tool_use",
           "subagent_start", "subagent_stop", "stop", "stop_failure", "notification",
-          "model_switch", "session_end", "permission_request")
+          "model_switch", "session_end", "permission_request", "pre_compact")
 
 # Watchdog budgets: comfortably under each hook's settings.json timeout (design
 # A.3) so a wedged call exits 0 on its own instead of being killed by the harness.
@@ -45,7 +45,7 @@ BUDGET_MS = {
     "session_start": 12000, "user_prompt_submit": 4000, "pre_tool_use": 4000,
     "post_tool_use": 4000, "subagent_start": 4000, "subagent_stop": 18000,
     "stop": 8000, "stop_failure": 4000, "notification": 4000, "model_switch": 4000,
-    "session_end": 18000, "permission_request": 170000,
+    "session_end": 18000, "permission_request": 170000, "pre_compact": 4000,
 }
 
 _PROJECT_ROOTS = {}

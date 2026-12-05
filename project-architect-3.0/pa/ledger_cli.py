@@ -44,7 +44,7 @@ from . import transcript
 
 PRICING_URL = "https://platform.claude.com/docs/en/about-claude/pricing"
 
-# the 11 hook events the installer writes (design doc A.3) -> pa.hooks module
+# the 12 hook events the installer writes (design doc A.3) -> pa.hooks module; 3.36.6: PreCompact (GitHub #28)
 HOOK_EVENTS = (
     ("SessionStart", "session_start"),
     ("UserPromptSubmit", "user_prompt_submit"),
@@ -56,6 +56,7 @@ HOOK_EVENTS = (
     ("StopFailure", "stop_failure"),
     ("Notification", "notification"),
     ("PostModelSwitch", "model_switch"),
+    ("PreCompact", "pre_compact"),
     ("SessionEnd", "session_end"),
 )
 

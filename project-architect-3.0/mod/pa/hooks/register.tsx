@@ -45,7 +45,7 @@ import {
   modelName, switchHeldLines,
 } from './feed'
 import { driveOf, EXT_SEEN, EXT_STATUS, extAt, externalReminder, INTAKE_WAITS, intakeDue, LOOP_FILE, loopAgentIds, nextIdOf, ownsLoop, parseLoop, planPhase, projectName, queuedTo, RESTART_LINE, sessionTitle, setupNotice, SHELLS_FILE, shellsOf, shellsOut, statusWord, talkLine } from './loop'
-import { desktopText, expertsOf, JOURNAL_ROLLUP_MS, ownerLive, ownerProcOf, PARENTS_FILE, parentsOf, redirectOf, SECOND_WINDOW_TEXT, taskChild, withParents } from './loop'
+import { desktopText, expertsOf, GUARD_TEXT, HOOKS_ONLY_TEXT, JOURNAL_ROLLUP_MS, ownerLive, ownerProcOf, PARENTS_FILE, parentsOf, redirectOf, SECOND_WINDOW_TEXT, taskChild, withParents } from './loop'
 import {
   answerLine, APPROVED, askBody, decisionLine, dialogCopy, DIALOG_FILE, dialogJson, FALLBACK_OPTIONS, FALLBACK_QUESTION, fallbackLine, installs, isReplan,
   dialogKey, dropAgentDialogs, holdingAgent, learnedFile, PLAN_PANE, planBody, planFilePath, planLogLines, presentHold, slugArgv, slugFile, trialLine,
@@ -92,8 +92,12 @@ const feedRunsAtom = atom({ plugin: 'pa', key: 'feedRuns' } as const, [] as Feed
 // PostToolUse, PostToolUseFailure or PermissionDenied (or its agent's turn end); an open one holds every dialog of ours.
 const dialogsAtom = atom({ plugin: 'pa', key: 'dialogs' } as const, [] as string[])
 // 3.33.2 (GitHub #22): why this session does nothing: `desktop` (a Claude desktop app session), `second` (another
-// window's process owns the loop), '' none; every main-loop turn then answers the refusal (turn.step).
-const refuseAtom = atom({ plugin: 'pa', key: 'refuse' } as const, '' as '' | 'desktop' | 'second')
+// window's process owns the loop), '' none; every main-loop turn then answers the refusal (turn.step). 3.36.6 (GitHub
+// #28): `org` (Claude Code's built-in guard passes over this mod's hooks), `hooks` (managed `allowManagedHooksOnly`).
+type Refusal = '' | 'desktop' | 'second' | 'org' | 'hooks'
+const refuseAtom = atom({ plugin: 'pa', key: 'refuse' } as const, '' as Refusal)
+// 3.36.6 (GitHub #28): this plugin's own settings reads that reached its settings.read hook (refusalOf's probe).
+let settingsReadsSeen = 0
 // 3.33.2: this process's token (procOf), which autopilot.tsx writes as loop.json's `ownerProc`.
 const procAtom = atom({ plugin: 'pa', key: 'proc' } as const, '')
 // 3.33.2: a loop owner an older mod left in a desktop-app session (its transcript's entrypoint): not an owner.
@@ -173,13 +177,38 @@ async function procOf($: EngineInterface, sid: string): Promise<string> {
   return procTok
 }
 
+/** 3.36.6 (GitHub #28): Claude Code's built-in guard (`cc-plugin-sec-default`: a Team or Enterprise login, a computer
+ * with managed settings) passes over session.compact, settings.read and every classic hook for the mods a person
+ * installs; PA3 then can't refuse compaction, and its display trim runs on a model. `org` when this plugin's own read of
+ * the managed settings is answered without reaching its settings.read hook (the calling hook alone is skipped, so the
+ * hook sees it wherever the event reaches this mod); `hooks` when those settings set `allowManagedHooksOnly`, which
+ * stops PA3's own settings hooks. A read that fails, or a host without it, says nothing: ''. */
+async function guardOf($: EngineInterface): Promise<'' | 'org' | 'hooks'> {
+  const seen = settingsReadsSeen
+  let policy: unknown
+  try {
+    policy = await $.settings.read({ source: 'policy' })
+  } catch {
+    return ''
+  }
+  if (settingsReadsSeen === seen) {
+    return 'org'
+  }
+  const managed = typeof policy === 'object' && policy !== null ? policy as Record<string, unknown> : {}
+  return managed['allowManagedHooksOnly'] === true ? 'hooks' : ''
+}
+
 /** 3.33.2 (GitHub #22): why this session must do nothing: `desktop` in the Claude desktop app; `second` while another
  * process owns the loop with a live heartbeat. An older mod's owner (no `ownerProc`) in a desktop-app session is no
  * owner: its transcript's entrypoint says so (read once; unknown until classic.SessionStart names this transcript, so
  * the first message's check reads it). */
-async function refusalOf($: EngineInterface, root: string, sid: string, paText: string | null): Promise<'' | 'desktop' | 'second'> {
+async function refusalOf($: EngineInterface, root: string, sid: string, paText: string | null): Promise<Refusal> {
   if (((await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? '') === 'claude-desktop') {
     return 'desktop'
+  }
+  const guard = await guardOf($)
+  if (guard !== '') {
+    return guard
   }
   const proc = await procOf($, sid)
   await update($, procAtom, () => proc)
@@ -1949,8 +1978,11 @@ export const register: Register = (on, options) => {
   // The route (route.ts). Every prompt is accepted; its routing is recorded in the state and the tick acts on it.
   on('prompt.submit', async ($, e, next) => {
     // 3.33.2: a second window checks again at each message: the other window gone (closed, or its heartbeat stale), it
-    // arms and this message goes on as any (the autopilot arms on liftAtom). A desktop-app session never lifts.
-    if ((await read($, refuseAtom)) === 'second') {
+    // arms and this message goes on as any (the autopilot arms on liftAtom). A desktop-app session never lifts. 3.36.6:
+    // so does a guard refusal: the organization's managed settings may have changed (or the guard was seated only
+    // while the plan was not yet known, as it may be at a session's start).
+    const refusedNow = await read($, refuseAtom)
+    if (refusedNow === 'second' || refusedNow === 'org' || refusedNow === 'hooks') {
       const root = await $.session.root()
       const sid = await $.session.id()
       const f = rearm
@@ -2403,7 +2435,8 @@ export const register: Register = (on, options) => {
     if (refused !== '') {
       const root = await $.session.root()
       const live = ownerLive(parseLoop(await $.fs.read(`${root}/${LOOP_FILE}`).catch(() => null)), await $.clock.now())
-      const said = refused === 'desktop' ? desktopText(root, live) : SECOND_WINDOW_TEXT
+      const said = refused === 'desktop' ? desktopText(root, live)
+        : refused === 'org' ? GUARD_TEXT : refused === 'hooks' ? HOOKS_ONLY_TEXT : SECOND_WINDOW_TEXT
       yield { kind: 'text', index: 0, text: said }
       const none = { input_tokens: 1, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model: e.model }
       yield { kind: 'stop', stopReason: 'end_turn', usage: none }
@@ -2812,6 +2845,14 @@ export const register: Register = (on, options) => {
         planFilePath: e.detail?.planFilePath ?? null,
         hasPlan: e.type === 'plan_mode' ? e.detail?.hasPlan ?? null : null,
       })).catch(quiet)
+    }
+    return next(e)
+  })
+
+  // 3.36.6 (GitHub #28): guardOf's probe, a read this plugin made that reached it; every read passes on unchanged.
+  on('settings.read', async ($, e, next) => {
+    if (next.origin.plugin === $.plugin.name) {
+      settingsReadsSeen += 1
     }
     return next(e)
   })

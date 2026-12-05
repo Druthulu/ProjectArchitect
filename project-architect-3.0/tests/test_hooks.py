@@ -36,7 +36,7 @@ EVENT_MAP = {
     "PreToolUse": "pre_tool_use", "PostToolUse": "post_tool_use",
     "SubagentStart": "subagent_start", "SubagentStop": "subagent_stop",
     "Stop": "stop", "StopFailure": "stop_failure", "Notification": "notification",
-    "PostModelSwitch": "model_switch", "SessionEnd": "session_end",
+    "PostModelSwitch": "model_switch", "SessionEnd": "session_end", "PreCompact": "pre_compact",
 }
 PROBE1_SID = "a1b2c3d4-0000-4000-8000-00000000c0de"
 PROBE1_AGENT = "a5cf6117000000016"
@@ -1052,6 +1052,61 @@ class FollowTabTest(LedgerCase):
         for i in (1, 2, 3, 4):
             self.assertIn("line %d" % i, text)
         self.assertEqual(text.count("line "), 4)
+
+
+class PreCompactTest(LedgerCase):
+    """3.36.6 (GitHub #28): no compaction in a PA3 project with the mod on, whatever reaches Claude Code's own
+    compaction (`/compact`, auto-compact, a display trim nobody answered, an agent's); everywhere else it goes on."""
+
+    def set_mod(self, value):
+        doc = {"pa_version": "3.0.0", "project": "hooks-test"}
+        if value is not None:
+            doc["mod"] = value
+        with open(os.path.join(self.root, ".claude", "pa.json"), "w", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+
+    def test_mod_on_blocks_every_trigger_and_agents(self):
+        from pa.hooks import pre_compact
+
+        self.set_mod("on")
+        for inp in ({"trigger": "manual", "custom_instructions": "pa-trim {}"}, {"trigger": "auto"},
+                    {"trigger": "auto", "agent_id": "a1234567000000006"}):
+            with self.subTest(inp=inp):
+                out = self.run_hook("pre_compact", dict(inp, session_id="pc-1", cwd=self.root,
+                                                        hook_event_name="PreCompact"))
+                self.assertEqual(out, {"decision": "block", "reason": pre_compact.REASON})
+        self.assertIn("/exit, then claude", pre_compact.REASON)
+
+    def test_a_subfolder_of_the_project_blocks(self):
+        self.set_mod("on")
+        sub = os.path.join(self.root, "src", "deep")
+        os.makedirs(sub)
+        from pa.hooks import pre_compact
+
+        out = pre_compact.run({"session_id": "pc-2", "cwd": sub, "trigger": "manual"}, self.cfg)
+        self.assertEqual(out["decision"], "block")
+
+    def test_goes_on_where_the_mod_is_not_active(self):
+        from pa.hooks import pre_compact
+
+        for value in (None, "off"):
+            with self.subTest(mod=value):
+                self.set_mod(value)
+                self.assertIsNone(self.run_hook("pre_compact", {"session_id": "pc-3", "cwd": self.root,
+                                                                "trigger": "manual"}))
+        self.set_mod("on")
+        with mock.patch.dict(os.environ, {"PA_MOD_OFF": "1"}):
+            self.assertIsNone(pre_compact.run({"session_id": "pc-4", "cwd": self.root, "trigger": "auto"}, self.cfg))
+        with mock.patch.dict(os.environ, {"PA_MOD_OFF": "0"}):     # 0 is unset, as health.mod_on reads it
+            self.assertEqual(pre_compact.run({"session_id": "pc-5", "cwd": self.root, "trigger": "auto"},
+                                             self.cfg)["decision"], "block")
+        outside = os.path.join(self.dir, "elsewhere")
+        os.makedirs(outside)
+        self.assertIsNone(pre_compact.run({"session_id": "pc-6", "cwd": outside, "trigger": "manual"}, self.cfg))
+
+    def test_registered_with_a_budget(self):
+        self.assertIn("pre_compact", hooks.EVENTS)
+        self.assertLess(hooks.BUDGET_MS["pre_compact"], 5000)    # under the snippet's 5 s timeout
 
 
 class ModelMismatchTest(LedgerCase):
@@ -2555,6 +2610,23 @@ class EntryPointTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         with open(os.path.join(self.dir, "hooks.log"), encoding="utf-8") as fh:
             self.assertIn("hook_unknown_event", fh.read())
+
+    def test_pre_compact_block_is_printed_as_json(self):
+        """3.36.6 (GitHub #28): the real entry point prints the block Claude Code reads, and exits 0."""
+        root = os.path.join(self.dir, "proj")
+        os.makedirs(os.path.join(root, ".claude"))
+        with open(os.path.join(root, ".claude", "pa.json"), "w", encoding="utf-8") as fh:
+            json.dump({"mod": "on"}, fh)
+        payload = json.dumps({"session_id": "x", "hook_event_name": "PreCompact", "trigger": "manual",
+                              "custom_instructions": "", "cwd": root})
+        proc = self._run("pre_compact", payload)
+        self.assertEqual(proc.returncode, 0)
+        out = json.loads(proc.stdout.decode("utf-8"))
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("journal", out["reason"])
+        quiet = self._run("pre_compact", json.dumps({"session_id": "x", "hook_event_name": "PreCompact",
+                                                     "trigger": "manual", "cwd": self.dir}))
+        self.assertEqual((quiet.returncode, quiet.stdout), (0, b""))
 
     def test_pre_tool_use_denial_is_printed_as_json(self):
         root = os.path.join(self.dir, "proj")

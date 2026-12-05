@@ -1,6 +1,6 @@
 # Installing Project Architect 3.0
 
-Project Architect 3.0, version 3.36.5: PA 3.3 (the version is the phase that published it).
+Project Architect 3.0, version 3.36.6: PA 3.3 (the version is the phase that published it).
 
 PA 3.2 is one session: you open a bare `claude` and talk with Claude, your partner. When you
 approve a plan, the mod (a Claude Code plugin the installer sets up) runs its tasks inside that
@@ -15,6 +15,12 @@ these docs is the one a fact was checked on, not a supported range.
 counts). A session in the Claude desktop app does nothing: it answers every message with the two commands that open
 the project in a terminal. A second window on a project that is already open does nothing either, and says to close
 it and work in the first; once the first has closed, the second one takes over at its next message.
+
+**Team and Enterprise.** On a Team or Enterprise login, or a computer with managed settings, Claude Code's built-in
+guard (`cc-plugin-sec-default`) skips hooks PA3's mods need. There PA3 runs only when your admin installs its two mods
+as your organization's, with three keys in managed settings (the wiki's
+[Team and Enterprise](https://github.com/Druthulu/ProjectArchitect/wiki/Team-and-Enterprise) page). Without them, and
+under `allowManagedHooksOnly`, a session does nothing and answers every message with what is wrong.
 
 Two commands: the first runs **once per machine** (once per Claude config dir), the second
 **once per repository** you want PA3 to drive. Both are idempotent — a second run writes
@@ -53,7 +59,7 @@ into `~/.claude/settings.json` **after backing that file up** (`settings.json.ba
 **the mod's registration** (`extraKnownMarketplaces.pa3` pointing at `~/.claude/pa3/mod`, and
 `enabledPlugins` `pa@pa3` and `pa-watch@pa3`, so a bare `claude` loads the mod in place from the
 root; it is active only in PA3 projects and does nothing elsewhere), the Task tools off
-(`todoFeatureEnabled: false`, the one forced value), the eleven PA hooks and
+(`todoFeatureEnabled: false`, the one forced value), the twelve PA hooks and
 the PA statusline (asked, default replace; the old one is kept), and — only where you have not
 set them yourself — longer bash timeouts, auto-compact off, commit and PR attribution off, and
 notifications and Remote Control on; a `CLAUDE_CODE_ENABLE_TODO_TOOLS` env value that would

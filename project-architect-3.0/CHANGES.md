@@ -2,6 +2,17 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.36.6 — Team and Enterprise logins
+
+- On a Team or Enterprise login, or a computer with managed settings, Claude Code's built-in guard skips hooks PA3's
+  mods need, unless your admin installs them as your organization's. PA3 then can't refuse compaction, and its display
+  trim ran on a model, which could fill the main session until every message failed with "Context limit reached". PA3
+  now checks at each session start: where the guard skips its mods, or where managed settings turn on
+  `allowManagedHooksOnly`, it does nothing and answers every message with what's wrong and the steps for your admin.
+  The wiki's new Team and Enterprise page has the three settings your admin adds.
+- PA3 now also refuses any compaction that reaches Claude Code itself in a PA3 project (a new PreCompact hook), so a
+  compaction that gets past the mod is skipped instead of run on a model.
+
 ## 3.36.5 — No lost credit notes on Windows with Python 3.12
 
 - On Windows with Python 3.12, a governance script that recorded two files in quick succession could lose the first

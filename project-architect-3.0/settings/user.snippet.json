@@ -118,6 +118,13 @@
         ]
       }
     ],
+    "PreCompact": [
+      {
+        "hooks": [
+          { "type": "command", "command": "\"{{PY_EXE}}\" -I -X utf8 \"{{PA3}}/pa_hook.py\" pre_compact", "timeout": 5 }
+        ]
+      }
+    ],
     "SessionEnd": [
       {
         "hooks": [

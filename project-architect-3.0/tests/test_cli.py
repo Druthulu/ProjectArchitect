@@ -1535,7 +1535,7 @@ class DoctorTest(CliTestCase):
         self.assertTrue(fails, text)
         self.assertTrue(any("pa_hook.py" in ln for ln in fails), fails)
         self.assertTrue(any("pa_statusline.py" in ln for ln in fails), fails)
-        self.assertEqual(len([ln for ln in fails if "hook " in ln]), 11)
+        self.assertEqual(len([ln for ln in fails if "hook " in ln]), 12)   # 3.36.6: PreCompact
         self.assertIn("sqlite:", text)
         self.assertIn("interpreter:", text)
 

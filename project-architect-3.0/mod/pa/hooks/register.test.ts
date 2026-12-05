@@ -1,11 +1,11 @@
 // Hook tests of the router's wiring through the kit's engine `$`. Tests have no fs: each test answers the fs.* events
 // from a map with its own hooks, beneath the plugin's, and records the order of writes.
-import { describe, expect, mock, test } from 'claude-code/testing'
+import { describe, expect, mock, type Plugin, test } from 'claude-code/testing'
 import type { Engine, On } from 'claude-code'
 
 import { stamp } from './journal'
 import { pingUsd } from './policy'
-import { JOURNAL_ROLLUP_MS } from './loop'
+import { GUARD_TEXT, HOOKS_ONLY_TEXT, JOURNAL_ROLLUP_MS, TEAM_PAGE } from './loop'
 
 const ROOT = '/r'
 const BASE = `${ROOT}/.run/mod`
@@ -65,8 +65,19 @@ function world(on: On, files: Record<string, string>, env: Record<string, string
   on('session.start', async () => ({ cwd: ROOT }))
   on('session.compact', async () => ({ skip: 'bottom' }))
   on('classic.SessionStart', async () => ({}))
+  // 3.36.6: the managed settings (`policy`) from MANAGED in the files ({} without it); MANAGED_DENY refuses every read
+  on('settings.read', async ($, e) => {
+    if (w.files.has(MANAGED_DENY)) {
+      return { deny: 'settings unreadable' }
+    }
+    return { value: e.source === 'policy' ? JSON.parse(w.files.get(MANAGED) ?? '{}') as Record<string, unknown> : {} }
+  })
   return w
 }
+
+/** 3.36.6 (GitHub #28): the test's managed settings, and the marker that refuses every settings read. */
+const MANAGED = '/managed-settings.json'
+const MANAGED_DENY = '/settings-unreadable'
 
 const START = { cwd: ROOT, surface: null, isInteractive: false } as const
 const MSGS = [{ role: 'user' as const, text: 'hi', toolUses: [] }]
@@ -3541,5 +3552,102 @@ describe('3.33.2: one terminal window per project', () => {
     w.files.set(LOOP, JSON.stringify({ ownerSid: 'S9', ownerProc: 'other', heartbeatAt: 99_000, state: 'off', holds: [] }))
     await $.session.end({ reason: 'prompt_input_exit', sessionId: 'S1' })
     expect(beat()).toBe(99_000)
+  })
+})
+
+// 3.36.6 (GitHub #28): Claude Code's built-in guard (cc-plugin-sec-default), seated outermost on a Team or Enterprise
+// login or a computer with managed settings, sends settings.read and session.compact (and every classic hook) past the
+// mods a person installs. PA3 then refuses the session and says what the admin sets; it checks again at each message.
+describe('3.36.6: the built-in guard and managed settings', () => {
+  const main = async ($: Engine, turnId: string): Promise<string> => {
+    await $.turn.start({ text: 'go', turnId })
+    return ((await drain($.turn.step({ turnId, index: 0, model: 'opus', messageCount: 1 }))).result as { answer: string }).answer
+  }
+  /** The guard as it acts where it is seated: past the user tier for these events. Seated while /r/guard.on exists. */
+  const GUARD: Plugin = {
+    name: 'cc-plugin-sec-default',
+    tier: 'prepend',
+    register(on) {
+      on('settings.read', async ($, e, next) => ((await $.fs.exists('/r/guard.on')) ? next.to(e, 'append') : next(e)))
+      on('session.compact', async ($, e, next) => ((await $.fs.exists('/r/guard.on')) ? next.to(e, 'append') : next(e)))
+    },
+  }
+  const SEATED = '/r/guard.on'
+
+  test('without the guard the probe passes: PA3 runs', { plugins: [GUARD] }, async ($, on) => {
+    const clock = mock.clock(on, { now: 100_000 })
+    const w = world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {})
+    const n = net(on)
+    await $.session.start(ISTART)
+    await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' }, wait: false })
+    await clock.advance(1_000)
+    expect(w.files.has(`${BASE}/S1/state.json`)).toBe(true)
+    expect(n.spawns.length).toBe(1)
+  })
+
+  test('the guard skips the mod: refused, no Claude, every message answers the admin\'s steps', { plugins: [GUARD] }, async ($, on) => {
+    const clock = mock.clock(on, { now: 100_000 })
+    const w = world(on, { [`${ROOT}/.claude/pa.json`]: ON, [SEATED]: '1' }, {})
+    const n = net(on)
+    await $.session.start(ISTART)
+    await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' }, wait: false })
+    await clock.advance(1_000)
+    expect(w.files.has(`${BASE}/S1/state.json`)).toBe(false)
+    expect(n.spawns).toEqual([])
+    const said = await main($, 'T1')
+    expect(said).toBe(GUARD_TEXT)
+    expect(said).toContain('skips hooks PA3 needs')
+    expect(said).toContain(TEAM_PAGE)
+    expect(await main($, 'T2')).toBe(GUARD_TEXT)
+    expect(n.apiSteps).toBe(0)
+    // the guard also sends the compaction past the mod: it reaches Claude Code's own (the settings hook refuses it there)
+    expect(await $.session.compact({ trigger: 'manual', messages: MSGS })).toEqual({ skip: 'bottom' })
+  })
+
+  test('it lifts at the next message once the guard no longer skips the mod', { plugins: [GUARD] }, async ($, on) => {
+    const clock = mock.clock(on, { now: 100_000 })
+    const w = world(on, { [`${ROOT}/.claude/pa.json`]: ON, [SEATED]: '1' }, {})
+    const n = net(on)
+    await $.session.start(ISTART)
+    await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' }, wait: false })
+    await clock.advance(1_000)
+    expect(n.spawns).toEqual([])
+    w.files.delete(SEATED) // the guard held its seat only until the plan was known (a personal login, at a start)
+    await $.prompt.submit({ text: 'hello again', origin: { kind: 'composer' }, wait: false })
+    await clock.advance(1_000)
+    expect(w.files.has(`${BASE}/S1/state.json`)).toBe(true)
+    expect(n.spawns.length).toBe(1)
+    expect(n.spawns[0]?.endsWith('\n\nhello again')).toBe(true)
+  })
+
+  test('allowManagedHooksOnly: refused with its own answer; lifted once the setting is gone', async ($, on) => {
+    const clock = mock.clock(on, { now: 100_000 })
+    const w = world(on, { [`${ROOT}/.claude/pa.json`]: ON, [MANAGED]: '{"allowManagedHooksOnly":true}' }, {})
+    const n = net(on)
+    await $.session.start(ISTART)
+    await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' }, wait: false })
+    await clock.advance(1_000)
+    expect(w.files.has(`${BASE}/S1/state.json`)).toBe(false)
+    const said = await main($, 'T1')
+    expect(said).toBe(HOOKS_ONLY_TEXT)
+    expect(said).toContain('`allowManagedHooksOnly`')
+    expect(said).toContain(TEAM_PAGE)
+    expect(n.apiSteps).toBe(0)
+    w.files.set(MANAGED, '{"allowManagedHooksOnly":false,"cleanupPeriodDays":30}')
+    await $.prompt.submit({ text: 'hello again', origin: { kind: 'composer' }, wait: false })
+    await clock.advance(1_000)
+    expect(w.files.has(`${BASE}/S1/state.json`)).toBe(true)
+    expect(n.spawns.length).toBe(1)
+  })
+
+  test('a settings read that fails says nothing: PA3 runs', async ($, on) => {
+    const clock = mock.clock(on, { now: 100_000 })
+    const w = world(on, { [`${ROOT}/.claude/pa.json`]: ON, [MANAGED_DENY]: '1' }, {})
+    const n = net(on)
+    await $.session.start(ISTART)
+    await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' }, wait: false })
+    await clock.advance(1_000)
+    expect(w.files.has(`${BASE}/S1/state.json`)).toBe(true)
+    expect(n.spawns.length).toBe(1)
   })
 })
