@@ -17,7 +17,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 
 PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1003,6 +1005,44 @@ class TestCommit(ProjectCase):
         self.assertIn(".claude/pa.json", names)
         self.assertIn("rules/INDEX.md", names)
         self.assertNotIn(".run/", names)
+
+    def test_an_agents_staged_work_stays_out_of_the_commit(self):
+        """3.36.7: an update installs while a task runs: what an agent at work staged stays staged, not in PA3's commit."""
+        with open(self.path("work.c"), "w", encoding="utf-8") as fh:
+            fh.write("int x;\n")
+        git(self.repo, "add", "work.c")
+        rc, out = self.run_install()
+        self.assertEqual(rc, 0, out)
+        names = git(self.repo, "show", "--name-only", "--format=", "HEAD~1").stdout
+        self.assertIn(".claude/pa.json", names)
+        self.assertNotIn("work.c", names)
+        self.assertEqual(git(self.repo, "diff", "--cached", "--name-only").stdout.strip(), "work.c")
+
+    def test_a_held_index_lock_is_waited_out(self):
+        """3.36.7: another process's index.lock (a task's shell committing) delays the install's git calls, never fails them."""
+        lock = os.path.join(self.repo, ".git", "index.lock")
+        real, calls, timers = pj._git, [], []
+
+        def git_with_lock(repo, *args, **kw):
+            if args[:1] == ("add",) and not timers:      # the first stage meets a lock held for 1.2 s
+                with open(lock, "w", encoding="utf-8") as fh:
+                    fh.write("")
+                timers.append(threading.Timer(1.2, os.remove, (lock,)))
+                timers[0].start()
+            rc, out = real(repo, *args, **kw)
+            calls.append((args[:1], rc, "index.lock" in out))
+            return rc, out
+        try:
+            with mock.patch.object(pj, "GIT_LOCK_WAIT_S", 0.5), mock.patch.object(pj, "_git", git_with_lock):
+                rc, out = self.run_install()
+        finally:
+            for t in timers:
+                t.cancel()
+            if os.path.exists(lock):
+                os.remove(lock)
+        self.assertEqual(rc, 0, out)
+        self.assertIn((("add",), 128, True), calls)       # it met the lock, waited and went on
+        self.assertEqual(git(self.repo, "log", "-2", "--format=%s").stdout.strip().splitlines()[-1], pj.COMMIT_MSG)
 
     def test_no_commit_leaves_the_tree_dirty(self):
         self.install()

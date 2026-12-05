@@ -313,7 +313,10 @@ describe('3.24 T17g: a late report, a marker\'s model and effort, the agents sti
     const task = { id: 'T2', title: 't', agent: 'expert-opus55', coder: '', effort: '', attempt: 1, kind: 'task', agentId: 'E1', startSha: '', spawnedAt: 0, lastCompleteAt: 0, contract: null }
     const l = defaultLoop()
     expect(loopPending(l)).toBe('')
-    expect(loopPending({ ...l, state: 'running', task })).toBe('')
+    // 3.36.7: a task still running, nothing held: its expert may have just ended, unrouted (bfm T22's early toast)
+    expect(loopPending({ ...l, state: 'running', task })).toBe('loop:running')
+    expect(loopPending({ ...l, state: 'running', task, holds: ['stopped'] })).toBe('')
+    expect(loopPending({ ...l, state: 'running', task, holds: ['talk'] })).toBe('')
     expect(loopPending({ ...l, state: 'running', task: { ...task, pendingContract: 'STATUS: review' } })).toBe('loop:handback')
     expect(loopPending({ ...l, state: 'routing', task: { ...task, contract: 'STATUS: review' } })).toBe('loop:routing')
     expect(loopPending({ ...l, state: 'routing', task: { ...task, contract: 'STATUS: review', routed: 'review' } as typeof task })).toBe('')
@@ -321,6 +324,7 @@ describe('3.24 T17g: a late report, a marker\'s model and effort, the agents sti
     expect(loopPending({ ...l, state: 'closing', chainStep: 'lint', holds: ['question'] })).toBe('')
     const y = { turnId: 'A1', at: 0, body: 'b', known: [], fired: false }
     expect(yourTurnStep(y, YOUR_TURN_MS + 1, [], 'P', '', 'loop:routing')).toEqual({ do: 'wait', why: 'loop:routing' })
+    expect(yourTurnStep(y, YOUR_TURN_MS + 1, [], 'P', '', 'loop:running')).toEqual({ do: 'wait', why: 'loop:running' })
     expect(yourTurnStep(y, YOUR_TURN_MS + 1, [], 'P', 'stop', 'loop:closing')).toEqual({ do: 'drop', why: 'stop', agents: [] })
     expect(yourTurnStep(y, YOUR_TURN_MS + 1, [], 'P', '')).toEqual({ do: 'fire' })
   })

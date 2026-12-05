@@ -450,7 +450,8 @@ export function armYourTurn(s: RouterState, turnId: string, answer: string, now:
 
 /** 3.24 T17j: the loop's next step on a hand-back it has not acted on yet, '' none: a contract landed but not routed
  * (`loop:handback` while running, `loop:routing`), or the close chain running (`loop:closing`). A hold means the loop
- * waits on the developer: ''. */
+ * waits on the developer: ''. 3.36.7: a task still running with nothing held is `loop:running`: its expert may have
+ * just ended, unrouted (bfm T22 2026-12-05: "your turn" toasted 33 s before the loop said what the end meant). */
 export function loopPending(l: LoopState): string {
   if (l.holds.length > 0) {
     return ''
@@ -466,7 +467,10 @@ export function loopPending(l: LoopState): string {
     const r = (t as typeof t & { routed?: unknown }).routed
     return typeof r === 'string' && r !== '' ? '' : 'loop:routing'
   }
-  return l.state === 'running' && t.contract === null && (t.pendingContract ?? null) !== null ? 'loop:handback' : ''
+  if (l.state !== 'running') {
+    return ''
+  }
+  return t.contract === null && (t.pendingContract ?? null) !== null ? 'loop:handback' : 'loop:running'
 }
 
 /** The route tick's step for an armed your-turn toast: `held` (a dialog open or queued, a stop's toast owed) or an

@@ -2,6 +2,20 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.36.7 — Updates mid-task, and no report lost
+
+- An update no longer waits for the running task to finish. It installs as soon as no agent is in the middle of a
+  turn; long shells keep running through it. When Claude, an expert or a coder is at work, each is asked to reach a
+  safe point and wait a minute or two while PA3 installs and reloads, then goes on by itself. Nothing is stopped. If
+  someone hasn't paused within 10 minutes, the update waits for the next quiet moment instead. The install's own
+  commit now takes only PA3's files, so work an agent has staged stays out of it, and it waits out another git command.
+- An expert that sent its report as a plain message and then ended no longer shows as "went away without a report",
+  with its task held as stopped. Its words now reach Claude, who carries on from them. Experts are told to start such a
+  message with its report word (`question` when Claude must act first, such as landing a patch). On bfm-decomp, T22's
+  report never reached Claude, and the task sat as "held: stopped".
+- The "your turn" notification no longer fires in the moment between an expert finishing and PA3 deciding what that
+  means. It waits for PA3's word, so it no longer looks like you are needed when you aren't.
+
 ## 3.36.6 — Team and Enterprise logins
 
 - On a Team or Enterprise login, or a computer with managed settings, Claude Code's built-in guard skips hooks PA3's

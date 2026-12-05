@@ -9,7 +9,7 @@ import {
   extHealthOf, extHealthNotice, generalizableCount, bankQuestion, bankTask, bankNotice, startCheckOffline, startCheckState,
   batchDoneNotice, batchOf, driveOf, talkLine, withDrive, doneInName, STALL_NOTICE_MS, proposalOf,
   stopNotice, UNREAD_CHARS, cardMergeOf, openPhaseOf, finishedTaskDirs, catchUpNotice, mergeNotice, mergeText, CATCH_UP_QUESTION, mergeSeenOf, mergeSeenText, unseenMerge,
-  expertsOf, formerIdsOf, MAX_FORMER, redirectOf, taskChild, manualUpdate, UPDATE_ENV,
+  expertsOf, formerIdsOf, MAX_FORMER, redirectOf, taskChild, manualUpdate, UPDATE_ENV, endedWords, runEndedNotice, BLOCK_CHARS,
 } from './loop'
 
 // 3.32.10: a rules or candidates entry carries the planner's simple-English note under its line (the card's body).
@@ -735,5 +735,27 @@ describe('the manual update command (3.33.4, GitHub #23)', () => {
     expect(manualUpdate('C:/Py/python.exe')).toBe('C:/Py/python.exe tools/pa3_update.py')
     expect(manualUpdate('')).toBe('python tools/pa3_update.py')
     expect(UPDATE_ENV).toEqual({ PYTHONUTF8: '1' })
+  })
+})
+
+describe('an expert whose run ended without a report (3.36.7, bfm T22)', () => {
+  test('endedWords: the note first, then its last words; one alone; neither is empty; a repeat is said once', () => {
+    expect(endedWords('Land the patch, then message me.', 'Waiting for Claude.')).toBe('Land the patch, then message me.\n\nIts last words: Waiting for Claude.')
+    expect(endedWords('', ' Waiting for Claude. ')).toBe('Waiting for Claude.')
+    expect(endedWords(' Land it. ', '')).toBe('Land it.')
+    expect(endedWords('', '.')).toBe('')
+    expect(endedWords('', '')).toBe('')
+    expect(endedWords('Proof green. Land it.', 'Land it.')).toBe('Proof green. Land it.')
+  })
+
+  test('runEndedNotice: completed is an end; completed while its own background work runs is not', () => {
+    expect(runEndedNotice('<task-notification>\n<task-id>E1</task-id>\n<status>completed</status>\n</task-notification>')).toBe(true)
+    expect(runEndedNotice('<task-notification>\n<status>completed</status>\n<summary>Agent "x" is waiting on its own background work</summary>')).toBe(false)
+    expect(runEndedNotice('<task-notification>\n<status>killed</status>\n</task-notification>')).toBe(false)
+    expect(runEndedNotice('<agent-message from="E1">\ndone\n</agent-message>')).toBe(false)
+  })
+
+  test('a stop notice carries up to BLOCK_CHARS of the text (the T22 report was 1,736 characters)', () => {
+    expect(BLOCK_CHARS).toBeGreaterThanOrEqual(1_736)
   })
 })

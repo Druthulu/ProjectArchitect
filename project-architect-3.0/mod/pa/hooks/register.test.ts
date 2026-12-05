@@ -1451,6 +1451,22 @@ describe('router journal, rotation, warming, toast', () => {
     expect(debugKinds(w).filter(k => k === 'pa.yourturn.wait').length).toBe(1)
   })
 
+  // 3.36.7: bfm T22 2026-12-05: its expert's run ended with no agent listed at work, and "your turn" toasted 33 s
+  // before the loop put the task on hold; the toast waits for the loop's word while the task still runs.
+  test('3.36.7: your turn: none while a task still runs with no agent at work; once the loop holds it, fires', async ($, on) => {
+    const clock = mock.clock(on, { now: OCT })
+    const task = { id: 'T22', title: 't', agent: 'pa-expert', agentId: 'E1', attempt: 14, contract: null }
+    const { w, n } = turnWorld(on, { [`${BASE}/loop.json`]: JSON.stringify({ v: 1, ownerSid: 'S1', heartbeatAt: OCT, state: 'running', holds: [], task }) })
+    await $.session.start(ISTART)
+    await $.turn.complete(ANSWER('A1', "I've released T22's holds, so it's resuming now."))
+    await clock.advance(130_000)
+    expect(turnToasts(n)).toEqual([])
+    expect(debugKinds(w).filter(k => k === 'pa.yourturn.wait').length).toBe(1)
+    w.files.set(`${BASE}/loop.json`, JSON.stringify({ v: 1, ownerSid: 'S1', heartbeatAt: OCT + 130_000, state: 'running', holds: ['stopped'], task }))
+    await clock.advance(2_000)
+    expect(turnToasts(n).length).toBe(1)
+  })
+
   test('3.24 T17j: your turn: none while the close chain runs', async ($, on) => {
     const clock = mock.clock(on, { now: OCT })
     const { n } = turnWorld(on, { [`${BASE}/loop.json`]: JSON.stringify({ v: 1, ownerSid: 'S1', heartbeatAt: OCT, state: 'closing', chainStep: 'lint', holds: [], task: null }) })

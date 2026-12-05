@@ -93,7 +93,7 @@ import { processLines, PROCESS_MS, PROCESSES_POSIX, PROCESSES_WIN, snapshotText,
 import {
   agentFor, candidateOf, doneInName, leftoverNotice, stallNotice, STALL_NOTICE_MS, effortFor, effortHint, CANDIDATE_OPTIONS, CONTINUE_TEXT, editIsDecision, HEARTBEAT_MS, type Install, installOf, lintErrors, LOOP_FILE,
   nextRuleId, ownerProcOf, ownsLoop, parseLoop, plannerIdOf, popHold, proposalOf, pushHold, queuedTo, releaseHold, routeStatus, ruleArgs, ruleCandidateOf, RULE_OPTIONS, runEnded, nextTaskOf,
-  serializeLoop, silenceReleases, steerText, stoppedText, stopNotice, type UnreadReport, UNREAD_CHARS, quietReply, liveness, ABSENT_MS, takesOver, WAIT_MAX_MS, WAIT_POLL_MS, waitSpec, windowResumes,
+  serializeLoop, silenceReleases, steerText, stoppedText, stopNotice, type UnreadReport, UNREAD_CHARS, endedWords, BLOCK_CHARS, runEndedNotice, quietReply, liveness, ABSENT_MS, takesOver, WAIT_MAX_MS, WAIT_POLL_MS, waitSpec, windowResumes,
   LIMIT_SLACK_MS, limitHeldLine, limitKindOf, limitName, limitResumedLine, usageLimit,
   contextLines, CURATE_OPTIONS, curateQuestion, deferredOf, firstRunLine, type Drift, DRIFT_OPTIONS, driftOf, driftQuestion, driftRows, type GenStart,
   genNotice, genStartOf, newGenStart, phaseEndsOf, renewalNotice, type UpdateAsk, updateNotice, updateOf, UPDATE_OPTIONS,
@@ -101,7 +101,8 @@ import {
   BANK_MARKER, BANK_OPTIONS, bankNotice, bankQuestion, generalizableCount, SET_BACK, setAsideOf,
   loadedNotice, olderRunWork, RUN_REVIEW_MARKER, runReviewNotice, CATCH_UP_V, CARD_MERGE_FILE, CARD_MERGE_SEEN, cardMergeOf, mergeSeenOf, mergeSeenText, unseenMerge, openPhaseOf, finishedTaskDirs, CATCH_UP_QUESTION, CATCH_UP_OPTIONS, catchUpNotice, mergeNotice, CLEANUP_ASK, CLEANUP_LIST, CLEANUP_OPTIONS, cleanupQuestion, START_CHECK, startCheckOffline, startCheckRefused, startCheckState, offlineNotice, refusedNotice, REINSTALL_STEP, manualUpdate, UPDATE_ENV, updateFailedNotice, pausedDoneNotice, pausedHandbackNotice, pausedNotice, markerOf, modFilesKey, RELOAD_NOTICE, RELOAD_WAIT_MS, AHEAD_CHECK_MS, RELEASE_ASK_AGAIN_MS, RELEASE_CHECK_MS, RELEASE_MARKER, releaseNotice, releaseOf, RELEASE_OPTIONS, releaseQuestion, runRunning, runToReport, UPDATE_LOG, UPDATE_MARKER, updateDoneNotice, updateFact, updateOutcome, updateSeenOf,
   UPGRADE_MD, upgradeLeftNotice, upgradeOf, UPGRADE_ROUNDS, FORWARD_TTL_MS, SHELLS_FILE, shellNotice, shellsOf, shellsOut, waitingShell,
-  GATE_CHECK, GATE_FAILED, GATE_LOADING, GATE_RUN, GATE_STALE, gateWaitReply,
+  GATE_CHECK, GATE_FAILED, GATE_LOADING, GATE_PARK, GATE_RUN, GATE_STALE, gateWaitReply,
+  type Park, PARK_FILE, PARK_WAIT_MS, parkDoc, parkStep, parkText, thinkingIds,
   noVerdict, SPAWN_RETRIES, SPAWN_RETRY_MS, spawnRetryOf,
   PARENTS_FILE, parentsOf, withParents, expertsOf, formerIdsOf, taskChild,
   bgJobOf, type BgJob, INTAKE_TRIES, INTAKE_WAITS, intakeCapNotice, intakeDue, intakeOwed, type IntakeStep, intakeTriesOf, STATE_PAGE,
@@ -256,6 +257,15 @@ let shellQ: { agentId: string; what: string; at: number }[] = []
 const heldSeen = new Set<string>() // 3.32.1 T3: `<agentId>\n<report>`: a hand-back held by a live shell, passed on once
 const handedAt = new Map<string, number>() // 3.32.1: agent id -> its last hand-back (ms), for loop.doneInName
 const handedText = new Map<string, string>() // 3.33: agent id -> its last hand-back's report, for a stop notice
+// 3.36.7: a loop expert's run that ended on its own (Claude Code's `completed` notice, or listed completed or idle; a busy
+// listing clears it) and its last message to main that is no report: an expert that left the list after its run ended
+// routes those words, never 'went away' (bfm T22 2026-12-05: its report went as a plain message, then its turn ended).
+const endedAt = new Map<string, number>()
+const noteOf = new Map<string, { at: number; text: string }>()
+// 3.36.7: agents in a `tools/pa_park.py` call (their tool check; any later tool call of theirs clears it), and this
+// process's ask for the release waiting to install (loop.parkStep).
+const parkedAt = new Map<string, number>()
+let park: Park | null = null
 function waitsOnShell(agentId: string | undefined, text: string, at: number): void {
   const what = waitingShell(text)
   if (what !== null && agentId !== undefined && agentId !== '') {
@@ -981,12 +991,22 @@ export function armAutopilot(on: On): void {
         // 3.35: the mod's own reload did not happen (refused, or no new mod after RELOAD_WAIT_MS): the restart line, the
         // hold and the toast, as before 3.35; the run marker says what changed was told, so the start after the restart
         // gives the plain loaded line.
+        // 3.36.7: the agents parked for this install go on (PARK_FILE `done` or `off`); after the mod's own reload, the
+        // reloaded mod's start says `done` instead
+        const parkEnd = async (state: 'done' | 'off', why = ''): Promise<void> => {
+          const p = park
+          park = null
+          if (p !== null && p.askAt > 0) {
+            await $.fs.write(`${root}/${PARK_FILE}`, parkDoc(p.version, state, await $.clock.now(), why)).catch(quiet)
+          }
+        }
         const reloadFallback = async (why: string): Promise<void> => {
           const p = reloadPending
           if (p === null) {
             return
           }
           reloadPending = null
+          await parkEnd('done') // installed; it loads at the next restart
           await log('reload.fallback', { why })
           // as before 3.35: the restart line, and the hold only where there was one (`modStale`)
           await journal('mod', modStale ? 'hold' : 'decision', {}, `PA3 ${p.version} is installed but the mod did not reload itself (${why}): ${modStale ? 'no task starts until Claude Code restarts' : 'it loads at the next restart'} (/exit, then claude --continue).`)
@@ -1065,6 +1085,9 @@ export function armAutopilot(on: On): void {
           // Not tried for files to merge: the notice and the hold as before. 3.35.1: `restart: needed` (a pin or the mod
           // switch changed) is no reason either: Claude Code reloads settings files itself, and a reload re-reads pa.json.
           const selfReload = !failedUpdate && !loaded && um.mode !== 'repair' && !conflicts
+          if (!selfReload) {
+            await parkEnd(failedUpdate ? 'off' : 'done', failedUpdate ? 'the update failed' : '') // 3.36.7
+          }
           const doneText = failedUpdate ? '' : updateDoneNotice(um, { restart, conflicts: upgrade !== null, loaded }, pa3, tail)
           if (failedUpdate) {
             failToldSid = sidNow
@@ -1210,7 +1233,7 @@ export function armAutopilot(on: On): void {
           if (version !== '' && !asks && (version !== v0 || step0 === 'asked' || step0 === 'later')) {
             const kind = strOf(found?.['kind']) || 'hotfix'
             const title = strOf(found?.['title'])
-            await journal('mod', 'decision', {}, `PA3 ${version}, a ${kind}${title === '' ? '' : ` (${title})`}, is out (the release check): it installs at the clean stop, then the mod reloads itself.`)
+            await journal('mod', 'decision', {}, `PA3 ${version}, a ${kind}${title === '' ? '' : ` (${title})`}, is out (the release check): it installs at the next safe point, then the mod reloads itself.`)
             await save({ ...s, release: { version, kind, asked: '', step: 'install' } } as LoopState, 'release.auto')
             const relM = objectOf((await $.fs.read(`${root}/${RELEASE_MARKER}`).catch(() => null)) ?? '')
             if (relM?.['state'] !== 'failed') { // 3.32.5: a failed update keeps its red line and hold
@@ -1640,7 +1663,7 @@ export function armAutopilot(on: On): void {
               const kind = strOf(relF['kind']) || rel?.kind || 'hotfix'
               await save({ ...s, release: { version, kind, asked: rel?.asked ?? '', step: 'install' } } as LoopState, 'release.retry')
               await $.fs.write(`${root}/${RELEASE_MARKER}`, `${JSON.stringify({ version, kind, state: 'install' })}\n`).catch(quiet)
-              await reply(`released: update (the failed install${version === '' ? '' : ` of PA3 ${version}`} is tried again: it runs at the clean stop, now if no expert or coder is working)`)
+              await reply(`released: update (the failed install${version === '' ? '' : ` of PA3 ${version}`} is tried again: it installs at the next safe point, now if no agent is in a turn, else once those at work have parked)`)
               return
             }
             if (rel === null || rel.step === 'done') {
@@ -1658,13 +1681,13 @@ export function armAutopilot(on: On): void {
               releaseCheckedAt = now
               await save({ ...s, release: { version, kind, asked: '', step: 'install' } } as LoopState, 'release.now')
               await $.fs.write(`${root}/${RELEASE_MARKER}`, `${JSON.stringify({ version, kind, state: 'install' })}\n`).catch(quiet)
-              await journal('mod', 'decision', {}, `PA3 ${version}: found when the developer asked for the update; it installs at the clean stop.`)
-              await reply(`released: update (PA3 ${version} found just now; it installs at the clean stop, now if no expert or coder is working)`)
+              await journal('mod', 'decision', {}, `PA3 ${version}: found when the developer asked for the update; it installs at the next safe point.`)
+              await reply(`released: update (PA3 ${version} found just now; it installs at the next safe point, now if no agent is in a turn, else once those at work have parked)`)
               return
             }
             if (rel.step === 'install' || rel.step === 'running') { // 3.28.2 T17: already chosen: accepted, never refused
               await reply(rel.step === 'running' ? `released: update (PA3 ${rel.version} is installing now)`
-                : `released: update (the install of PA3 ${rel.version} is already chosen; it runs at the clean stop, now if no expert or coder is working)`)
+                : `released: update (the install of PA3 ${rel.version} is already chosen; it installs at the next safe point, now if no agent is in a turn, else once those at work have parked)`)
               return
             }
             await releaseAnswer(rel, true)
@@ -2243,7 +2266,7 @@ ${REPLAN_NOTICE}`)
             return
           }
           const step = install ? 'install' : 'later'
-          await journal('mod', 'decision', {}, `PA3 ${rel.version}: ${install ? 'installs after the current task' : 'not now; asked again in 8 hours, and it installs at the next start'} (the developer's answer).`)
+          await journal('mod', 'decision', {}, `PA3 ${rel.version}: ${install ? 'installs at the next safe point' : 'not now; asked again in 8 hours, and it installs at the next start'} (the developer's answer).`)
           await save({ ...s, release: { ...rel, step } } as LoopState, `release.${step}`)
           // 3.32.5: "Not now" leaves a failed update's red line and hold standing
           const relM = objectOf((await $.fs.read(`${root}/${RELEASE_MARKER}`).catch(() => null)) ?? '')
@@ -2695,7 +2718,8 @@ ${REPLAN_NOTICE}`)
         const gateWhy = startState === 'pending' ? GATE_CHECK
           : runRunning(runNow, now) ? GATE_RUN
             : modStale ? (reloadPending !== null ? GATE_LOADING : GATE_STALE) // 3.35: loading while its reload is queued
-              : relGate?.['state'] === 'failed' && skipSid !== sidNow ? GATE_FAILED : ''
+              : relGate?.['state'] === 'failed' && skipSid !== sidNow ? GATE_FAILED
+                : park !== null && park.askAt > 0 ? GATE_PARK : '' // 3.36.7: the agents at work park, then it installs
         // 3.32.5: a failure that stands from before (a later session start) is told once a session
         if (gateWhy === GATE_FAILED && failToldSid !== sidNow) {
           failToldSid = sidNow
@@ -2721,7 +2745,7 @@ ${REPLAN_NOTICE}`)
             if (ahead.version !== '') {
               await save({ ...s, release: { version: ahead.version, kind: 'update', asked: '', step: 'install' } } as LoopState, 'release.machine')
               await $.fs.write(`${root}/${RELEASE_MARKER}`, `${JSON.stringify({ version: ahead.version, kind: 'update', state: 'install' })}\n`).catch(quiet)
-              await journal('mod', 'decision', {}, `PA3 ${ahead.version} is installed on this machine; this project has PA3 ${ahead.from}'s files: it installs for this project at the clean stop, then the mod reloads itself.`)
+              await journal('mod', 'decision', {}, `PA3 ${ahead.version} is installed on this machine; this project has PA3 ${ahead.from}'s files: it installs for this project at the next safe point, then the mod reloads itself.`)
             }
           }
         }
@@ -2796,23 +2820,57 @@ ${REPLAN_NOTICE}`)
           await runUpdate(ul)
           return
         }
-        // 3.28.1 T14: the release the developer chose installs at this clean stop (no task running); no task starts while
-        // the run's marker says running (the task gate below), and its report (above) ends the step. 3.28.2 T17: a task
-        // held (a stop, a question) with no expert or coder working is a clean stop too; a paused task never ends.
+        // 3.28.1 T14: the release the developer chose installs at this safe point; no task starts while the run's marker
+        // says running (the task gate below), and its report (above) ends the step. 3.36.7 (his word, 2026-12-05): the safe
+        // point is no agent in a turn, a task running or not (was: no task running, or one held with nobody working):
+        // shells and agents waiting on their own work go on through the install and the reload (tested on 3.35). Agents
+        // in a turn are asked to park (parkText: a safe point, then tools/pa_park.py, which waits on PARK_FILE and then
+        // says to go on); none at work, it installs; one not parked in PARK_WAIT_MS puts it off (PARK_FILE `off`): it
+        // installs once no agent is in a turn, and asks again after PARK_RETRY_MS.
         const rel = releaseOf(s)
-        const t1 = s.task
-        if (rel !== null && rel.step === 'install' && (t1 === null || (s.holds.some(h => h !== 'talk') &&
-          !(await $.agent.list()).some(a => (a.id === t1.agentId || taskChild(t1, a)) && BUSY.has(a.status))))) {
-          if (!runRunning(markerOf(await $.fs.read(`${root}/${UPDATE_MARKER}`).catch(() => null)), now)) {
+        if (rel !== null && rel.step === 'install' && !runRunning(markerOf(await $.fs.read(`${root}/${UPDATE_MARKER}`).catch(() => null)), now)) {
+          if (park === null || park.version !== rel.version) {
+            park = { version: rel.version, askAt: 0, asked: [], putOffAt: 0 }
+          }
+          const p0 = park
+          const step = parkStep(thinkingIds(await $.agent.list().catch(() => []), new Set(parkedAt.keys())), p0, now)
+          if (step.do === 'ask') {
+            const first = p0.askAt === 0
+            park = { ...p0, askAt: first ? now : p0.askAt, asked: [...p0.asked, ...step.ids] }
+            if (first) {
+              await $.fs.write(`${root}/${PARK_FILE}`, parkDoc(rel.version, 'asked', now)).catch(quiet)
+              await journal('mod', 'decision', {}, `PA3 ${rel.version} waits for a safe point: ${step.ids.join(', ')} asked to park; it installs once no agent is in a turn.`)
+            }
+            for (const id of step.ids) {
+              const sent = await $.session.send({ to: { agentId: id }, text: parkText(python, root, rel.version) }).catch(() => null)
+              await log('park.ask', { agentId: id, delivered: sent?.isDelivered ?? false })
+            }
+            return
+          }
+          if (step.do === 'off') {
+            park = { ...p0, askAt: 0, asked: [], putOffAt: now }
+            const why = `not every agent reached a safe point in ${String(PARK_WAIT_MS / 60_000)} minutes`
+            await $.fs.write(`${root}/${PARK_FILE}`, parkDoc(rel.version, 'off', now, why)).catch(quiet)
+            await journal('mod', 'decision', {}, `PA3 ${rel.version} put off: ${why}; it installs once no agent is in a turn.`)
+          }
+          if (step.do === 'install') {
+            if (p0.askAt > 0) {
+              await $.fs.write(`${root}/${PARK_FILE}`, parkDoc(rel.version, 'installing', now)).catch(quiet)
+            }
             const ok = await runPa3(`PA3 ${rel.version}, ${rel.asked === '' ? 'found by the release check' : 'the developer\'s choice'}`)
             await save({ ...s, release: { ...rel, step: ok ? 'running' : 'done' } } as LoopState, ok ? 'release.run' : 'release.failed')
             if (!ok) { // runPa3 told Claude why; 3.32.5: the install did not happen: a manual update is required (was: the line went)
               await $.fs.write(`${root}/${RELEASE_MARKER}`, `${JSON.stringify({ version: rel.version, kind: rel.kind, state: 'failed' })}\n`).catch(quiet)
+              await parkEnd('off', 'the update did not start')
             } else { // 3.28.5 T18: the statusline's "installing" stage (3.35.2: no chat line; it comes once it loaded)
               await $.fs.write(`${root}/${RELEASE_MARKER}`, `${JSON.stringify({ version: rel.version, kind: rel.kind, state: 'running' })}\n`).catch(quiet)
             }
+            return
           }
-          return
+        }
+        // 3.36.7: an ask whose release went away (not now, or no release any more) ends: the parked agents go on
+        if (park !== null && reloadPending === null && (rel === null || (rel.step !== 'install' && rel.step !== 'running'))) {
+          await parkEnd('off', 'the update was called off')
         }
         // 3.29.1 T8: no work (the close chain, the first run, a plan, a recovery, a task) until this session's update check
         // has answered, none while an update runs, and none until its restart loads it (modStale). The developer's
@@ -3340,6 +3398,12 @@ ${REPLAN_NOTICE}`)
           if (me !== undefined && live !== 'stopped') {
             seenLive.add(t.agentId)
           }
+          // 3.36.7: listed busy, its run goes on (a resume clears an earlier end); listed completed or idle, it ended
+          if (me !== undefined && BUSY.has(me.status)) {
+            endedAt.delete(t.agentId)
+          } else if (me !== undefined && (me.status === 'completed' || me.status === 'idle') && !endedAt.has(t.agentId)) {
+            endedAt.set(t.agentId, now)
+          }
           if (live === 'stopped') {
             if (cur.stopped?.status === 'resumed' && now - cur.stopped.at < ABSENT_MS) {
               return
@@ -3365,6 +3429,23 @@ ${REPLAN_NOTICE}`)
                 .sort((a, b) => b.at - a.at)[0]
               if (unread !== undefined && unread.type === '') { // gone from the list: its type from pa-watch's facts file
                 unread.type = strOf(objectOf((await $.fs.read(`${root}/.run/mod/${sidNow}/agents/${unread.id}.json`).catch(() => null)) ?? '')?.['type'])
+              }
+              if (unread === undefined && me === undefined && endedAt.has(t.agentId)) {
+                // 3.36.7: its run ended on its own, then it left the list, no child's report unread: its last message to
+                // main and its last text route as the quiet end's do (a block carrying them, for Claude); 'went away' only
+                // when it left neither.
+                const tp = transcriptSeen.sid === sidNow ? transcriptSeen.path : ''
+                const text = tp === '' ? null : await $.fs.read(subagentTranscript(tp, sidNow, t.agentId)).catch(() => null)
+                const note = noteOf.get(t.agentId)
+                const words = endedWords(note !== undefined && note.at >= t.spawnedAt ? note.text : '',
+                  (text === null ? null : lastAssistantText(text)) ?? '')
+                endedAt.delete(t.agentId)
+                noteOf.delete(t.agentId)
+                if (words !== '') {
+                  await leftoverSay(routeStatus(words))
+                  await save({ ...keepSummary(s, cur, words), state: 'routing', task: { ...cur, contract: words, lastRouted: words } }, 'captured:ended')
+                  return
+                }
               }
               await stopHold(cur, me?.status ?? 'absent', unread ?? null)
               return
@@ -3531,8 +3612,8 @@ ${REPLAN_NOTICE}`)
         const what = route === 'question'
           ? legacy
             ? `${t.id} asks a question.\nQUESTION: ${c?.question || '(none given)'}\nRECOMMENDED: ${c?.recommended || '(none given)'}`
-            : `${t.id} asks a question:\n${clip(contract.trim(), 800)}`
-          : contract === '' ? `${t.id}: no contract` : `${t.id} blocked:\n${clip(contract, 800)}`
+            : `${t.id} asks a question:\n${clip(contract.trim(), BLOCK_CHARS)}`
+          : contract === '' ? `${t.id}: no contract` : `${t.id} blocked:\n${clip(contract, BLOCK_CHARS)}`
         await block({ ...s, task: { ...t, routed: route } as LoopTask }, route === 'question' ? `${t.id} asks a question` : `${t.id} blocked`, t.id, 'end', body,
           what)
       }
@@ -3581,6 +3662,10 @@ ${REPLAN_NOTICE}`)
     heldSeen.clear()
     handedAt.clear()
     handedText.clear()
+    endedAt.clear()
+    noteOf.clear()
+    parkedAt.clear()
+    park = null
     waitPolledAt = 0
     genMode = { sid: '', at: 0, doc: null }
     sideAgent = ''
@@ -3614,6 +3699,14 @@ ${REPLAN_NOTICE}`)
     modLoaded = built.version !== '' ? built.version : installed
     modGit = built.git
     const runsInstalled = modLoaded === installed && (modGit === '' || sameCommit(modGit, gitOfVersion(versionText)))
+    // 3.36.7: agents parked for an install wait on PARK_FILE: this load after it (the mod's own reload) lets them go on;
+    // an ask the install never followed (a restart meanwhile) is put off
+    const parkRaw = objectOf((await $.fs.read(`${root}/${PARK_FILE}`).catch(() => null)) ?? '')
+    const parkWas = strOf(parkRaw?.['state'])
+    if (parkWas === 'installing' || parkWas === 'asked') {
+      await $.fs.write(`${root}/${PARK_FILE}`, parkDoc(strOf(parkRaw?.['version']) || installed, parkWas === 'installing' ? 'done' : 'off',
+        await $.clock.now(), parkWas === 'installing' ? '' : 'the session restarted')).catch(quiet)
+    }
     // 3.32.12: the last update run (its marker). bfm, 3.32.11: this start's reset emptied the start hook's `running`
     // release marker, so the install left no "installed" stage, no restart said it loaded, and Claude kept asking for a
     // restart. Its loaded line is said once (`told` in the run marker; pa3_update.py writes a fresh one each run).
@@ -3810,6 +3903,11 @@ ${REPLAN_NOTICE}`)
       } else if (report !== null && parseExpertContract(report) !== null) {
         const at = await $.clock.now()
         facts = { ...facts, [child]: { ...f, status: report, lastCompleteAt: Math.max(f.lastCompleteAt, at), handbackAt: at } }
+      } else if (report !== null && report.trim() !== '' && isNote(e.text)) {
+        noteOf.set(child, { at: await $.clock.now(), text: report.trim() }) // 3.36.7: shown only, kept for an ended run
+      }
+      if (runEndedNotice(e.text)) {
+        endedAt.set(child, await $.clock.now()) // 3.36.7: its run ended on its own
       }
     } else if (child !== null && child !== '' && (child === sideAgent || child === bgAgent)) {
       // T6a2: the generation start's agent: its last answer of any form; a hand-back is a turn end. 3.24 T13A: a hand-back's
@@ -3861,6 +3959,20 @@ ${REPLAN_NOTICE}`)
     }
     return next(e)
   }).catch(($, e, next) => next(e)) // a failure leaves the verdict beneath
+  // 3.36.7: an agent in its `tools/pa_park.py` call is parked (the install waits for no parked agent); its next Bash
+  // call means it went on. Verdicts are never changed here.
+  on('tool.check', { tool: 'Bash' }, async ($, e, next) => {
+    const id = e.agentId ?? ''
+    if (id !== '') {
+      const cmd = (e.input as { command?: unknown } | null)?.command
+      if (typeof cmd === 'string' && /tools[\\/]pa_park\.py/.test(cmd)) {
+        parkedAt.set(id, await $.clock.now())
+      } else {
+        parkedAt.delete(id)
+      }
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
   on('turn.complete', {}, async ($, e, next) => {
     const id = e.agentId
     if (id !== undefined && id !== '' && id === loopAgent && routedText.trim() !== '' && e.answer.trim() === routedText.trim()) {

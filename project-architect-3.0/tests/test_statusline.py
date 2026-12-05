@@ -3350,7 +3350,7 @@ class ReleaseLineTest(LedgerCase):
         self.release({"version": "3.28.2", "kind": "hotfix"})
         out = self.lines()
         model = statusline._line1(self.payload, None, self.cfg, statusline.sl_config(self.cfg), time.time())
-        i = out.index("⬆ Project Architect 3.28.2 hotfix · installs after the current task")
+        i = out.index("⬆ Project Architect 3.28.2 hotfix · installs at the next safe point")
         self.assertEqual(out[i + 1].split(" ")[0], model.split(" ")[0])
         self.installed("3.28.2")
         self.assertIn("⬆ Project Architect 3.28.2 hotfix installed · /exit, then claude --continue (not /clear)", self.lines())
@@ -3358,7 +3358,7 @@ class ReleaseLineTest(LedgerCase):
     def test_installing_while_the_run_goes_then_installed(self):
         """3.28.5 T18: the run going (release record or run marker) reads installing, even past VERSION; then installed."""
         self.release({"version": "3.28.2", "kind": "hotfix", "state": "install"})
-        self.assertIn("⬆ Project Architect 3.28.2 hotfix · installs after the current task", self.lines())
+        self.assertIn("⬆ Project Architect 3.28.2 hotfix · installs at the next safe point", self.lines())
         self.release({"version": "3.28.2", "kind": "hotfix", "state": "running"})
         self.installed("3.28.2")                # the run already copied VERSION
         self.assertIn("⬆ Project Architect 3.28.2 hotfix installing · please wait", self.lines())
@@ -3368,7 +3368,7 @@ class ReleaseLineTest(LedgerCase):
         self.assertIn("⬆ Project Architect 3.28.2 hotfix installing · please wait", self.lines())
         write_json(marker, {"state": "running", "at": time.time() - 3600})   # stale: not running
         # 3.35.2: `install` waits for this project's clean stop though the machine has it (another project's update)
-        self.assertIn("⬆ Project Architect 3.28.2 hotfix · installs after the current task", self.lines())
+        self.assertIn("⬆ Project Architect 3.28.2 hotfix · installs at the next safe point", self.lines())
         self.assertFalse(any("/exit" in ln for ln in self.lines()))
         write_json(marker, {"state": "done", "rc": 0, "at": time.time()})
         self.release({"version": "3.28.2", "kind": "hotfix", "state": "installed"})
@@ -3424,7 +3424,7 @@ class ReleaseLineTest(LedgerCase):
     def test_green_and_feature_update(self):
         self.release({"version": "3.29", "kind": "feature update"})
         colored = statusline.render(self.payload, config.defaults())
-        self.assertIn(statusline.GREEN + "⬆ Project Architect 3.29 feature update · installs after the current task", colored)
+        self.assertIn(statusline.GREEN + "⬆ Project Architect 3.29 feature update · installs at the next safe point", colored)
 
     def test_hidden_without_a_release_or_after_the_restart(self):
         self.assertFalse(any(l.startswith("⬆") for l in self.lines()))

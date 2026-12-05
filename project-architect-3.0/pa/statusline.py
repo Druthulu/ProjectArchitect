@@ -2341,7 +2341,7 @@ def _installed_key():
 def _release_line(project, colors):
     """3.28.1 T14: the mod's ``.run/mod/release.json`` (``{version, kind, state}``, the release check's release; the
     mod empties it when it starts) against the installed VERSION: below it, the update installs at the next restart
-    (state ``later``) or after the current task; reached, it is installed and waits for the restart. '' with no
+    (state ``later``) or at the next safe point (3.36.7: agents at work park briefly); reached, it is installed and waits for the restart. '' with no
     release. 3.28.5 T18: while the run goes (state ``running``, or the run marker ``.run/mod/update.json`` running and
     under 20 min old, pa/health.py RUN_STALE_S) it is installing, whatever VERSION says."""
     doc = _read_json(os.path.join(project, ".run", "mod", "release.json"), None)
@@ -2382,7 +2382,7 @@ def _release_line(project, colors):
                 + _paint("(not /clear)", RED, colors))
     text = ("⬆ Project Architect %s %s available · installs at your next restart" % (version, kind)
             if _text(doc.get("state")) == "later"
-            else "⬆ Project Architect %s %s · installs after the current task" % (version, kind))
+            else "⬆ Project Architect %s %s · installs at the next safe point" % (version, kind))
     return _paint(text, GREEN, colors)
 
 

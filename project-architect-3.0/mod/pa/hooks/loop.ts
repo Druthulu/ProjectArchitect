@@ -334,6 +334,30 @@ export type UnreadReport = { id: string; at: number; text: string; type: string 
 /** 3.33: how much of an unread report a stop notice carries. */
 export const UNREAD_CHARS = 1_500
 
+/** 3.36.7: how much of a question's or a block's text Claude's stop notice carries (was 800: bfm T22's 1,736-character
+ * report would have lost its last lines, what it asked Claude to do). */
+export const BLOCK_CHARS = 2_000
+
+/** 3.36.7: Claude Code's notice that an agent's run ended (`completed`), not one that it stopped while its own background
+ * work runs (2.1.299+: "waiting on its own background work"; it resumes when that work reports). */
+export function runEndedNotice(text: string): boolean {
+  return /<status>completed<\/status>/.test(text) && !/waiting on its own background work/i.test(text)
+}
+
+/**
+ * 3.36.7: the words an expert whose run ended on its own left without a report: its last message to main (a note with
+ * no report word, shown only) and its last text, the note first; '' when it left neither. bfm T22 2026-12-05: its report
+ * went as a plain message, it ended its turn waiting for Claude, and the loop said it went away without a report.
+ */
+export function endedWords(note: string, last: string): string {
+  const n = note.trim()
+  const l = last.trim() === '.' ? '' : last.trim()
+  if (n === '' || l === '' || n.includes(l)) {
+    return n !== '' ? n : l
+  }
+  return `${n}\n\nIts last words: ${l}`
+}
+
 /**
  * 3.33: Claude's notice when a task's expert stops with no contract. Only Claude Code's `killed` is a stop the developer
  * made (Ctrl+C); `failed` is an error; anything else (`absent`: gone from the agent list) is no Ctrl+C: the expert went
@@ -1038,7 +1062,7 @@ export function updateKind(from: string, to: string): string {
 const updatedLine = (version: string, kind: string): string =>
   `**PA3 updated to ${version}** (${kind}): <what changed, in one plain sentence>. No action needed; work goes on.`
 /** The check's release (`{version, kind, state}`, state `later` | `install`) for the statusline's green line
- * (pa/statusline.py): "available", "installs after the current task", then "installed" once the installed VERSION
+ * (pa/statusline.py): "available", "installs at the next safe point", then "installed" once the installed VERSION
  * reaches it. The mod empties it when it starts. */
 export const RELEASE_MARKER = '.run/mod/release.json'
 /** The restart that loads an installed update: a resume is a new process (the mod, the agents, the session-start
@@ -1360,7 +1384,7 @@ export const bankNotice = (go: boolean, after = ''): string => go
 /** loop.json `release`: the check's release, asked once per version (`asked` the picker's request id); `step` asked →
  * install (the developer's yes) → running (pa3_update.py started) → done, or later (not now, or no answer). */
 export type Release = { version: string; kind: string; asked: string; step: 'asked' | 'install' | 'running' | 'later' | 'done' }
-export const RELEASE_OPTIONS: readonly string[] = ['Install after the current task', 'Not now (I\'m away or busy)']
+export const RELEASE_OPTIONS: readonly string[] = ['Install now (agents at work pause at a safe point)', 'Not now (I\'m away or busy)']
 
 /** loop.json's release record, null none. */
 export function releaseOf(s: LoopState): Release | null {
@@ -1376,14 +1400,14 @@ export function releaseOf(s: LoopState): Release | null {
 export function releaseQuestion(version: string, kind: string, title: string): string {
   return `Project Architect ${version}, a ${kind}${title === '' ? '' : ` (${title})`}, is out. Install it? Tasks keep ` +
     'running while you decide.\nNot now: I ask again in 8 hours. When you\'re back at this machine, just tell Claude ' +
-    'you\'re back and want the update — it installs after the current task. Or restart (/exit, then claude --continue) ' +
+    'you\'re back and want the update — it installs at the next safe point. Or restart (/exit, then claude --continue) ' +
     'and it installs on the way in.'
 }
 
 /** The check's line to Claude, once, with the picker. */
 export function releaseNotice(version: string, kind: string): string {
-  return `‹pa› PA3 ${version}, a ${kind}, is out; the developer is asked with a picker whether to install it after the ` +
-    'current task. Tasks keep running; no answer means not now. Tell the developer this once, in one line. Whenever ' +
+  return `‹pa› PA3 ${version}, a ${kind}, is out; the developer is asked with a picker whether to install it now (at ` +
+    'the next safe point). Tasks keep running; no answer means not now. Tell the developer this once, in one line. Whenever ' +
     'they say, in any words, that they want the update now, call release({hold: "update"}).'
 }
 /** 3.35.1: how often an open project compares the machine's install with its own record. 3.35.2: the installing
@@ -1488,6 +1512,7 @@ export const GATE_RUN = 'an update is running'
 export const GATE_STALE = 'the new mod is not loaded yet'
 export const GATE_LOADING = 'the new mod is loading' // 3.35: its own /reload-plugins is queued
 export const GATE_FAILED = 'the PA3 update failed: a manual update is required' // 3.32.5
+export const GATE_PARK = 'a PA3 update waits for a safe point' // 3.36.7: the agents at work park, then it installs
 
 /** 3.32.1 T5 (#6): the one reply to a work hold's release the update gate holds back; it stays queued and goes through by itself. */
 export function gateWaitReply(hold: string, why: string): string {
@@ -1499,6 +1524,7 @@ export function gateWaitReply(hold: string, why: string): string {
         'it goes through once PA3 is updated, or if the developer says to go on without updating: then call ' +
         'release({hold: "skip-update"})'
     : why === GATE_RUN ? 'a PA3 update is running: it goes through when the update ends'
+    : why === GATE_PARK ? 'a PA3 update waits for the agents at work to reach a safe point, then installs: it goes through once it is in'
       : `this session start's update check has not answered yet: it answers by itself within ${String(START_CHECK_WAIT_MS / 60_000)} minutes of the start`
   return `waiting: ${hold} (${what}; the release stays queued and goes through by itself, no need to send it again)`
 }
@@ -1788,4 +1814,59 @@ export function bgJobOf(s: LoopState): BgJob | null {
   const o = v as Record<string, unknown>
   const steps = Array.isArray(o['steps']) ? INTAKE_STEPS.filter(x => (o['steps'] as unknown[]).includes(x)) : []
   return str(o['agentId']) === '' ? null : { steps, agentId: str(o['agentId']), sid: str(o['sid']), spawnedAt: num(o['spawnedAt']), lastCompleteAt: num(o['lastCompleteAt']) }
+}
+
+/**
+ * 3.36.7 (his word, 2026-12-05: "if no agent is actively running, its safe to install and reload, such as shells. but if
+ * an agent is actively thinking ... tells the agent to pause its work quickly so an update can install, reload plugins,
+ * then it resumes automatically"): a found release installs while a task runs once no agent is in a turn. One that is
+ * (Claude, an expert, a coder) is sent `parkText`: it reaches a safe point and runs `tools/pa_park.py`, which waits on
+ * PARK_FILE while PA3 installs and reloads, then tells it to go on in the same turn. Nothing is stopped or killed.
+ */
+export const PARK_FILE = '.run/mod/park.json'
+/** Agents asked to park that have not within this long: the update is put off (`off`), installed when nobody is in a turn. */
+export const PARK_WAIT_MS = 10 * 60_000
+/** After a put-off, the agents are asked again no sooner than this. */
+export const PARK_RETRY_MS = 60 * 60_000
+/** Agent types that only read and report: never asked, never wait for (retrievers, the thinkers, the planner). */
+const PARK_EXEMPT = /^(retriever-.*|pa-thinker|deep-thinker|pa-planner|Explore)$/
+
+/** The agents an install waits for: in a turn (running, pending), not exempt, not parked. */
+export function thinkingIds(list: readonly { id: string; status?: string; type?: string }[], parked: ReadonlySet<string>): string[] {
+  return list.filter(a => (a.status === 'running' || a.status === 'pending') && !PARK_EXEMPT.test(a.type ?? '') && !parked.has(a.id))
+    .map(a => a.id)
+}
+
+/** This process's ask for the release `version`: when (0 none yet), whom, and when the last one was put off (0 never). */
+export type Park = { version: string; askAt: number; asked: string[]; putOffAt: number }
+
+/** The install gate's step: install now (nobody in a turn), ask the agents in a turn not asked yet, wait, or put it off. */
+export function parkStep(thinking: readonly string[], p: Park, now: number):
+  { do: 'install' } | { do: 'ask'; ids: string[] } | { do: 'wait' } | { do: 'off' } {
+  if (thinking.length === 0) {
+    return { do: 'install' }
+  }
+  if (p.askAt === 0) {
+    return p.putOffAt > 0 && now - p.putOffAt < PARK_RETRY_MS ? { do: 'wait' } : { do: 'ask', ids: [...thinking] }
+  }
+  if (now - p.askAt >= PARK_WAIT_MS) {
+    return { do: 'off' }
+  }
+  const fresh = thinking.filter(id => !p.asked.includes(id))
+  return fresh.length > 0 ? { do: 'ask', ids: fresh } : { do: 'wait' }
+}
+
+/** PARK_FILE's text: the release, the state (`asked`, `installing`, `done`, `off`) and when. */
+export function parkDoc(version: string, state: 'asked' | 'installing' | 'done' | 'off', at: number, why = ''): string {
+  return `${JSON.stringify({ version, state, at, ...(why === '' ? {} : { why }) })}\n`
+}
+
+/** The message an agent in a turn gets: no stop, a safe point, the park command, go on after. */
+export function parkText(python: string, root: string, version: string): string {
+  return `‹pa› A PA3 update (${version}) is ready to install. This is no stop and nothing is wrong. Reach a safe point ` +
+    'soon: finish the step in hand, leave nothing half-done or staged, and start no new coder or long command. Then run, ' +
+    `in the foreground: cd "${root}" && ${python} tools/pa_park.py\n` +
+    'It waits while PA3 installs and reloads (usually a minute or two), then tells you to go on: carry on with your ' +
+    'work where you left it. If it says to run it again, run it again. If your work is already done and reported, ' +
+    'ignore this message and end your turn.'
 }

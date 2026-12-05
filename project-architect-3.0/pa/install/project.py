@@ -458,6 +458,40 @@ def _git(repo, *args, **kw):
     return proc.returncode, (proc.stdout or b"").decode("utf-8", "replace")
 
 
+GIT_LOCK_TRIES = 10       # 3.36.7: a git call that meets another process's index.lock is tried again
+GIT_LOCK_WAIT_S = 1.0
+
+
+def _git_retry(repo, *args):
+    """``_git`` that waits out another process's ``index.lock`` (3.36.7: an update installed while a task's shell or
+    agent runs git), up to :data:`GIT_LOCK_TRIES` tries :data:`GIT_LOCK_WAIT_S` apart."""
+    rc, out = _git(repo, *args)
+    tries = 1
+    while rc != 0 and "index.lock" in out and tries < GIT_LOCK_TRIES:
+        time.sleep(GIT_LOCK_WAIT_S)
+        rc, out = _git(repo, *args)
+        tries += 1
+    return rc, out
+
+
+def _commit_only(repo, message, rels):
+    """One commit of exactly ``rels`` (relative to ``repo``, taken literally, read from a file so no command line
+    overflows), anything else staged left staged; ``index.lock`` waited out (3.36.7)."""
+    import tempfile
+
+    fd, spec = tempfile.mkstemp(prefix="pa3-commit-", suffix=".txt")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write("\0".join(rels).encode("utf-8"))
+        return _git_retry(repo, "--literal-pathspecs", "commit", "-m", message,
+                          "--pathspec-from-file=%s" % spec, "--pathspec-file-nul")
+    finally:
+        try:
+            os.remove(spec)
+        except OSError:
+            pass
+
+
 def git_toplevel(repo):
     """The work tree holding ``repo``, or ``None`` when it is not a git repository."""
     rc, out = _git(repo, "rev-parse", "--show-toplevel")
@@ -1375,7 +1409,7 @@ def retire_claude_md(env):
         rel = RETIRED_CLAUDE
     moved = False
     if env.git_top and git_tracked(env.repo, "CLAUDE.md"):
-        rc, _out = _git(env.repo, "mv", "CLAUDE.md", rel)
+        rc, _out = _git_retry(env.repo, "mv", "CLAUDE.md", rel)
         moved = rc == 0
     if not moved:
         os.replace(src, env.path(rel))
@@ -1913,15 +1947,19 @@ def commit(env):
     failed = []
     for i in range(0, len(paths_rel), 60):
         chunk = paths_rel[i:i + 60]
-        rc, _out = _git(env.repo, "add", "--", *chunk)
+        rc, _out = _git_retry(env.repo, "add", "--", *chunk)
         if rc != 0:
             for rel in chunk:
-                if _git(env.repo, "add", "--", rel)[0] != 0:
+                if _git_retry(env.repo, "add", "--", rel)[0] != 0:
                     failed.append(rel)
-    rc, out = _git(env.repo, "diff", "--cached", "--name-only")
-    if rc != 0 or not out.strip():
+    # 3.36.7: an update may install while a task runs, so the commit takes this install's own paths only: what an agent
+    # at work has staged stays staged, out of PA3's commit
+    rc, out = _git(env.repo, "diff", "--cached", "--name-only", "--relative", "--no-renames", "-z")
+    mine = set(p.replace("\\", "/") for p in paths_rel)
+    staged = [n for n in out.split("\0") if n and n in mine] if rc == 0 else []
+    if not staged:
         return "SKIP", "nothing staged (already committed?)"
-    rc, out = _git(env.repo, "commit", "-m", COMMIT_MSG)
+    rc, out = _commit_only(env.repo, COMMIT_MSG, staged)
     if rc != 0:
         last = (out.strip().splitlines() or ["git commit failed"])[-1]
         return "FAIL", "git commit refused: %s" % last.strip()
@@ -2125,9 +2163,9 @@ def docs_index(env):
         write_changed(env, rel, _put_json_key(job_markers(env, text), DOCS_INDEX, PA_VERSION), backup=False)
     claude_md_pointer(env)
     phase_history(env)
-    staged = [p for p in (DOCS_INDEX_REL, PHASE_HISTORY_REL, rel, "CLAUDE.md") if _git(env.repo, "add", "--", p)[0] == 0]
+    staged = [p for p in (DOCS_INDEX_REL, PHASE_HISTORY_REL, rel, "CLAUDE.md") if _git_retry(env.repo, "add", "--", p)[0] == 0]
     if staged:
-        _git(env.repo, "commit", "-m", DOCS_INDEX_MSG, "--", *staged)
+        _git_retry(env.repo, "commit", "-m", DOCS_INDEX_MSG, "--", *staged)
     note((r.stdout.strip().splitlines() or ["index written"])[-1])
     return True
 

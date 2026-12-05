@@ -1,6 +1,6 @@
 # Installing Project Architect 3.0
 
-Project Architect 3.0, version 3.36.6: PA 3.3 (the version is the phase that published it).
+Project Architect 3.0, version 3.36.7: PA 3.3 (the version is the phase that published it).
 
 PA 3.2 is one session: you open a bare `claude` and talk with Claude, your partner. When you
 approve a plan, the mod (a Claude Code plugin the installer sets up) runs its tasks inside that
@@ -320,7 +320,8 @@ command; the statusline shows the same in red, and no task starts until PA3 is u
 go on without updating and work goes on for that session). While a session runs, the mod checks for a
 release every 15 minutes; one fetch serves the machine (a check skips its fetch when any project fetched in
 the last 14 minutes, and `update pa3` always fetches). Under `upgrade: auto` a release it finds installs at
-the next clean stop with no question (the running task finishes, no new task starts meanwhile), the mod
+the next safe point with no question (at once if no agent is in a turn; agents at work are asked to pause at a
+safe point and go on once it is in; shells keep running; no new task starts meanwhile), the mod
 reloads itself, and Claude says one line, "PA3 updated to X (hotfix): what changed. No action needed; work
 goes on", with a desktop toast (cause `update`; also to Discord when a webhook is set). Nothing is said in
 chat while it installs; the statusline shows it. Under `upgrade: ask` the picker asks, and "Not now" asks

@@ -6,7 +6,7 @@ import type { On } from 'claude-code'
 
 import { GIT_WRITE_MS, gitWrite, lastAssistantText, resolveBash, subagentTranscript } from './autopilot'
 import { stamp } from './journal'
-import { CONTINUE_TEXT, offlineNotice, RELEASE_CHECK_MS, RELOAD_NOTICE, RELOAD_WAIT_MS, START_CHECK } from './loop'
+import { CONTINUE_TEXT, offlineNotice, PARK_WAIT_MS, RELEASE_CHECK_MS, RELOAD_NOTICE, RELOAD_WAIT_MS, START_CHECK } from './loop'
 import { tailOf } from './trim'
 
 const ROOT = '/r'
@@ -3415,7 +3415,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(asked).toEqual([]) // his word: "no picker, default upgrade auto"
     expect(notices(w).filter(n => n.input.text.includes('3.28.2')).length).toBe(0) // nothing in chat until it loaded
     expect(relOf(w)).toMatchObject({ version: '3.28.2', step: 'install' })
-    expect(entries(w, 'mod-decision').some(p => (w.files.get(p) ?? '').includes('PA3 3.28.2, a hotfix (Fixes), is out (the release check): it installs at the clean stop'))).toBe(true)
+    expect(entries(w, 'mod-decision').some(p => (w.files.get(p) ?? '').includes('PA3 3.28.2, a hotfix (Fixes), is out (the release check): it installs at the next safe point'))).toBe(true)
     expect(w.files.get(RELM)).toBe('{"version":"3.28.2","kind":"hotfix","state":"install"}\n')
     expect(ran(w, 'tools/pa3_update.py').length).toBe(0) // the task runs on
     await $.turn.complete(complete('E1', 'STATUS: done\nCOMMIT: abc'))
@@ -3440,6 +3440,74 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(w.files.get(RELM)).toBe('{"version":"3.28.2","kind":"hotfix","state":"installed"}\n')
     expect(experts(w).length).toBe(1) // installed: no task starts on the old code
   })
+
+  // 3.36.7 (his word, 2026-12-05): a found release installs once no agent is in a turn, a task running or not; an
+  // agent in a turn is asked to park at a safe point (tools/pa_park.py waits on park.json), then goes on by itself.
+  const PARKF = `${BASE}/park.json`
+  const parkOf = (w: W): Record<string, unknown> => JSON.parse(w.files.get(PARKF) ?? '{}') as Record<string, unknown>
+  const parkAsks = (w: W): string[] => w.sends.filter(t => t.includes('tools/pa_park.py'))
+
+  test('3.36.7: an expert in a turn is asked to park, once; parked, the release installs and park.json says installing', { timeoutMs: 60_000 }, async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    on('tool.check', async () => ({ decision: 'allow', reason: 'core' }))
+    const w = world(on, { [STAMP]: old, [LOOP]: running() })
+    w.list = [{ id: 'E1', status: 'running', type: 'pa-expert' }]
+    w.answer = checkAnswer(w)
+    await $.session.start(START)
+    await clock.advance(10_000)
+    expect(relOf(w)).toMatchObject({ version: '3.28.2', step: 'install' })
+    expect(ran(w, 'tools/pa3_update.py').length).toBe(0)
+    expect(parkAsks(w).length).toBe(1)
+    expect(parkAsks(w)[0]).toContain('A PA3 update (3.28.2) is ready to install. This is no stop and nothing is wrong.')
+    expect(parkAsks(w)[0]).toContain('If your work is already done and reported, ignore this message')
+    expect(parkOf(w)).toMatchObject({ version: '3.28.2', state: 'asked' })
+    expect(entries(w, 'mod-decision').some(e => (w.files.get(e) ?? '').includes('PA3 3.28.2 waits for a safe point: E1 asked to park'))).toBe(true)
+    await clock.advance(10_000)
+    expect(parkAsks(w).length).toBe(1) // asked once
+    await $.tool.check({ tool: 'Bash', agentId: 'E1', input: { command: `cd "${ROOT}" && py tools/pa_park.py` } })
+    await clock.advance(2_000)
+    expect(ran(w, 'tools/pa3_update.py')).toEqual([['py', 'tools/pa3_update.py', '--detach']])
+    expect(parkOf(w)).toMatchObject({ version: '3.28.2', state: 'installing' })
+  })
+
+  test('3.36.7: agents waiting on their own work (a shell) and a retriever at work are in no turn that matters: it installs at once, nobody asked', { timeoutMs: 60_000 }, async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { [STAMP]: old, [LOOP]: running() })
+    w.list = [{ id: 'E1', status: 'waiting', type: 'pa-expert' }, { id: 'R1', status: 'running', parentId: 'E1', type: 'retriever-code' }]
+    w.answer = checkAnswer(w)
+    await $.session.start(START)
+    await clock.advance(10_000)
+    expect(ran(w, 'tools/pa3_update.py')).toEqual([['py', 'tools/pa3_update.py', '--detach']])
+    expect(parkAsks(w)).toEqual([])
+    expect(w.files.has(PARKF)).toBe(false)
+  })
+
+  test('3.36.7: an agent not parked within 10 minutes: put off (park.json off), then it installs once nobody is in a turn', { timeoutMs: 60_000 }, async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { [STAMP]: old, [LOOP]: running() })
+    w.list = [{ id: 'E1', status: 'running', type: 'pa-expert' }]
+    w.answer = checkAnswer(w)
+    await $.session.start(START)
+    await clock.advance(10_000)
+    expect(parkOf(w)).toMatchObject({ state: 'asked' })
+    await clock.advance(PARK_WAIT_MS)
+    await clock.advance(2_000)
+    expect(parkOf(w)).toMatchObject({ version: '3.28.2', state: 'off', why: 'not every agent reached a safe point in 10 minutes' })
+    expect(ran(w, 'tools/pa3_update.py').length).toBe(0)
+    expect(parkAsks(w).length).toBe(1) // not asked again within the hour
+    w.list = [{ id: 'E1', status: 'waiting', type: 'pa-expert' }]
+    await clock.advance(2_000)
+    expect(ran(w, 'tools/pa3_update.py')).toEqual([['py', 'tools/pa3_update.py', '--detach']])
+  })
+
+  for (const [was, now] of [['installing', 'done'], ['asked', 'off']] as const) {
+    test(`3.36.7: a start finding park.json ${was} (${was === 'installing' ? 'the mod\'s own reload after the install' : 'a restart before it'}): ${now}`, async ($, on) => {
+      mock.clock(on, { now: NOW })
+      const w = world(on, { [PARKF]: `{"version":"3.28.2","state":"${was}","at":${String(NOW - 30_000)}}\n` })
+      await $.session.start(START)
+      expect(parkOf(w)).toMatchObject({ version: '3.28.2', state: now })
+    })
+  }
 
   test('3.28.6 T19: the release check passes Claude and the journal the facts only, never the hook\'s pa3_update.py line', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
@@ -3660,11 +3728,12 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
   test('3.28.2 T17: release({hold: "update"}) with the install chosen is accepted; with no newer release, refused so', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [LOOP]: running({ release: chosen }), [STAMP]: fresh })
+    w.list = [{ id: 'E1', status: 'running', type: 'pa-expert' }] // 3.36.7: in a turn, so the install waits for it to park
     await $.session.start(START)
     releaseReq(w, clock.now(), { hold: 'update' })
     await clock.advance(10_000)
     expect(notices(w).map(n => n.input.text).filter(t => t.includes(': update') || t.includes('PA3 release'))).toEqual([
-      'released: update (the install of PA3 3.28.2 is already chosen; it runs at the clean stop, now if no expert or coder is working)'])
+      'released: update (the install of PA3 3.28.2 is already chosen; it installs at the next safe point, now if no agent is in a turn, else once those at work have parked)'])
     w.files.set(LOOP, JSON.stringify({ ...(JSON.parse(w.files.get(LOOP) ?? '{}') as object), release: null }))
     releaseReq(w, clock.now(), { hold: 'update' })
     await clock.advance(10_000)
@@ -3851,7 +3920,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(ran(w, CHECK).length).toBe(1)
     expect(ran(w, CHECK)[0]).toContain('--now') // 3.35.2: asked for, it always fetches
     expect(notices(w).map(n => n.input.text).filter(t => t.startsWith('released: update'))).toEqual(
-      ['released: update (PA3 3.28.2 found just now; it installs at the clean stop, now if no expert or coder is working)'])
+      ['released: update (PA3 3.28.2 found just now; it installs at the next safe point, now if no agent is in a turn, else once those at work have parked)'])
   })
 
   test('3.35.2: a session start\'s catch-up with no release record says nothing in chat while it runs (3.35.1 told Claude)', async ($, on) => {
@@ -4439,6 +4508,61 @@ describe('a stopped loop agent (T11-fix2)', () => {
     expect(notices(w)[0]?.input.text).toContain("E1 left Claude Code's agent list, and it was not a Ctrl+C")
     expect(notices(w)[0]?.input.text).not.toContain('stopped (Ctrl+C')
     expect([w.sends.length, w.spawns.length]).toEqual([0, 0])
+  })
+
+  // 3.36.7: bfm T22 2026-12-05: its one hand-back spent on a WAITING: line, the expert sent its report as a plain
+  // message (no report word), ended its turn waiting for Claude, and left the list: "went away without a report".
+  const plainReport = '<agent-message from="E1">\nThe engine patch is proven verdict-safe. Land it (R358): selftest, ' +
+    'kit-corpus, tools-health, commit. Then message me and I relaunch loop B3.\n</agent-message>'
+  const endedNotice = '<task-notification>\n<task-id>E1</task-id>\n<status>completed</status>\n<result>This agent\'s ' +
+    'report was delivered to you as a message from "E1" (its SubagentHandback call). Read it there; it is not repeated ' +
+    'here.\n</result>\n</task-notification>'
+  test('3.36.7: a run that ended on its own, then gone from the list: its plain message routes to Claude, no "went away"', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { [LOOP]: running() })
+    await $.session.start(START)
+    await clock.advance(2_000)
+    await $.prompt.submit({ text: plainReport, origin: { kind: 'peer' }, wait: false })
+    await $.prompt.submit({ text: endedNotice, origin: { kind: 'task-notification' }, wait: false })
+    w.list = []
+    await clock.advance(2_000)
+    await clock.advance(2_000)
+    expect(loop2(w).holds).toEqual(['question'])
+    const texts = notices(w).map(x => x.input.text)
+    expect(texts.some(t => t.includes('went away'))).toBe(false)
+    const n = texts.find(t => t.includes('T1 blocked:')) ?? ''
+    expect(n).toContain('Land it (R358): selftest, kit-corpus, tools-health, commit. Then message me and I relaunch loop B3.')
+    expect([w.sends.length, w.spawns.length]).toEqual([0, 0])
+  })
+
+  test('3.36.7: listed completed, then gone: an ended run with no words left still says it went away', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { [LOOP]: running() })
+    await $.session.start(START)
+    await clock.advance(2_000)
+    w.list = [{ id: 'E1', status: 'completed', type: 'pa-expert' }]
+    await clock.advance(2_000)
+    w.list = []
+    await clock.advance(2_000)
+    expect(loop2(w).holds).toEqual(['stopped'])
+    expect(notices(w)[0]?.input.text).toContain("T1's expert went away without a report")
+  })
+
+  test('3.36.7: a notice that it waits on its own background work is no end: gone with no shell, it went away', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { [LOOP]: running() })
+    await $.session.start(START)
+    w.list = [{ id: 'E1', status: 'running', type: 'pa-expert' }] // at work: no end seen
+    await clock.advance(2_000)
+    await $.prompt.submit({ text: plainReport, origin: { kind: 'peer' }, wait: false })
+    await $.prompt.submit({ text: '<task-notification>\n<task-id>E1</task-id>\n<status>completed</status>\n<summary>Agent ' +
+      '"T1" is waiting on its own background work</summary>\n<result>This agent has not reported yet.</result>\n' +
+      '</task-notification>', origin: { kind: 'task-notification' }, wait: false })
+    w.list = []
+    await clock.advance(2_000)
+    await clock.advance(2_000)
+    expect(loop2(w).holds).toEqual(['stopped'])
+    expect(notices(w)[0]?.input.text).toContain("T1's expert went away without a report")
   })
 
   test('3.33: killed is the Ctrl+C notice', async ($, on) => {
