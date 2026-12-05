@@ -2,6 +2,12 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.36.4 — A finished update no longer stays "running"
+
+- On Windows, a finished update could stay marked as still running if PA3's statusline was reading its status file at
+  that moment: the project then never said it had updated and never reloaded. The status is now written until it lands.
+- PA3's tests no longer assume a Windows machine; they pass on Linux and macOS too.
+
 ## 3.36.3 — Tests on every release, and a Security page
 
 - Every release now runs PA3's tests on Linux, Windows and macOS. The README links the runs, a test report and a

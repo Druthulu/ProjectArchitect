@@ -571,7 +571,7 @@ RECOMMENDED: A`))
 
   test('runEnded: a busy child or a recent turn keeps waiting; then the transcript gives the contract', async ($, on) => {
     const clock = mock.clock(on, { now: 1_000 })
-    const tr = subagentTranscript('C:\\p\\S1.jsonl', 'S1', 'E1')
+    const tr = subagentTranscript('/p/S1.jsonl', 'S1', 'E1')
     const rows = [
       { type: 'assistant', message: { content: [{ type: 'text', text: 'Briefing the coder.' }] } },
       { type: 'user', message: { content: 'ok' } },
@@ -579,7 +579,7 @@ RECOMMENDED: A`))
     ]
     const w = world(on, { [norm(tr)]: rows.map(r => JSON.stringify(r)).join('\n') })
     await $.session.start(START)
-    await $.classic.SessionStart({ source: 'startup', session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
+    await $.classic.SessionStart({ source: 'startup', session_id: 'S1', transcript_path: '/p/S1.jsonl' } as never)
     await clock.advance(2_000)
     releaseReq(w, 3_000, { hold: 'session' }) // 3.23 T13d.c11: the session start waits for the developer
     w.list = [...w.list, { id: 'C1', status: 'running', parentId: 'E1', type: 'pa-coder' }]
@@ -617,11 +617,11 @@ RECOMMENDED: A`))
 
   test('3.25 T3: an ended run whose last text has no status word routes a block carrying that text', async ($, on) => {
     const clock = mock.clock(on, { now: 1_000 })
-    const tr = subagentTranscript('C:\\p\\S1.jsonl', 'S1', 'E1')
+    const tr = subagentTranscript('/p/S1.jsonl', 'S1', 'E1')
     const rows = [{ type: 'assistant', message: { content: [{ type: 'text', text: 'Finished the parser; the gate passes.' }] } }]
     const w = world(on, { [norm(tr)]: rows.map(r => JSON.stringify(r)).join('\n') })
     await $.session.start(START)
-    await $.classic.SessionStart({ source: 'startup', session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
+    await $.classic.SessionStart({ source: 'startup', session_id: 'S1', transcript_path: '/p/S1.jsonl' } as never)
     await clock.advance(2_000)
     releaseReq(w, 3_000, { hold: 'session' })
     await clock.advance(4_000) // the release, then the spawn
@@ -2207,7 +2207,7 @@ describe('the session hold (T13d.c11, 3.35: no hold at a start)', () => {
       const w = world(on, { [`${BASE}/S1/state.json`]: PRIOR })
       w.list = [{ id: 'P1', status: 'idle', type: 'pa-claude' }]
       await $.session.start(ISTART)
-      await $.classic.SessionStart({ source, session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
+      await $.classic.SessionStart({ source, session_id: 'S1', transcript_path: '/p/S1.jsonl' } as never)
       for (let i = 0; i < 6 && experts(w).length === 0; i += 1) {
         await clock.advance(2_000)
       }
@@ -2220,7 +2220,7 @@ describe('the session hold (T13d.c11, 3.35: no hold at a start)', () => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [LOOP]: orphan(NOW - 50_000) })
     await $.session.start(START)
-    await $.classic.SessionStart({ source: 'resume', session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
+    await $.classic.SessionStart({ source: 'resume', session_id: 'S1', transcript_path: '/p/S1.jsonl' } as never)
     for (let i = 0; i < 3; i += 1) {
       await clock.advance(2_000)
     }
@@ -2232,7 +2232,7 @@ describe('the session hold (T13d.c11, 3.35: no hold at a start)', () => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [LOOP]: orphan(NOW - 50_000), [`${ROOT}/${START_CHECK}`]: JSON.stringify({ session: 'S1', at: (NOW - 3_600_000) / 1000, update: false }) })
     await $.session.start(START)
-    await $.classic.SessionStart({ source: 'resume', session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
+    await $.classic.SessionStart({ source: 'resume', session_id: 'S1', transcript_path: '/p/S1.jsonl' } as never)
     for (let i = 0; i < 3; i += 1) {
       await clock.advance(2_000)
     }
@@ -2248,7 +2248,7 @@ describe('the session hold (T13d.c11, 3.35: no hold at a start)', () => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [LOOP]: orphan(NOW - 50_000), [`${ROOT}/${START_CHECK}`]: '{}' })
     await $.session.start(START)
-    await $.classic.SessionStart({ source: 'resume', session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
+    await $.classic.SessionStart({ source: 'resume', session_id: 'S1', transcript_path: '/p/S1.jsonl' } as never)
     for (let i = 0; i < 55; i += 1) {
       await clock.advance(2_000)
     }
@@ -2264,7 +2264,7 @@ describe('the session hold (T13d.c11, 3.35: no hold at a start)', () => {
     const w = world(on, { [LOOP]: orphan(NOW - 50_000), [`${ROOT}/.run/P37/census/sites.jsonl`]: '{}\n' })
     const asked = askWith(on, w, ['Not now'])
     await $.session.start(START)
-    await $.classic.SessionStart({ source: 'resume', session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
+    await $.classic.SessionStart({ source: 'resume', session_id: 'S1', transcript_path: '/p/S1.jsonl' } as never)
     for (let i = 0; i < 6; i += 1) {
       await clock.advance(2_000)
     }
@@ -2279,7 +2279,7 @@ describe('the session hold (T13d.c11, 3.35: no hold at a start)', () => {
     const w = world(on, { [LOOP]: orphan(NOW - 50_000), [`${ROOT}/.run/P37/census/sites.jsonl`]: '{}\n' })
     const asked = askWith(on, w, ['Catch up now (Recommended)'])
     await $.session.start(START)
-    await $.classic.SessionStart({ source: 'resume', session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
+    await $.classic.SessionStart({ source: 'resume', session_id: 'S1', transcript_path: '/p/S1.jsonl' } as never)
     for (let i = 0; i < 6; i += 1) {
       await clock.advance(2_000)
     }
@@ -2294,7 +2294,7 @@ describe('the session hold (T13d.c11, 3.35: no hold at a start)', () => {
     doc.task['paused'] = { at: NOW - 60_000 }
     const w = world(on, { [LOOP]: JSON.stringify(doc) })
     await $.session.start(START)
-    await $.classic.SessionStart({ source: 'resume', session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
+    await $.classic.SessionStart({ source: 'resume', session_id: 'S1', transcript_path: '/p/S1.jsonl' } as never)
     for (let i = 0; i < 3; i += 1) {
       await clock.advance(2_000)
     }
@@ -2311,7 +2311,7 @@ describe('the session hold (T13d.c11, 3.35: no hold at a start)', () => {
     const w = world(on, { [LOOP]: orphan(NOW - 50_000), [`${BASE}/S1/state.json`]: PRIOR })
     w.list = [{ id: 'P1', status: 'idle', type: 'pa-claude' }]
     await $.session.start(ISTART)
-    await $.classic.SessionStart({ source: 'resume', session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
+    await $.classic.SessionStart({ source: 'resume', session_id: 'S1', transcript_path: '/p/S1.jsonl' } as never)
     await $.prompt.submit({ text: 'where is the phase at?', origin: { kind: 'composer' }, wait: false })
     await clock.advance(2_000)
     const first = delivered(w).filter(t => t.includes('where is the phase at?'))
@@ -2325,7 +2325,7 @@ describe('the session hold (T13d.c11, 3.35: no hold at a start)', () => {
     w.answer = launchDoc({ curate: CURATE })
     const asked = askWith(on, w, ['Run it now (Recommended)'])
     await $.session.start(START)
-    await $.classic.SessionStart({ source: 'startup', session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
+    await $.classic.SessionStart({ source: 'startup', session_id: 'S1', transcript_path: '/p/S1.jsonl' } as never)
     for (let i = 0; i < 6; i += 1) {
       await clock.advance(2_000)
     }
@@ -2569,7 +2569,7 @@ describe('generation start (T6a2)', () => {
     const w = noPlanWorld(on, { [PA_JSON]: paWith({ ...FIRST, intake: 'pending' }), [`${ROOT}/GENERATION_PLAN.md`]: '# gen\n', [`${BASE}/S1/state.json`]: PRIOR })
     intakeWorld(w)
     await $.session.start(ISTART)
-    await $.classic.SessionStart({ source: 'startup', session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
+    await $.classic.SessionStart({ source: 'startup', session_id: 'S1', transcript_path: '/p/S1.jsonl' } as never)
     await clock.advance(10_000)
     expect(intakes(w)).toEqual([])
     await $.prompt.submit({ ...HELLO, text: 'Start the work.' })
@@ -4219,7 +4219,7 @@ describe('the phase close (T6b)', () => {
       const asked = askWith(on, w, ['Run it now (Recommended)'])
       w.list = [{ id: 'P1', status: 'idle', type: 'pa-claude' }]
       await $.session.start(ISTART)
-      await $.classic.SessionStart({ source, session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
+      await $.classic.SessionStart({ source, session_id: 'S1', transcript_path: '/p/S1.jsonl' } as never)
       for (let i = 0; i < 3; i += 1) {
         await clock.advance(2_000)
       }
@@ -5084,7 +5084,7 @@ describe('leftovers after a hand-back, and the 30-minute notice (3.32.1)', () =>
   })
 
   // T2: the diagnostic snapshot, written before the route; a failure is journaled and the route goes on.
-  const CODER_TR = norm(subagentTranscript('C:\\p\\S1.jsonl', 'S1', 'C1'))
+  const CODER_TR = norm(subagentTranscript('/p/S1.jsonl', 'S1', 'C1'))
   const coderRows = [
     { type: 'assistant', timestamp: '2026-11-02T10:00:03Z', version: '2.1.300',
       message: { content: [{ type: 'tool_use', id: 'u1', name: 'Bash', input: { command: 'bash tools/run.sh gate -- pytest', run_in_background: true } }] } },
@@ -5098,12 +5098,12 @@ describe('leftovers after a hand-back, and the 30-minute notice (3.32.1)', () =>
     const clock = mock.clock(on, { now: NOW })
     on('tool.check', async () => ({ decision: 'allow', reason: 'core' }))
     const w = world(on, { [LOOP]: reported(DONE), [CODER_TR]: coderRows, [`${BASE}/S1/agents/C1.json`]: '{"type":"pa-coder"}',
-      [norm(subagentTranscript('C:\\p\\S1.jsonl', 'S1', 'E1'))]: JSON.stringify({ type: 'assistant', version: '2.1.301', message: { content: 'done.' } }) })
+      [norm(subagentTranscript('/p/S1.jsonl', 'S1', 'E1'))]: JSON.stringify({ type: 'assistant', version: '2.1.301', message: { content: 'done.' } }) })
     w.answer = argv => (argv[0] === 'ps' ? ok('PID PPID ELAPSED COMMAND\n42 1 05:00 node gate.js --token s3cr3t\n') : defaultAnswer(argv))
     w.list = [CODER]
     await $.session.start(START)
     // the transcript path only: a startup's SessionStart would hold the loop for the developer
-    await $.classic.SessionStart({ source: 'compact', session_id: 'S1', transcript_path: 'C:\\p\\S1.jsonl' } as never)
+    await $.classic.SessionStart({ source: 'compact', session_id: 'S1', transcript_path: '/p/S1.jsonl' } as never)
     await handBack($, 'C1', 'done. Roads added.')
     await tick(clock, 30_000)
     expect(routed(w)).toBe(1)

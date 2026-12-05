@@ -39,10 +39,14 @@ class NotifyTest(unittest.TestCase):
         os.environ["PA_LEDGER_DIR"] = self.dir
         self.rec = Recorder()
         notify.set_spawner(self.rec)
+        # 3.36.4: the toast path on any OS (a Linux or macOS runner has no powershell.exe; the policy is under test)
+        self._powershell_exe = notify._powershell_exe
+        notify._powershell_exe = lambda machine: "powershell.exe"
         self.cfg = config.defaults()
 
     def tearDown(self):
         notify.set_spawner(None)
+        notify._powershell_exe = self._powershell_exe
         os.environ.pop("PA_LEDGER_DIR", None)
         shutil.rmtree(self.dir, ignore_errors=True)
 

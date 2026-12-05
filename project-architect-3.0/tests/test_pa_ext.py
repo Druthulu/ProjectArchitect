@@ -78,7 +78,8 @@ class _Base(unittest.TestCase):
         self._env = {k: os.environ.get(k) for k in ENV_KEYS}
         for k in ("PA3_DOUBLECLICK", "PA_MOD_PA3_DIR"):
             os.environ.pop(k, None)
-        self.home = tempfile.mkdtemp(prefix="pa3-ext-")
+        # 3.36.4: the real path (macOS /var is /private/var; Windows CI's TEMP is 8.3: RUNNER~1)
+        self.home = os.path.realpath(tempfile.mkdtemp(prefix="pa3-ext-"))
         os.environ["USERPROFILE"] = self.home
         os.environ["HOME"] = self.home
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)

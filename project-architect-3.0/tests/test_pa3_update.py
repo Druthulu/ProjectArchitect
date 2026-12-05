@@ -232,6 +232,48 @@ class Pa3UpdateTest(unittest.TestCase):
         self.assertEqual(run(), 2)
         self.assertEqual((state()["state"], state()["mode"], state()["rc"]), ("done", "update", 2))
 
+    def test_marker_write_retries_the_replace_then_writes_in_place(self):
+        """3.36.4 (SB, 2026-12-04): a replace that fails while a reader holds the marker is retried; when every try
+        fails the marker is written in place, so a finished run never stays ``running``."""
+        from unittest import mock
+        marker = os.path.join(self.root, "update.json")
+        self._write("proj/update.json", '{"state": "running"}')
+        real, calls = os.replace, []
+
+        def flaky(src, dst):
+            calls.append(dst)
+            if len(calls) < 4:
+                raise PermissionError(13, "in use")
+            real(src, dst)
+
+        with mock.patch.object(upd.os, "replace", flaky), mock.patch.object(upd.time, "sleep"):
+            upd._write_marker(marker, {"state": "done", "rc": 0})
+        self.assertEqual(len(calls), 4)
+        with open(marker, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["state"], "done")
+        self.assertFalse(os.path.exists(marker + ".tmp"))
+
+        def never(src, dst):
+            raise PermissionError(13, "in use")
+
+        with mock.patch.object(upd.os, "replace", never), mock.patch.object(upd.time, "sleep") as slept:
+            upd._write_marker(marker, {"state": "done", "rc": 2})
+        self.assertEqual(slept.call_count, upd.REPLACE_TRIES - 1)
+        with open(marker, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["rc"], 2)
+        self.assertFalse(os.path.exists(marker + ".tmp"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows: a replace over a file another handle holds open")
+    def test_marker_write_outlasts_a_reader_on_windows(self):
+        import threading
+        marker = os.path.join(self.root, "update.json")
+        self._write("proj/update.json", '{"state": "running"}')
+        fh = open(marker, encoding="utf-8")       # Python's open shares no delete: the statusline's read
+        threading.Timer(0.4, fh.close).start()
+        upd._write_marker(marker, {"state": "done", "rc": 0})
+        with open(marker, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["state"], "done")
+
     def test_clone_matches_package_clone_dir(self):
         old = os.environ.get("CLAUDE_CONFIG_DIR")
         os.environ["CLAUDE_CONFIG_DIR"] = self.cfg

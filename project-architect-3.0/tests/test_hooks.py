@@ -124,6 +124,9 @@ class LedgerCase(unittest.TestCase):
         self.run_rebuilds = True
         self.repairs = []                  # 3.15.3: the Stop hook's detached savings repairs, never run
         notify.set_spawner(self._spawn)
+        # 3.36.4: the toast path on any OS (a Linux or macOS runner has no powershell.exe; the policy is under test)
+        self._powershell_exe = notify._powershell_exe
+        notify._powershell_exe = lambda machine: "powershell.exe"
         self._auth = accounts.auth_status
         accounts.auth_status = lambda *a, **k: {"email": ACCOUNT, "source": "auth",
                                                 "org_name": "probe-org"}
@@ -131,6 +134,7 @@ class LedgerCase(unittest.TestCase):
     def tearDown(self):
         accounts.auth_status = self._auth
         notify.set_spawner(None)
+        notify._powershell_exe = self._powershell_exe
         os.environ.pop("PA_LEDGER_DIR", None)
         for key, old in self._old_env.items():
             if old is None:

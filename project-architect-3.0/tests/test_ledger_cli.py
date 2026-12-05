@@ -794,11 +794,15 @@ class ModCommandsTest(unittest.TestCase):
         paths.ensure_ledger_tree()
         self.spawned = []
         notify.set_spawner(lambda cmd, env: self.spawned.append(cmd))
+        # 3.36.4: the toast path on any OS (a Linux or macOS runner has no powershell.exe; the policy is under test)
+        self._powershell_exe = notify._powershell_exe
+        notify._powershell_exe = lambda machine: "powershell.exe"
 
     def tearDown(self):
         from pa import notify
 
         notify.set_spawner(None)
+        notify._powershell_exe = self._powershell_exe
         if self._old_env is None:
             os.environ.pop("PA_LEDGER_DIR", None)
         else:

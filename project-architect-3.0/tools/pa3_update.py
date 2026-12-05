@@ -206,12 +206,31 @@ def _write_marker(path, doc):
     _write_text(path, json.dumps(doc, indent=1))
 
 
+REPLACE_TRIES = 50          # x 0.1 s: a reader holding the file (Windows) lets go within a refresh
+
+
 def _write_text(path, text):
+    """Write ``path`` through ``<path>.tmp`` and a replace. 3.36.4: on Windows the replace fails while another
+    process has ``path`` open (PA3's statusline reads the run marker on every refresh), and one failed try left a
+    finished run's marker saying ``running`` for good (SB, 2026-12-04): the replace is retried, then the file is
+    written in place."""
+    tmp = path + ".tmp"
     try:
-        tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
-        os.replace(tmp, path)
+    except OSError:
+        return
+    for k in range(REPLACE_TRIES):
+        try:
+            os.replace(tmp, path)
+            return
+        except OSError:
+            if k + 1 < REPLACE_TRIES:
+                time.sleep(0.1)
+    try:
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.remove(tmp)
     except OSError:
         pass
 

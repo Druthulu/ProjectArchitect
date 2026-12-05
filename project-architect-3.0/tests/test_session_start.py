@@ -618,7 +618,8 @@ class OfferInstallTest(unittest.TestCase):
     """_offer_install: the session-start install offer for ungoverned repos."""
 
     def setUp(self):
-        self.tmpdir = tempfile.mkdtemp(prefix="pa3-offer-")
+        # 3.36.4: the real path (macOS /var is /private/var; Windows CI's TEMP is 8.3: RUNNER~1)
+        self.tmpdir = os.path.realpath(tempfile.mkdtemp(prefix="pa3-offer-"))
         self.addCleanup(self._cleanup)
         self.ledger = os.path.join(self.tmpdir, "ledger")
         os.makedirs(self.ledger)

@@ -107,7 +107,8 @@ class ToolCase(unittest.TestCase):
     """A temp project tree plus a `tool()` runner."""
 
     def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="pa3-")
+        # 3.36.4: the real path (macOS /var is /private/var; Windows CI's TEMP is 8.3: RUNNER~1)
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="pa3-"))
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.cur = os.path.join(self.root, "phase-ends", "current")
         write(os.path.join(self.root, ".claude", "pa.json"), json.dumps({

@@ -1610,9 +1610,9 @@ type Dialog = {
   down: boolean
 }
 
-const LEARNED = { result: { plan: null, isAgent: false, filePath: 'C:\\Users\\u\\.claude\\plans\\wild-petting-raccoon.md' }, text: 'User has approved exiting plan mode. You can now proceed.' }
+const LEARNED = { result: { plan: null, isAgent: false, filePath: '/Users/u/.claude/plans/wild-petting-raccoon.md' }, text: 'User has approved exiting plan mode. You can now proceed.' }
 const PLANFILE = '/Users/u/.claude/plans/wild-petting-raccoon.md' // as norm() keys it
-const APPROVED_EXIT = { result: { plan: '# P\n', isAgent: false, filePath: 'C:\\Users\\u\\.claude\\plans\\wild-petting-raccoon.md' }, text: 'User has approved your plan. You can now start coding.' }
+const APPROVED_EXIT = { result: { plan: '# P\n', isAgent: false, filePath: '/Users/u/.claude/plans/wild-petting-raccoon.md' }, text: 'User has approved your plan. You can now start coding.' }
 /** ExitPlanMode outside plan mode on 2.1.293 (T11, 7e778bd0). */
 const NOT_IN_PLAN = { result: 'Error: You are not in plan mode. To enter plan mode, call the EnterPlanMode tool first.', text: '<tool_use_error>Error: You are not in plan mode.</tool_use_error>', isError: true }
 const questionOf = (e: unknown): string => ((e as { questions?: { question?: string }[] }).questions ?? [])[0]?.question ?? ''
@@ -1883,11 +1883,11 @@ describe('router plans and asks (T8c)', () => {
     const w = world(on, { [`${ROOT}/.claude/pa.json`]: PY, [`${BASE}/S1/state.json`]: P1(), [PLAN_MD]: 'the plan', [r1]: b1 }, { PA_MOD_DEBUG: '1' })
     const n = net(on)
     n.list = [{ id: 'P1', status: 'idle' }]
-    n.run = argv => argv[1] === '-c' && argv[3] === 'C:\\t\\S1.jsonl'
-      ? { exitCode: 0, stdout: 'C:\\Users\\u\\.claude\\plans\\cozy-snuggling-bonbon.md\n', stderr: '' }
+    n.run = argv => argv[1] === '-c' && argv[3] === '/t/S1.jsonl'
+      ? { exitCode: 0, stdout: '/Users/u/.claude/plans/cozy-snuggling-bonbon.md\n', stderr: '' }
       : { exitCode: 2, stdout: '', stderr: 'invalid choice' }
     const d = dialog(on, w)
-    await $.classic.SessionStart({ source: 'startup', session_id: 'S1', transcript_path: 'C:\\t\\S1.jsonl' } as never)
+    await $.classic.SessionStart({ source: 'startup', session_id: 'S1', transcript_path: '/t/S1.jsonl' } as never)
     await $.session.start(ISTART)
     await clock.advance(1_000)
     await clock.advance(1_000)

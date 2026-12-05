@@ -37,7 +37,8 @@ def put(path, data):
 
 class Fixture(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="pa3-bugreport-")
+        # 3.36.4: the real path (macOS /var is /private/var; Windows CI's TEMP is 8.3: RUNNER~1)
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="pa3-bugreport-"))
         self.home = os.path.join(self.tmp, "alice")
         self.root = os.path.join(self.home, "proj")
         self.cfg = os.path.join(self.home, ".claude")
