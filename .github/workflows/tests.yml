@@ -1,0 +1,252 @@
+# tests.yml -- the package's test suite on Linux, Windows and macOS, for each release tag and on demand (3.36.3).
+# Results: per-test rows in the run's checks (JUnit), an Allure report and the coverage report on the repo's
+# GitHub Pages, and the coverage badge's numbers beside them. Runs only in the public repository.
+name: tests
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  python:
+    if: github.repository == 'Druthulu/ProjectArchitect'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      PYTHONIOENCODING: utf-8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Test tools (CI only; the package itself needs only the standard library)
+        run: python -m pip install --quiet pytest allure-pytest coverage
+      - name: Git identity for the tests' own repositories
+        run: |
+          git config --global user.name "PA3 CI"
+          git config --global user.email "ci@users.noreply.github.com"
+      - name: Run the suite (under coverage on Linux, its Python subprocesses too)
+        working-directory: project-architect-3.0
+        run: |
+          out="$RUNNER_TEMP/results"
+          mkdir -p "$out/allure" "$RUNNER_TEMP/cov"
+          pkg="$GITHUB_WORKSPACE/project-architect-3.0"
+          cat > "$RUNNER_TEMP/coveragerc" <<EOF
+          [run]
+          source = $pkg
+          omit = $pkg/tests/*
+          parallel = true
+          patch = subprocess
+          data_file = $RUNNER_TEMP/cov/.coverage
+          disable_warnings = no-data-collected, module-not-imported, module-not-measured, couldnt-parse
+          EOF
+          run=(python -m pytest)
+          if [ "$RUNNER_OS" = Linux ]; then run=(python -m coverage run --rcfile="$RUNNER_TEMP/coveragerc" -m pytest); fi
+          "${run[@]}" tests --ignore=tests/fixtures -p no:cacheprovider -q -rs \
+            --junitxml="$out/junit-$RUNNER_OS.xml" --alluredir="$out/allure"
+      - name: Label the Allure results with this OS
+        if: always()
+        shell: python
+        run: |
+          import glob, json, os
+          osname = os.environ["RUNNER_OS"]
+          for path in glob.glob(os.path.join(os.environ["RUNNER_TEMP"], "results", "allure", "*-result.json")):
+              with open(path, encoding="utf-8") as f:
+                  r = json.load(f)
+              r["labels"] = [l for l in r.get("labels", []) if l.get("name") != "parentSuite"]
+              r["labels"].append({"name": "parentSuite", "value": osname})   # the tree: OS, module, class
+              r.setdefault("parameters", []).append({"name": "os", "value": osname})
+              r["historyId"] = f"{r.get('historyId', '')}-{osname}"
+              with open(path, "w", encoding="utf-8") as f:
+                  json.dump(r, f)
+      - name: Coverage report
+        if: always() && runner.os == 'Linux'
+        working-directory: project-architect-3.0
+        run: |
+          python -m coverage combine --rcfile="$RUNNER_TEMP/coveragerc" -q
+          python -m coverage html --rcfile="$RUNNER_TEMP/coveragerc" -q -d "$RUNNER_TEMP/results/coverage" \
+            --title "Project Architect 3.0 coverage"
+          python -m coverage json --rcfile="$RUNNER_TEMP/coveragerc" -q -o "$RUNNER_TEMP/results/coverage.json"
+          python -m coverage report --rcfile="$RUNNER_TEMP/coveragerc" --format=total
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-${{ runner.os }}
+          path: ${{ runner.temp }}/results
+          retention-days: 30
+
+  mod:
+    if: github.repository == 'Druthulu/ProjectArchitect'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Install Claude Code
+        run: npm i -g @anthropic-ai/claude-code@latest
+      - name: The mod's tests (claude plugin test; no login needed)
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/results/mod"
+          claude plugin test project-architect-3.0/mod/pa 2>&1 | tee "$RUNNER_TEMP/mod.log"
+      - name: The mod's results as JUnit
+        if: always()
+        shell: python
+        run: |
+          import os, re
+          from xml.sax.saxutils import quoteattr
+          tmp = os.environ["RUNNER_TEMP"]
+          suites, current = {}, None
+          with open(os.path.join(tmp, "mod.log"), encoding="utf-8", errors="replace") as f:
+              for line in f:
+                  line = line.rstrip("\n")
+                  m = re.match(r"^(\S+\.test\.tsx?):$", line)
+                  if m:
+                      current = m.group(1).replace("\\", "/")
+                      continue
+                  m = re.match(r"^\((pass|fail|skip|todo)\) (.*?)(?: \[([\d.]+)ms\])?$", line)
+                  if m and current:
+                      suites.setdefault(current, []).append((m.group(1), m.group(2), float(m.group(3) or 0) / 1000))
+          out = ['<?xml version="1.0" encoding="UTF-8"?>', "<testsuites>"]
+          for name, cases in suites.items():
+              fails = sum(c[0] == "fail" for c in cases)
+              skips = sum(c[0] in ("skip", "todo") for c in cases)
+              out.append(f'<testsuite name={quoteattr("mod/pa/" + name)} tests="{len(cases)}" failures="{fails}" skipped="{skips}">')
+              for status, title, secs in cases:
+                  group, _, test = title.rpartition(" > ")
+                  out.append(f'<testcase classname={quoteattr("mod/pa/" + name + (" > " + group if group else ""))} '
+                             f'name={quoteattr(test)} time="{secs:.3f}">')
+                  if status == "fail":
+                      out.append('<failure message="failed"/>')
+                  elif status in ("skip", "todo"):
+                      out.append("<skipped/>")
+                  out.append("</testcase>")
+              out.append("</testsuite>")
+          out.append("</testsuites>")
+          with open(os.path.join(tmp, "results", "mod", "junit-mod.xml"), "w", encoding="utf-8") as f:
+              f.write("\n".join(out))
+          print(sum(len(c) for c in suites.values()), "mod tests in", len(suites), "files")
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-mod
+          path: ${{ runner.temp }}/results
+          retention-days: 30
+
+  report:
+    if: always() && github.repository == 'Druthulu/ProjectArchitect'
+    needs: [python, mod]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      checks: write
+      actions: read
+    env:
+      SITE: https://druthulu.github.io/ProjectArchitect
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: results-*
+          path: results
+          merge-multiple: true
+      - name: Per-test results in the run's checks
+        uses: dorny/test-reporter@v3
+        with:
+          name: Test results (Linux, Windows, macOS)
+          path: results/junit-*.xml,results/mod/junit-mod.xml
+          reporter: java-junit
+          list-suites: all
+          list-tests: failed
+          fail-on-error: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Allure report, with the last report's history
+        run: |
+          mkdir -p results/allure/history
+          for f in history.json history-trend.json duration-trend.json categories-trend.json retry-trend.json; do
+            curl -sfL "$SITE/history/$f" -o "results/allure/history/$f" || rm -f "results/allure/history/$f"
+          done
+          cat > results/allure/executor.json <<EOF
+          {"name": "GitHub Actions", "type": "github", "buildName": "${{ github.ref_name }} run ${{ github.run_number }}",
+           "buildUrl": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
+           "reportName": "Project Architect 3.0 tests"}
+          EOF
+          npx --yes allure-commandline@2 generate results/allure results/mod -o site --clean
+      - name: Coverage report and the badges' numbers
+        shell: python
+        run: |
+          import json, os, shutil
+          os.makedirs("site/badges", exist_ok=True)
+          if os.path.isdir("results/coverage"):
+              shutil.copytree("results/coverage", "site/coverage")
+          pct = None
+          if os.path.isfile("results/coverage.json"):
+              with open("results/coverage.json", encoding="utf-8") as f:
+                  pct = json.load(f)["totals"]["percent_covered"]
+          color = "lightgrey" if pct is None else "brightgreen" if pct >= 80 else "green" if pct >= 70 else "yellow" if pct >= 60 else "orange"
+          badge = {"schemaVersion": 1, "label": "coverage", "color": color,
+                   "message": "unknown" if pct is None else f"{pct:.0f}%"}
+          with open("site/badges/coverage.json", "w", encoding="utf-8") as f:
+              json.dump(badge, f)
+          print(badge)
+          # the tests badge: one run's count (the largest OS's Python suite plus the mod's), or the failures
+          import glob, xml.etree.ElementTree as ET
+          passed, failed = {}, 0
+          for path in glob.glob("results/junit-*.xml") + glob.glob("results/mod/junit-*.xml"):
+              cases = list(ET.parse(path).getroot().iter("testcase"))   # not the suites' counts: those add subtests
+              bad = sum(c.find("failure") is not None or c.find("error") is not None for c in cases)
+              skipped = sum(c.find("skipped") is not None for c in cases)
+              passed[os.path.basename(path)] = len(cases) - bad - skipped
+              failed += bad
+          mod = passed.pop("junit-mod.xml", 0)
+          count = max(passed.values(), default=0) + mod
+          if failed or len(passed) < 3:
+              tests = {"schemaVersion": 1, "label": "tests", "color": "red",
+                       "message": f"{failed} failed" if failed else "incomplete"}
+          else:
+              tests = {"schemaVersion": 1, "label": "tests", "color": "brightgreen",
+                       "message": f"{count:,} passed on 3 OS"}
+          with open("site/badges/tests.json", "w", encoding="utf-8") as f:
+              json.dump(tests, f)
+          print(tests)
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  pages:
+    if: always() && github.repository == 'Druthulu/ProjectArchitect' && needs.report.result == 'success'
+    needs: report
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5

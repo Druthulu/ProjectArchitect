@@ -3,9 +3,14 @@
 </p>
 
 <p align="center">
-  <img alt="version 3.36.2" src="https://img.shields.io/badge/version-3.36.2-3b82f6">
+  <img alt="version 3.36.3" src="https://img.shields.io/badge/version-3.36.3-3b82f6">
   <img alt="for Claude Code" src="https://img.shields.io/badge/for-Claude%20Code-d97757">
   <img alt="Windows, WSL, Linux, macOS" src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20WSL%20%7C%20Linux%20%7C%20macOS-64748b">
+  <br>
+  <a href="https://github.com/Druthulu/ProjectArchitect/actions/workflows/tests.yml"><img alt="tests" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fdruthulu.github.io%2FProjectArchitect%2Fbadges%2Ftests.json"></a>
+  <a href="https://druthulu.github.io/ProjectArchitect/coverage/"><img alt="coverage" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fdruthulu.github.io%2FProjectArchitect%2Fbadges%2Fcoverage.json"></a>
+  <a href="https://github.com/Druthulu/ProjectArchitect/wiki/Security"><img alt="releases: signed" src="https://img.shields.io/badge/releases-signed-16a34a"></a>
+  <a href="https://github.com/Druthulu/ProjectArchitect/wiki/Security"><img alt="VirusTotal: scanned" src="https://img.shields.io/badge/VirusTotal-scanned-16a34a"></a>
 </p>
 
 **Project Architect turns Claude Code into a small team that works from a plan.** It is a project management
@@ -107,12 +112,26 @@ Architect changes the shape of the work:
 Vanilla: real projects worked in one long Claude Code session. Project Architect: its own first phases, measured the
 same way. [The whole story, with the measurements](https://github.com/Druthulu/ProjectArchitect/wiki/History).
 
+## Tested, signed and scanned
+
+- **Tested on every release.** About 3,250 tests, the Python suite and the mod's, run on Linux, Windows and macOS for
+  each release tag: [the runs](https://github.com/Druthulu/ProjectArchitect/actions/workflows/tests.yml), the
+  [Allure report](https://druthulu.github.io/ProjectArchitect/), the
+  [coverage report](https://druthulu.github.io/ProjectArchitect/coverage/), and
+  [what they cover](https://github.com/Druthulu/ProjectArchitect/wiki/Tests).
+- **The agents are benched.** A prompt can't be unit-tested, so [the bench](https://github.com/Druthulu/ProjectArchitect/wiki/Bench)
+  runs each agent blind on fixed tasks and grades it with hidden tests, not a model. GitHub Actions runs it every
+  week and publishes the results in [`bench/results/`](bench/results/); it decides which model each role runs on.
+- **Signed and scanned.** Every release is a signed git tag, scanned on VirusTotal before it is published, and PA3
+  installs only a release whose signature verifies against the keys pinned in its code.
+  [Security](https://github.com/Druthulu/ProjectArchitect/wiki/Security) shows how to check one yourself.
+
 ## Learn more
 
 The [wiki](https://github.com/Druthulu/ProjectArchitect/wiki) has the rest: the
 [statusline and the savings](https://github.com/Druthulu/ProjectArchitect/wiki/Statusline-and-savings),
-[the bench](https://github.com/Druthulu/ProjectArchitect/wiki/Bench) that measures the agents themselves (results in
-[`bench/results/`](bench/results/)), [external coders](https://github.com/Druthulu/ProjectArchitect/wiki/External-coders),
+[the bench](https://github.com/Druthulu/ProjectArchitect/wiki/Bench) that measures the agents themselves,
+[external coders](https://github.com/Druthulu/ProjectArchitect/wiki/External-coders),
 [why PA3 stays serial](https://github.com/Druthulu/ProjectArchitect/wiki/Speedups), and the
 [FAQ](https://github.com/Druthulu/ProjectArchitect/wiki/FAQ). What changed in each release:
 [CHANGES.md](project-architect-3.0/CHANGES.md).

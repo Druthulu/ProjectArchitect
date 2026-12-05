@@ -18,10 +18,48 @@ FIXTURES = os.path.join(HERE, "fixtures", "outline")
 OUTLINE = os.path.join(TOOLS, "outline.py")
 # the credit notes outline.py writes land here, never in the repo's .run/credit
 NOTES_ROOT = tempfile.mkdtemp(prefix="pa3-outline-")
+# The JS sample is written at test time, never shipped: a .js file in the package matched VirusTotal's
+# WScript/MSHTA Sigma rules (3.36.3).
+SAMPLE_JS = (
+    '/* Sample JS file for outline tests.\n'
+    '   Header block: the outline prints these lines. */\n'
+    'function greet(name) {\n'
+    '    return "Hello, " + name;\n'
+    '}\n'
+    '\n'
+    'class Router {\n'
+    '    // Handle one request.\n'
+    '    handle(req, res) {\n'
+    '        return res;\n'
+    '    }\n'
+    '}\n'
+    '\n'
+    '// A three-line comment block:\n'
+    '// the outline prints its range\n'
+    '// and its first line.\n'
+    '\n'
+    'const transform = (data) => {\n'
+    '    return data;\n'
+    '};\n'
+    '\n'
+    'export default Router;\n'
+)
+JS_DIR = os.path.join(NOTES_ROOT, "js")
+
+
+def setUpModule():
+    os.makedirs(JS_DIR, exist_ok=True)
+    with open(os.path.join(JS_DIR, "sample.js"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(SAMPLE_JS)
 
 
 def tearDownModule():
     shutil.rmtree(NOTES_ROOT, ignore_errors=True)
+
+
+def sample(name):
+    """A sample file's path: the JS one in the temp folder, the rest in fixtures/outline."""
+    return os.path.join(JS_DIR if name.endswith(".js") else FIXTURES, name)
 
 
 def run_outline(*args, cwd=None):
@@ -70,7 +108,7 @@ class TestOutlineMd(unittest.TestCase):
     """Markdown outline: headings, fences skipped, --depth."""
 
     def test_sample_md(self):
-        p = run_outline(os.path.join(FIXTURES, "sample.md"))
+        p = run_outline(sample("sample.md"))
         self.assertEqual(p.returncode, 0, p.out)
         lines = p.stdout.strip().splitlines()
         # header
@@ -86,7 +124,7 @@ class TestOutlineMd(unittest.TestCase):
         self.assertEqual(len(rows), 4, "fence heading must not appear")
 
     def test_depth(self):
-        p = run_outline(os.path.join(FIXTURES, "sample.md"), "--depth", "1")
+        p = run_outline(sample("sample.md"), "--depth", "1")
         self.assertEqual(p.returncode, 0, p.out)
         rows = symbol_rows(p.stdout)
         self.assertEqual(len(rows), 1)
@@ -97,7 +135,7 @@ class TestOutlinePy(unittest.TestCase):
     """Python outline: class, def, async def, nesting by indent."""
 
     def test_sample_py(self):
-        p = run_outline(os.path.join(FIXTURES, "sample.py"))
+        p = run_outline(sample("sample.py"))
         self.assertEqual(p.returncode, 0, p.out)
         rows = symbol_rows(p.stdout)
         self.assertEqual(rows[0], "7:class Widget")
@@ -112,7 +150,7 @@ class TestOutlineCs(unittest.TestCase):
     """C# outline: namespace, class, interface, methods."""
 
     def test_sample_cs(self):
-        p = run_outline(os.path.join(FIXTURES, "sample.cs"))
+        p = run_outline(sample("sample.cs"))
         self.assertEqual(p.returncode, 0, p.out)
         rows = symbol_rows(p.stdout)
         self.assertEqual(rows[0], "5:namespace ProjectArchitect.Core")
@@ -128,7 +166,7 @@ class TestOutlineJs(unittest.TestCase):
     """JS outline: function, class, method, arrow const, export default."""
 
     def test_sample_js(self):
-        p = run_outline(os.path.join(FIXTURES, "sample.js"))
+        p = run_outline(sample("sample.js"))
         self.assertEqual(p.returncode, 0, p.out)
         rows = symbol_rows(p.stdout)
         self.assertEqual(rows[0], "3:function greet(name)")
@@ -143,7 +181,7 @@ class TestOutlineTs(unittest.TestCase):
     """TS outline: interface, type, enum, class."""
 
     def test_sample_ts(self):
-        p = run_outline(os.path.join(FIXTURES, "sample.ts"))
+        p = run_outline(sample("sample.ts"))
         self.assertEqual(p.returncode, 0, p.out)
         rows = symbol_rows(p.stdout)
         self.assertEqual(rows[0], "4:interface Config")
@@ -164,7 +202,7 @@ class TestOutlineCommentary(unittest.TestCase):
     """Header block, intent lines, comment-block range rows (3.9.5 T3)."""
 
     def _out(self, name):
-        p = run_outline(os.path.join(FIXTURES, name))
+        p = run_outline(sample(name))
         self.assertEqual(p.returncode, 0, p.out)
         return p.stdout.strip().splitlines()
 
@@ -284,7 +322,7 @@ class TestOutlineEdgeCases(unittest.TestCase):
 
     def test_kind_flag(self):
         """--kind forces a language regardless of extension."""
-        py_fixture = os.path.join(FIXTURES, "sample.py")
+        py_fixture = sample("sample.py")
         p = run_outline(py_fixture, "--kind", "md")
         self.assertEqual(p.returncode, 0, p.out)
         # py file forced to md: no headings, so only the header line

@@ -2,6 +2,14 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.36.3 — Tests on every release, and a Security page
+
+- Every release now runs PA3's tests on Linux, Windows and macOS. The README links the runs, a test report and a
+  coverage report.
+- The wiki has a Security page, with every release's signature and VirusTotal report and how to check a release
+  yourself, and a Tests page.
+- PA3 no longer ships a JavaScript test file (the outline test writes its sample while it runs).
+
 ## 3.36.2 — A project no longer reinstalls the update it has
 
 - After an update, a project could install the same release again every minute and say so each time; it now
