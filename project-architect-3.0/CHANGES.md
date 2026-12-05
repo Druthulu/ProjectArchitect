@@ -2,6 +2,14 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.36.5 — No lost credit notes on Windows with Python 3.12
+
+- On Windows with Python 3.12, a governance script that recorded two files in quick succession could lose the first
+  record (the clock there moves in 15.6 ms steps), so the savings undercounted that read. Every record now keeps its
+  own name.
+- PA3's tests now pass on GitHub's Linux, Windows and macOS machines: the slowest mod tests get more time, and two
+  statusline tests no longer take two samples in the same millisecond.
+
 ## 3.36.4 — A finished update no longer stays "running"
 
 - On Windows, a finished update could stay marked as still running if PA3's statusline was reading its status file at

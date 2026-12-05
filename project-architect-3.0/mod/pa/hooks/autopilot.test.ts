@@ -569,7 +569,7 @@ RECOMMENDED: A`))
     })
   }
 
-  test('runEnded: a busy child or a recent turn keeps waiting; then the transcript gives the contract', async ($, on) => {
+  test('runEnded: a busy child or a recent turn keeps waiting; then the transcript gives the contract', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: 1_000 })
     const tr = subagentTranscript('/p/S1.jsonl', 'S1', 'E1')
     const rows = [
@@ -601,7 +601,7 @@ RECOMMENDED: A`))
     expect(w.files.get(entries(w, 'T1-end')[0] ?? '')).toContain('COMMIT: 9abcdef')
   })
 
-  test('an ended run with no contract anywhere is a block ("no contract")', async ($, on) => {
+  test('an ended run with no contract anywhere is a block ("no contract")', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: 1_000 })
     const w = world(on, {})
     await $.session.start(START)
@@ -615,7 +615,7 @@ RECOMMENDED: A`))
     expect(w.files.get(entries(w, 'T1-end')[0] ?? '')).toContain('no contract')
   })
 
-  test('3.25 T3: an ended run whose last text has no status word routes a block carrying that text', async ($, on) => {
+  test('3.25 T3: an ended run whose last text has no status word routes a block carrying that text', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: 1_000 })
     const tr = subagentTranscript('/p/S1.jsonl', 'S1', 'E1')
     const rows = [{ type: 'assistant', message: { content: [{ type: 'text', text: 'Finished the parser; the gate passes.' }] } }]
@@ -1783,7 +1783,7 @@ describe('forwards, WAIT-FOR and the health note (T5d2a)', () => {
     expect(w.files.get(entries(w, 'T1-end')[0] ?? '')).toContain('COMMIT: abc1234')
   })
 
-  test('an undelivered forward (no turn.complete after it) stops holding the run after 5 min (T5d2a.c2)', async ($, on) => {
+  test('an undelivered forward (no turn.complete after it) stops holding the run after 5 min (T5d2a.c2)', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const task = (JSON.parse(running()) as { task: Record<string, unknown> }).task
     // 400 s: past NO_CONTRACT_QUIET_MS by the time the forward expires (T11-fix: the expert has no STATUS)
@@ -2923,7 +2923,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(notices(w).filter(n => n.input.text.startsWith('‹pa› the PA3 update did not run (exit 2): pa3_update: no package clone')).length).toBe(1)
   })
 
-  test('3.24 T6 production (no PA_MOD_PA3_DIR): "Update PA3 now?" before the spawn, then pa3_update.py and the marker\'s report', async ($, on) => {
+  test('3.24 T6 production (no PA_MOD_PA3_DIR): "Update PA3 now?" before the spawn, then pa3_update.py and the marker\'s report', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, {})
     w.answer = argv => {
@@ -2977,7 +2977,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
   }
 
   for (const rc of [0, 1]) {
-    test(`3.29.2: the start hook's run ends (exit ${String(rc)}): its release reads ${rc === 0 ? 'installed' : 'failed (3.32.5: was nothing)'}`, async ($, on) => {
+    test(`3.29.2: the start hook's run ends (exit ${String(rc)}): its release reads ${rc === 0 ? 'installed' : 'failed (3.32.5: was nothing)'}`, { timeoutMs: 60_000 }, async ($, on) => {
       const RELM2 = `${BASE}/release.json`
       const clock = mock.clock(on, { now: NOW })
       const w = world(on, { [MARKER]: marker({ state: 'running' }), [RELM2]: '{"version":"3.24.0","kind":"feature update","state":"running"}' })
@@ -3055,7 +3055,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(w.commands).toEqual(['reload-plugins'])
   })
 
-  test('3.24 T6e: a changed MANIFEST mod/ entry gives the reload notice once and starts no T1', async ($, on) => {
+  test('3.24 T6e: a changed MANIFEST mod/ entry gives the reload notice once and starts no T1', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, {
       [MARKER]: marker({ state: 'running' }),
@@ -3403,7 +3403,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(w.files.has(`${ROOT}/.run/mod/run-review.json`)).toBe(true)
   })
 
-  test('3.35.2: under upgrade: auto, no picker: the release check finds it, it installs at the clean stop, nothing in chat, then no new task', async ($, on) => {
+  test('3.35.2: under upgrade: auto, no picker: the release check finds it, it installs at the clean stop, nothing in chat, then no new task', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [STAMP]: old })
     w.answer = checkAnswer(w)
@@ -3547,7 +3547,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
   })
 
   // his concern, 2026-11-05: a user whose update fails must hear it in the session, with the command, and no work runs
-  test('3.32.5: a failed update: manual update required with the command; held until skip-update; a run that goes through ends it', async ($, on) => {
+  test('3.32.5: a failed update: manual update required with the command; held until skip-update; a run that goes through ends it', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [MARKER]: marker({ state: 'running' }), [RELM]: '{"version":"3.24.0","kind":"feature update","state":"running"}', [STAMP]: fresh })
     const relm = (): Record<string, unknown> => JSON.parse(w.files.get(RELM) ?? '{}') as Record<string, unknown>
@@ -3608,7 +3608,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(ran(w, 'tools/pa3_update.py')).toEqual([['py', 'tools/pa3_update.py', '--detach']])
   })
 
-  test('3.28.5 T18, 3.35.2: the run starts: installing on the marker, nothing in chat; it ends with exit 0: installed', async ($, on) => {
+  test('3.28.5 T18, 3.35.2: the run starts: installing on the marker, nothing in chat; it ends with exit 0: installed', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const INSTALLING = 'Installing Project Architect 3.28.2 now'
     const w = world(on, { [LOOP]: running({ holds: ['stopped', 'talk'], release: chosen }), [STAMP]: fresh })
@@ -3635,7 +3635,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(notices(w).filter(n => n.input.text.includes(INSTALLING)).length).toBe(0)
   })
 
-  test('3.32.4: the run installs a newer release than the one asked about: the toast and the marker name it', async ($, on) => {
+  test('3.32.4: the run installs a newer release than the one asked about: the toast and the marker name it', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [LOOP]: running({ holds: ['stopped', 'talk'], release: chosen }), [STAMP]: fresh })
     w.answer = (argv: string[]): Ran => {
@@ -3717,7 +3717,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
 
   // 3.30.2: the build the install stamps in the mod's own code (build.ts; a test's PA_MOD_BUILD) says what this process
   // runs; VERSION may already name the release the start hook's background install is putting in place.
-  test('3.30.2: VERSION rewritten before this start read it: the old build claims nothing loaded; the end asks the restart', async ($, on) => {
+  test('3.30.2: VERSION rewritten before this start read it: the old build claims nothing loaded; the end asks the restart', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const LOADED = '**Project Architect 3.30.2 is installed and loaded.**'
     const RUNNING = '{"version":"3.30.2","kind":"hotfix","state":"running"}'
@@ -3740,7 +3740,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(notices(w).filter(n => n.input.text === RELOAD_NOTICE).length).toBe(0)
   })
 
-  test('3.35 (GitHub #27): an install reloads the mod itself; the reloaded mod says loaded with what changed, once; no restart line', async ($, on) => {
+  test('3.35 (GitHub #27): an install reloads the mod itself; the reloaded mod says loaded with what changed, once; no restart line', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const env: Record<string, string> = { PA_MOD_BUILD: '{"version":"3.30.1","git":"aaaa1111"}' }
     const w = world(on, { [RELM]: '{"version":"3.30.2","kind":"hotfix","state":"running"}', [MARKER]: marker({ state: 'running' }),
@@ -3877,7 +3877,7 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect([notices(w).filter(n => n.input.text.includes(LOADED)).length, w.files.get(RELM)]).toEqual([1, '{}\n'])
   })
 
-  test('3.30.2: a rebuild of the same version is new code too: its end asks the restart', async ($, on) => {
+  test('3.30.2: a rebuild of the same version is new code too: its end asks the restart', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [MARKER]: marker({ state: 'running' }), '/.claude/pa3/VERSION': 'version: 3.30.2\ngit: bbbb2222\n', [STAMP]: fresh },
       { PA_MOD_BUILD: '{"version":"3.30.2","git":"aaaa1111"}' })
@@ -4285,7 +4285,7 @@ const FACTS = `${BASE}/S1/agents/E1.json`
 const factsAt = (at: number): string => JSON.stringify({ model: 'opus', effort: 'medium', ctx: 1, at, updatedAt: at })
 
 describe('no contract yet (T11-fix)', () => {
-  test('no STATUS: a facts updatedAt refresh resets the 10 min clock; 10 min of silence then ends the run', async ($, on) => {
+  test('no STATUS: a facts updatedAt refresh resets the 10 min clock; 10 min of silence then ends the run', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const task = (JSON.parse(running()) as { task: Record<string, unknown> }).task
     const w = world(on, { [`${BASE}/S1/state.json`]: PRIOR, [LOOP]: running({ task: { ...task, lastCompleteAt: NOW - 590_000 } }),
@@ -4588,7 +4588,7 @@ describe('a stopped loop agent (T11-fix2)', () => {
     expect(loop2(w).holds).toEqual([])
   })
 
-  test('waiting (its own background work) is never ended; idle again, the run ends', async ($, on) => {
+  test('waiting (its own background work) is never ended; idle again, the run ends', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [LOOP]: running() })
     setStatus(w, 'E1', 'waiting')

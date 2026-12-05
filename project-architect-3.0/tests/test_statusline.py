@@ -1330,6 +1330,7 @@ class SamplerTest(LedgerCase):
         for pct in (21, 22, 23):
             self.payload["rate_limits"]["five_hour"]["used_percentage"] = pct
             statusline._JSON_CACHE.clear()
+            time.sleep(0.002)      # 3.36.5: a sample is keyed by its millisecond; a fast CI machine fit two in one
             statusline.sample(self.payload, self.cfg)
         rows = self.rows("SELECT COUNT(*) AS n FROM utilization")[0]["n"]
         spooled = len(self.spool_lines())
@@ -1345,6 +1346,7 @@ class SamplerTest(LedgerCase):
         for pct in (21, 22, 23):
             self.payload["rate_limits"]["five_hour"]["used_percentage"] = pct
             statusline._JSON_CACHE.clear()
+            time.sleep(0.002)      # 3.36.5: a sample is keyed by its millisecond; a fast CI machine fit two in one
             statusline.sample(self.payload, self.cfg)
         self.assertFalse(os.path.exists(paths.db_path()))
         with mock.patch.object(summary_mod, "rebuild", wraps=summary_mod.rebuild) as rb:

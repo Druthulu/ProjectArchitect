@@ -2,7 +2,7 @@
 """_credit.py -- write credit note files for the governance scripts.
 
 Called by the governance scripts after they read or write governed files.
-Notes go to <root>/.run/credit/<epoch_ns>-<pid>.json.
+Notes go to <root>/.run/credit/<epoch_ns>-<pid>-<seq>.json.
 Stdlib only; no imports from `pa/`.
 """
 
@@ -10,6 +10,17 @@ import json
 import os
 import sys
 import time
+
+
+_SEQ = [0]
+
+
+def _note_name():
+    """``<epoch_ns>-<pid>-<seq>.json``, unique within the process. 3.36.5: on Windows before Python 3.13,
+    ``time.time()`` moves in 15.6 ms steps, so two notes a script wrote in one step got the same name and the second
+    replaced the first; the sequence keeps both (zero-padded: the hook reads names in sorted order)."""
+    _SEQ[0] += 1
+    return "%d-%d-%04d.json" % (int(time.time() * 1e9), os.getpid(), _SEQ[0])
 
 
 def find_root(start=None):
@@ -58,9 +69,7 @@ def note(path, *, script, sub=None, removed=0, added=0, anchor=0,
                 file_chars = 0
         credit_dir = os.path.join(root, ".run", "credit")
         os.makedirs(credit_dir, exist_ok=True)
-        ns = int(time.time() * 1e9)
-        pid = os.getpid()
-        fname = "%d-%d.json" % (ns, pid)
+        fname = _note_name()
         data = {
             "ts": time.time(),
             "script": script,
@@ -102,9 +111,7 @@ def _cli_runsh(args):
         root = find_root()
         credit_dir = os.path.join(root, ".run", "credit")
         os.makedirs(credit_dir, exist_ok=True)
-        ns = int(time.time() * 1e9)
-        pid = os.getpid()
-        fname = "%d-%d.json" % (ns, pid)
+        fname = _note_name()
         data = {
             "ts": time.time(),
             "script": "run.sh",

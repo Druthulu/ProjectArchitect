@@ -1210,7 +1210,7 @@ describe('router journal, rotation, warming, toast', () => {
     })
   }
 
-  test('Claude\'s picker first: its input toast is the stop\'s one; the reply after raises none', async ($, on) => {
+  test('Claude\'s picker first: its input toast is the stop\'s one; the reply after raises none', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: OCT })
     const [r1, b1] = stopNotice(OCT - 500, { text: '‹pa› T1 stopped: T1 asks a question.', toast: 'question' })
     const [r2, b2] = inboxReq(OCT - 400, 2, 'ask', { question: 'Floats or ints?', options: ['Floats', 'Ints'] })
@@ -1233,7 +1233,7 @@ describe('router journal, rotation, warming, toast', () => {
     expect(n.runs.filter(r => r[2] === 'toast').map(r => r[6])).toEqual(['input'])
   })
 
-  test('a loop ask during a stop (T13b.c2: the gen-end recap and its picker): one toast, at Claude\'s reply', async ($, on) => {
+  test('a loop ask during a stop (T13b.c2: the gen-end recap and its picker): one toast, at Claude\'s reply', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: OCT })
     const [r1, b1] = stopNotice(OCT - 500, { text: '‹pa› Phase 1.1 closed. Give the developer the recap.', toast: 'input' })
     const r2 = `${BASE}/S1/inbox/${String(OCT - 400)}-2-ask.json`
@@ -1258,7 +1258,7 @@ describe('router journal, rotation, warming, toast', () => {
   })
 
   // 3.24 T17t: a stop's toast waits for 60 s of the developer's quiet (the your-turn rule); typing or answering drops it.
-  test('3.24 T17t: a question right after a developer message raises no toast before 60 s', async ($, on) => {
+  test('3.24 T17t: a question right after a developer message raises no toast before 60 s', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: OCT })
     const w = world(on, { [`${ROOT}/.claude/pa.json`]: PY, [`${BASE}/S1/state.json`]: prior({ agentId: 'P1', lastTurnAt: OCT - 1_000 }) }, { USERPROFILE: 'H' })
     const n = net(on)
@@ -1277,7 +1277,7 @@ describe('router journal, rotation, warming, toast', () => {
     await clock.advance(1_000)
   })
 
-  test('3.24 T17t: the toast fires at 60 s while the question is open and the developer is quiet, once', async ($, on) => {
+  test('3.24 T17t: the toast fires at 60 s while the question is open and the developer is quiet, once', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: OCT })
     const w = world(on, { [`${ROOT}/.claude/pa.json`]: PY, [`${BASE}/S1/state.json`]: prior({ agentId: 'P1', lastTurnAt: OCT - 1_000 }) }, { USERPROFILE: 'H' })
     const n = net(on)
@@ -1347,7 +1347,7 @@ describe('router journal, rotation, warming, toast', () => {
   }
   const turnToasts = (n: Net): string[][] => n.runs.filter(r => r[2] === 'toast' && r[8] === 'PA3 · r · your turn')
 
-  test('your turn: fires once, 60 s after the reply with every agent idle, its first line the body', async ($, on) => {
+  test('your turn: fires once, 60 s after the reply with every agent idle, its first line the body', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: OCT })
     const { w, n } = turnWorld(on)
     await $.session.start(ISTART)
@@ -1449,7 +1449,7 @@ describe('router journal, rotation, warming, toast', () => {
     expect(turnToasts(n)).toEqual([])
   })
 
-  test('your turn: none while a picker is open', async ($, on) => {
+  test('your turn: none while a picker is open', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: OCT })
     const { w, n } = turnWorld(on)
     const d = dialog(on, w)
@@ -2075,7 +2075,7 @@ describe('router warms the loop expert (3.23 T5d2b)', () => {
       .toEqual([['E1', 'C1', false], ['E1', 'C1', true]])
   })
 
-  test('no ping while the expert works (running, pending) or outside a wait', async ($, on) => {
+  test('no ping while the expert works (running, pending) or outside a wait', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: OCT })
     const w = expertWorld(on, loopFile({ childBusy: true, lastCompleteAt: 0 }, ['question']), 80_000)
     const n = net(on)
@@ -2134,7 +2134,7 @@ describe('router warms the loop expert\'s coders (3.28.8)', () => {
   }, { USERPROFILE: 'H' })
   const toC1 = (n: Net): number => n.sends.filter(s => s.to === 'C1').length
 
-  test('waiting on its own shell: a `.` 4 min after its last request; its . turn lifts the hold; the next 4 min later', async ($, on) => {
+  test('waiting on its own shell: a `.` 4 min after its last request; its . turn lifts the hold; the next 4 min later', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: OCT })
     const w = coderWorld(on, { shell: true, type: 'pa-coder' })
     const n = net(on)
@@ -2922,7 +2922,7 @@ describe('the feed restart (3.23 T13d.c1c)', () => {
     expect(calls.length).toBe(1)
   })
 
-  test('at most 6 restarts in 10 minutes; each refusal is a debug event', async ($, on) => {
+  test('at most 6 restarts in 10 minutes; each refusal is a debug event', { timeoutMs: 60_000 }, async ($, on) => {
     const { w, clock, calls, beat } = await life($, on)
     beat(100_000)
     await clock.advance(5_000)
@@ -2956,7 +2956,7 @@ describe('the feed restart (3.23 T13d.c1c)', () => {
     expect(w.files.get(j[0] ?? '')).toContain(line)
   })
 
-  test('a second "no heartbeat" restart waits for the first one\'s end notice', async ($, on) => {
+  test('a second "no heartbeat" restart waits for the first one\'s end notice', { timeoutMs: 60_000 }, async ($, on) => {
     const { clock, calls, notify } = await life($, on)
     await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' }, wait: false })
     await clock.advance(35_000)
@@ -3428,7 +3428,7 @@ describe('3.31 T2: the hidden filing turn', () => {
   })
 
   // 3.32.22 (GitHub #17 case 3c): at a usage limit each filing run failed with no text and was re-sent every 30 s.
-  test('3.32.22: a filing turn with no text is not re-sent by the warm ticks; a text reply lets the next go', async ($, on) => {
+  test('3.32.22: a filing turn with no text is not re-sent by the warm ticks; a text reply lets the next go', { timeoutMs: 60_000 }, async ($, on) => {
     const { w, n, clock } = await filing($, on, { PA_MOD_FILE_QUIET_MS: '60000' })
     expect(filingsOf(n)).toBe(1)
     await $.turn.complete({ turnId: 'F1', agentId: 'P1', answer: '', durationMs: 9, isAborted: false, reason: 'answer', usage: USAGE })

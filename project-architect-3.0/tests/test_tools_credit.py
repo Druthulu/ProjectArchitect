@@ -169,7 +169,7 @@ class TestCreditModule(CreditCase):
     """_credit.py note() and CLI."""
 
     def test_note_writes_json(self):
-        """note() creates .run/credit/<ns>-<pid>.json with the right shape."""
+        """note() creates .run/credit/<ns>-<pid>-<seq>.json with the right shape."""
         p = self.tool("_credit.py", "note",
                       "--path", os.path.join(self.root, "GENERATION_PLAN.md"),
                       "--script", "test", "--sub", "demo",
@@ -188,6 +188,22 @@ class TestCreditModule(CreditCase):
         self.assertNotIn("\\", n["path"])  # no backslashes
         self.assertIsInstance(n["ts"], float)
         self.assertIsInstance(n["file_chars"], int)
+
+    def test_two_notes_in_one_clock_step_both_kept(self):
+        """3.36.5: on Windows before Python 3.13 the clock moves in 15.6 ms steps; two notes a script writes in one
+        step had the same name and the second replaced the first (CI's Windows run of rules_add and skill_add)."""
+        from unittest import mock
+        sys.path.insert(0, TOOLS)
+        try:
+            import _credit
+        finally:
+            sys.path.remove(TOOLS)
+        with mock.patch.object(_credit.time, "time", return_value=1796440000.0):
+            for name in ("GENERATION_PLAN.md", "HOW_WE_WORK.md"):
+                _credit.note(os.path.join(self.root, name), script="test", root=self.root)
+        names = sorted(os.listdir(os.path.join(self.root, ".run", "credit")))
+        self.assertEqual(len(names), 2, names)
+        self.assertEqual([n["path"] for n in notes(self.root)], ["GENERATION_PLAN.md", "HOW_WE_WORK.md"])
 
     def test_note_whole_flag(self):
         p = self.tool("_credit.py", "note",
