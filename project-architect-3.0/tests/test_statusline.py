@@ -1223,6 +1223,21 @@ class FormattingTest(unittest.TestCase):
 
 class SamplerTest(LedgerCase):
 
+    def setUp(self):
+        super().setUp()
+        # 3.36.5: a sample is keyed by its millisecond (UNIQUE(session_id, ts, window)), and CI's fast macOS runner fit
+        # two of a test's back-to-back samples into one, so one row was dropped; real refreshes come seconds apart.
+        from unittest import mock
+        real = statusline.sample
+
+        def spaced(*args, **kwargs):
+            time.sleep(0.002)
+            return real(*args, **kwargs)
+
+        patcher = mock.patch.object(statusline, "sample", spaced)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def spool_lines(self):
         path = paths.spool_path(self.sid)
         if not os.path.exists(path):
@@ -1330,7 +1345,6 @@ class SamplerTest(LedgerCase):
         for pct in (21, 22, 23):
             self.payload["rate_limits"]["five_hour"]["used_percentage"] = pct
             statusline._JSON_CACHE.clear()
-            time.sleep(0.002)      # 3.36.5: a sample is keyed by its millisecond; a fast CI machine fit two in one
             statusline.sample(self.payload, self.cfg)
         rows = self.rows("SELECT COUNT(*) AS n FROM utilization")[0]["n"]
         spooled = len(self.spool_lines())
@@ -1346,7 +1360,6 @@ class SamplerTest(LedgerCase):
         for pct in (21, 22, 23):
             self.payload["rate_limits"]["five_hour"]["used_percentage"] = pct
             statusline._JSON_CACHE.clear()
-            time.sleep(0.002)      # 3.36.5: a sample is keyed by its millisecond; a fast CI machine fit two in one
             statusline.sample(self.payload, self.cfg)
         self.assertFalse(os.path.exists(paths.db_path()))
         with mock.patch.object(summary_mod, "rebuild", wraps=summary_mod.rebuild) as rb:
