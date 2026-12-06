@@ -3585,6 +3585,63 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     expect(w.files.get(RELM)).toBe('{}\n')
   })
 
+  test('3.36.10: a release whose public scan failed is held: its own notice, no reinstall step, the marker says scan', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { [STAMP]: old })
+    const why = 'v3.28.2: its public release scan did not pass (https://x/job/9)'
+    w.answer = (argv: string[]): Ran => (argv.slice(1, 3).join(' ') === CHECK
+      ? ok(`${JSON.stringify({ refused: why, reinstall: 'download PA3 again', scan: true })}\n`)
+      : defaultAnswer(argv))
+    askWith(on, w, [])
+    await $.session.start(START)
+    await clock.advance(10_000)
+    const told = notices(w).filter(n => n.input.text.includes(`A PA3 update is held: ${why}`))
+    expect(told.length).toBe(1)
+    expect(told[0]?.input.text).toContain('installs the next release that passes, by itself')
+    expect(told[0]?.input.text).toContain('reinstalling would not help')
+    expect(notices(w).some(n => n.input.text.includes('download PA3 again'))).toBe(false)
+    expect(JSON.parse(w.files.get(RELM) ?? '{}')).toEqual({ state: 'refused', why, scan: true })
+  })
+
+  test('3.36.10: the refusal of a failed release check says release check, and never a later release that installs itself', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { [STAMP]: old })
+    w.answer = (argv: string[]): Ran => (argv.slice(1, 3).join(' ') === CHECK
+      ? ok(`${JSON.stringify({ refused: WHY, reinstall: 'download PA3 again' })}\n`)
+      : defaultAnswer(argv))
+    askWith(on, w, [])
+    await $.session.start(START)
+    await clock.advance(10_000)
+    const n = notices(w).find(x => x.input.text.includes(`A PA3 update was refused: ${WHY}`))?.input.text ?? ''
+    expect(n).toContain("did not pass PA3's release check")
+    expect(n).not.toContain('signature check')
+    expect(n).toContain('Never say a later release will install by itself')
+  })
+
+  test('3.36.10: a release waiting a day for its public scan: the marker says so; a check without the wait ends it', async ($, on) => {
+    const T0 = NOW + 30 * 3_600_000              // the test clock starts at NOW (10 h): a day back needs a later start
+    const clock = mock.clock(on, { now: T0 })
+    const w = world(on, { [STAMP]: old })
+    let since = (T0 - 3 * 3_600_000) / 1000      // three hours: not yet
+    let waiting = true
+    w.answer = (argv: string[]): Ran => (argv.slice(1, 3).join(' ') === CHECK
+      ? ok(waiting ? `${JSON.stringify({ tag: 'v3.28.2', why: 'v3.28.2 waits: its public release scan has not run yet', since })}\n` : '')
+      : defaultAnswer(argv))
+    askWith(on, w, [])
+    await $.session.start(START)
+    await clock.advance(10_000)
+    expect(w.files.get(RELM) ?? '').not.toContain('waiting')
+    since = (T0 - 25 * 3_600_000) / 1000         // a day and an hour
+    await $.session.start(START)
+    await clock.advance(10_000)
+    expect(JSON.parse(w.files.get(RELM) ?? '{}')).toEqual({ state: 'waiting', version: '3.28.2', since: since * 1000 })
+    expect(entries(w, 'mod-decision').some(e => (w.files.get(e) ?? '').includes('PA3 v3.28.2 has waited 25 h for its public release scan'))).toBe(true)
+    waiting = false
+    await $.session.start(START)
+    await clock.advance(10_000)
+    expect(w.files.get(RELM)).toBe('{}\n')
+  })
+
   test('3.36: a start whose own check refused the release says so once', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [STAMP]: fresh,

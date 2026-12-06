@@ -1238,6 +1238,42 @@ class UpdateCheckTest(unittest.TestCase):
             ss.check_main([self._governed(), "--now"])
         self.assertIn("v3.12 did not verify as a PA3 release (it is not signed)", json.loads(out.getvalue())["refused"])
 
+    def _check_with(self, rel):
+        """check_main's answer and the stamp, with ``release.newest`` answering ``rel``."""
+        import contextlib
+        import io
+        from unittest import mock
+        from pa import release
+        from pa.hooks import session_start as ss
+        out = io.StringIO()
+        with mock.patch.object(release, "newest", return_value=rel), contextlib.redirect_stdout(out):
+            ss.check_main([self._governed(), "--now"])
+        with open(os.path.join(self.pa3_dir, "update.json"), encoding="utf-8") as fh:
+            return json.loads(out.getvalue() or "null"), json.load(fh)
+
+    def test_a_failed_public_scan_is_told_as_the_scans(self):
+        """3.36.10: a release whose public scan failed: refused with `scan` (the mod says a release that passes fixes
+        it, never "reinstall"), in the answer and the stamp."""
+        why = "v3.13: its public release scan did not pass (https://x/job/9)"
+        doc, stamp = self._check_with({"refused": why, "scan": True})
+        self.assertEqual((doc["refused"], doc["scan"]), (why, True))
+        self.assertEqual((stamp["status"], stamp["why"], stamp["scan"]), ("refused", why, True))
+        doc, stamp = self._check_with({"refused": "v3.13 did not verify as a PA3 release (it is not signed)"})
+        self.assertNotIn("scan", doc)
+        self.assertNotIn("scan", stamp)
+
+    def test_a_release_waiting_for_its_scan_keeps_its_since_across_checks(self):
+        """3.36.10: the newest release waits for its public scan: no update offered; since when, kept per tag."""
+        doc, stamp = self._check_with({"waiting": "v3.13 waits: its public release scan is still running", "tag": "v3.13"})
+        self.assertEqual((doc["tag"], doc["why"]), ("v3.13", "v3.13 waits: its public release scan is still running"))
+        since = doc["since"]
+        self.assertEqual((stamp["waiting_tag"], stamp["waiting_since"], stamp["remote_version"]), ("v3.13", since, ""))
+        doc, _ = self._check_with({"waiting": "v3.13 waits: its public release scan has not run yet", "tag": "v3.13"})
+        self.assertEqual(doc["since"], since)                      # the same release: the first time it waited
+        doc, _ = self._check_with({"waiting": "v3.14 waits: its public release scan has not run yet", "tag": "v3.14"})
+        self.assertGreaterEqual(doc["since"], since)
+        self.assertEqual(doc["tag"], "v3.14")
+
     def test_unreachable_origin_offline(self):
         gone = os.path.join(self.tmpdir, "nonexistent.git")
         _git_run(["-C", self.clone, "remote", "set-url", "origin", gone])

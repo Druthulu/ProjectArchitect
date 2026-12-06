@@ -2,6 +2,20 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.36.10 — Clearer update messages, and one setting for a whole organization
+
+- When a new release did not pass its public virus scan, PA3 now says it plainly: the update is held, PA3 stays on
+  the version it has, and the next release that passes installs by itself. There is nothing to do; reinstalling
+  would not help. The statusline shows this in yellow. Before, it was told like a broken release, with the
+  reinstall steps.
+- A release that really fails PA3's checks is now called a failed release check, not a signature failure, and
+  Claude no longer suggests that a later release will fix it by itself.
+- If a new release waits more than a day for its public scan, the statusline says so, instead of PA3 quietly
+  staying on the version it has.
+- **Team and Enterprise:** your admin can now use one value for every PA3 user in the organization:
+  `~/.claude/pa3/mod`, which Claude Code reads as each person's own home folder. The wiki's Team and Enterprise
+  page has the keys, a route for computers your company doesn't manage, and what each means.
+
 ## 3.36.9 — Updates work again after 3.36.8
 
 - 3.36.8 rebuilt each release's archive in your computer's time zone, but the release was signed in the

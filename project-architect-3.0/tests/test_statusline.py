@@ -3378,7 +3378,18 @@ class ReleaseLineTest(LedgerCase):
         """3.36: an update refused (its source or newest release failed the signature check): red, no version."""
         self.release({"state": "refused", "why": "v3.36.1 did not verify as a PA3 release (it is not signed)"})
         colored = statusline.render(self.payload, config.defaults())
-        self.assertIn(statusline.RED + "⬆ PA3 update refused · it failed the signature check (ask Claude)", colored)
+        self.assertIn(statusline.RED + "⬆ PA3 update refused · it failed PA3's release check (ask Claude)", colored)
+
+    def test_a_failed_public_scan_is_held_yellow_and_a_long_wait_says_so(self):
+        """3.36.10: a release whose public scan failed is held (the next one that passes installs by itself), and a
+        release that has waited a day for its scan says so; both yellow."""
+        self.release({"state": "refused", "why": "v3.37.0: its public release scan did not pass (x)", "scan": True})
+        colored = statusline.render(self.payload, config.defaults())
+        self.assertIn(statusline.YELLOW + "⬆ PA3 update held · its release did not pass the public virus scan; the next "
+                      "one that passes installs by itself", colored)
+        self.assertNotIn("ask Claude", colored)
+        self.release({"state": "waiting", "version": "3.37.0", "since": 1})
+        self.assertIn("⬆ PA3 3.37.0 waits for its public virus scan (a day or more)", self.lines())
 
     def test_loading_while_the_mod_reloads_itself(self):
         """3.35 (GitHub #27): installed and the mod's own /reload-plugins queued: `loading`, no restart line."""

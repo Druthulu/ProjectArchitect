@@ -1143,12 +1143,34 @@ export function startCheckRefused(text: string | null, sid: string, startAt: num
   const why = typeof o['refused'] === 'string' ? o['refused'] : ''
   return o['session'] === sid && at >= startAt - START_CHECK_SKEW_MS ? why : ''
 }
-/** 3.36: an update refused (its source, or its newest release's signature, failed PA3's check): nothing was
- * installed and the installed PA3 is unchanged, so work goes on; the statusline's red line until a check passes. */
+/** 3.36.10: this start's refusal is the public scan's (start-check.json `scan`): a release that passes fixes it. */
+export function startCheckScan(text: string | null): boolean {
+  try {
+    const o = text === null ? null : (JSON.parse(text) as unknown)
+    return typeof o === 'object' && o !== null && (o as Record<string, unknown>)['scan'] === true
+  } catch {
+    return false
+  }
+}
+/** 3.36: an update refused (its source, or its newest release, failed PA3's release check: the signature, its lines,
+ * its archive): nothing was installed and the installed PA3 is unchanged, so work goes on; the statusline's red line
+ * until a check passes. 3.36.10: "release check", not "signature check" (bfm, 3.36.8: an archive mismatch was told as
+ * a signature failure), and never a later release that installs itself (bfm's Claude said "simply wait for 3.36.10"). */
 export const refusedNotice = (why: string, reinstall: string): string =>
   `‹pa› A PA3 update was refused: ${why}. Nothing was installed: the PA3 already installed is unchanged, and work ` +
-  'goes on. Tell the developer once, in plain words, that an update did not pass the PA3 signature check and was not ' +
-  `installed, and that to fix it they ${reinstall}.`
+  'goes on. Tell the developer once, in plain words, that an update did not pass PA3\'s release check and was not ' +
+  `installed, and that to fix it they ${reinstall}. Never say a later release will install by itself: until they ` +
+  'do this, PA3 cannot update.'
+/** 3.36.10: the newest release did not pass its public scan (the public workflow's `release scan`): it is held, and
+ * the next release that passes installs by itself; nothing for the developer to do, and no reinstall (a fresh install
+ * holds it the same way). */
+export const scanHeldNotice = (why: string): string =>
+  `‹pa› A PA3 update is held: ${why}. Nothing was installed: the PA3 already installed is unchanged, and work goes ` +
+  'on. Tell the developer once, in plain words, that the newest PA3 release did not pass its public virus scan, so ' +
+  'PA3 stays on the version it has and installs the next release that passes, by itself. There is nothing for them ' +
+  'to do, and reinstalling would not help.'
+/** 3.36.10: the newest release has waited this long for its public scan when the statusline says so. */
+export const SCAN_WAIT_SAY_MS = 24 * 3_600_000
 /** 3.36: the reinstall step when the update check does not say it (pa.release.REINSTALL). */
 export const REINSTALL_STEP = 'download PA3 again from https://github.com/Druthulu/ProjectArchitect (Code, then ' +
   'Download ZIP) and run install.cmd (Windows) or ./install.sh from its project-architect-3.0 folder'

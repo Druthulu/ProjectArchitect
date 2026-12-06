@@ -250,8 +250,8 @@ def verify(clone, tag, config_dir=None, archive=True):
 # his dev repo, where a release is signed before it is pushed) skip only the wait for the public job.
 
 GITHUB_API = "https://api.github.com/repos/Druthulu/ProjectArchitect"
-SCAN_WORKFLOW = "tests.yml"
-SCAN_JOB = "release scan"
+SCAN_WORKFLOW = "tests.yml"      # 3.36.10: never renamed (every installed PA3 looks the job up by these two names;
+SCAN_JOB = "release scan"         # a renamed one leaves every update waiting; the statusline says so after a day)
 VT_API = "https://www.virustotal.com/api/v3/files/%s"
 VT_GUI = "https://www.virustotal.com/gui/file/%s"
 VT_KEY_ENV = "PA3_VIRUSTOTAL_API_KEY"
@@ -396,8 +396,8 @@ def newest(clone, config_dir=None, scan=True):
     commit = commit.strip()
     if scan:
         state, why = scan_state(clone, tag, commit, sha, config_dir, _override(clone, tag))
-        if state == "failed":
-            return {"refused": "%s: %s" % (tag, why)}
+        if state == "failed":     # 3.36.10: `scan`: a scan said no; waiting for a release that passes is the fix
+            return {"refused": "%s: %s" % (tag, why), "scan": True}
         if state != "passed":
             return {"waiting": "%s waits: %s" % (tag, why), "tag": tag}
     return {"tag": tag, "version": ".".join(map(str, key)), "commit": commit}

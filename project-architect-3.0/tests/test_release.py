@@ -216,6 +216,7 @@ class ReleaseTest(unittest.TestCase):
                                                     "conclusion": "failure", "html_url": "job9"}])
             rel = release.newest(self.clone, self.cfg)
             self.assertEqual(rel["refused"], "v3.40.0: its public release scan did not pass (job9)")
+            self.assertIs(rel["scan"], True)                    # 3.36.10: a release that passes fixes it
             calls = []
             release._http_json = self.fake_github([{"name": "release scan", "status": "completed",
                                                     "conclusion": "success"}], calls=calls)

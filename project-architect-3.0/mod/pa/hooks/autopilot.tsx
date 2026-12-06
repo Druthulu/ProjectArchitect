@@ -99,7 +99,7 @@ import {
   genNotice, genStartOf, newGenStart, phaseEndsOf, renewalNotice, type UpdateAsk, updateNotice, updateOf, UPDATE_OPTIONS,
   archiveLines, bandLine, batchDoneNotice, batchOf, CHAIN_STEPS, closeNotice, driveOf, extHealthNotice, extHealthOf, extReviewLine, genEndOf, keepSummary, planPhase, closedLine, recalcSessions, summariesOf, planCounts, withDrive, withPhaseSid,
   BANK_MARKER, BANK_OPTIONS, bankNotice, bankQuestion, generalizableCount, SET_BACK, setAsideOf,
-  loadedNotice, olderRunWork, RUN_REVIEW_MARKER, runReviewNotice, CATCH_UP_V, CARD_MERGE_FILE, CARD_MERGE_SEEN, cardMergeOf, mergeSeenOf, mergeSeenText, unseenMerge, openPhaseOf, finishedTaskDirs, CATCH_UP_QUESTION, CATCH_UP_OPTIONS, catchUpNotice, mergeNotice, CLEANUP_ASK, CLEANUP_LIST, CLEANUP_OPTIONS, cleanupQuestion, START_CHECK, startCheckOffline, startCheckRefused, startCheckState, offlineNotice, refusedNotice, REINSTALL_STEP, manualUpdate, UPDATE_ENV, updateFailedNotice, pausedDoneNotice, pausedHandbackNotice, pausedNotice, markerOf, modFilesKey, RELOAD_NOTICE, RELOAD_WAIT_MS, AHEAD_CHECK_MS, RELEASE_ASK_AGAIN_MS, RELEASE_CHECK_MS, RELEASE_MARKER, releaseNotice, releaseOf, RELEASE_OPTIONS, releaseQuestion, runRunning, runToReport, UPDATE_LOG, UPDATE_MARKER, updateDoneNotice, updateFact, updateOutcome, updateSeenOf,
+  loadedNotice, olderRunWork, RUN_REVIEW_MARKER, runReviewNotice, CATCH_UP_V, CARD_MERGE_FILE, CARD_MERGE_SEEN, cardMergeOf, mergeSeenOf, mergeSeenText, unseenMerge, openPhaseOf, finishedTaskDirs, CATCH_UP_QUESTION, CATCH_UP_OPTIONS, catchUpNotice, mergeNotice, CLEANUP_ASK, CLEANUP_LIST, CLEANUP_OPTIONS, cleanupQuestion, START_CHECK, startCheckOffline, startCheckRefused, startCheckScan, startCheckState, offlineNotice, refusedNotice, scanHeldNotice, SCAN_WAIT_SAY_MS, REINSTALL_STEP, manualUpdate, UPDATE_ENV, updateFailedNotice, pausedDoneNotice, pausedHandbackNotice, pausedNotice, markerOf, modFilesKey, RELOAD_NOTICE, RELOAD_WAIT_MS, AHEAD_CHECK_MS, RELEASE_ASK_AGAIN_MS, RELEASE_CHECK_MS, RELEASE_MARKER, releaseNotice, releaseOf, RELEASE_OPTIONS, releaseQuestion, runRunning, runToReport, UPDATE_LOG, UPDATE_MARKER, updateDoneNotice, updateFact, updateOutcome, updateSeenOf,
   UPGRADE_MD, upgradeLeftNotice, upgradeOf, UPGRADE_ROUNDS, FORWARD_TTL_MS, SHELLS_FILE, shellNotice, shellsOf, shellsOut, waitingShell,
   GATE_CHECK, GATE_FAILED, GATE_LOADING, GATE_PARK, GATE_RUN, GATE_STALE, gateWaitReply,
   type Park, PARK_FILE, PARK_WAIT_MS, parkDoc, parkStep, parkText, thinkingIds,
@@ -1038,7 +1038,9 @@ export function armAutopilot(on: On): void {
         // 3.36: an update refused (pa.release: a wrong source, or a newest release that does not verify): Claude is told
         // once per reason; the release marker's `refused` is the statusline's red line (a failed install's marker is
         // kept); nothing was installed, so no work is held. `clear` (a check that answered without it) ends the line.
-        const sayRefused = async (why: string, reinstall: string, clear: boolean): Promise<void> => {
+        // 3.36.10: `scan`: the public scan's refusal: held, not refused for good (the next release that passes installs by
+        // itself); its own notice and a yellow line, never the reinstall step
+        const sayRefused = async (why: string, reinstall: string, clear: boolean, scan = false): Promise<void> => {
           const relM = objectOf((await $.fs.read(`${root}/${RELEASE_MARKER}`).catch(() => null)) ?? '')
           if (why === '') {
             if (clear && relM?.['state'] === 'refused') {
@@ -1048,12 +1050,12 @@ export function armAutopilot(on: On): void {
             return
           }
           if (relM?.['state'] !== 'failed' && (relM?.['state'] !== 'refused' || relM['why'] !== why)) {
-            await $.fs.write(`${root}/${RELEASE_MARKER}`, `${JSON.stringify({ state: 'refused', why })}\n`).catch(quiet)
+            await $.fs.write(`${root}/${RELEASE_MARKER}`, `${JSON.stringify({ state: 'refused', why, ...(scan ? { scan: true } : {}) })}\n`).catch(quiet)
           }
           if (refusedTold !== why) {
             refusedTold = why
-            await journal('mod', 'decision', {}, `PA3 update refused: ${why}. Nothing was installed.`)
-            await notice(refusedNotice(why, reinstall || REINSTALL_STEP))
+            await journal('mod', 'decision', {}, `PA3 update ${scan ? 'held' : 'refused'}: ${why}. Nothing was installed.`)
+            await notice(scan ? scanHeldNotice(why) : refusedNotice(why, reinstall || REINSTALL_STEP))
           }
         }
         const um = markerOf(await $.fs.read(`${root}/${UPDATE_MARKER}`).catch(() => null))
@@ -1220,7 +1222,21 @@ export function armAutopilot(on: On): void {
           }
           // 3.36: a refused source or release (pa.release): told once per reason, the statusline's red line; nothing
           // was installed, so no work is held. A check that answers without it ends the line.
-          await sayRefused(strOf(found?.['refused']), strOf(found?.['reinstall']), r.exitCode === 0 && !offline)
+          await sayRefused(strOf(found?.['refused']), strOf(found?.['reinstall']), r.exitCode === 0 && !offline, found?.['scan'] === true)
+          // 3.36.10: the newest release has waited SCAN_WAIT_SAY_MS for its public scan: the statusline says so (a quiet
+          // wait otherwise: a scan that never runs, a renamed job, would stop every update without a word); a check that
+          // answers without the wait ends it
+          const waitTag = strOf(found?.['tag'])
+          const waitSince = typeof found?.['since'] === 'number' ? (found['since'] as number) * 1000 : 0
+          const relW = objectOf((await $.fs.read(`${root}/${RELEASE_MARKER}`).catch(() => null)) ?? '')
+          if (r.exitCode === 0 && !offline && waitTag !== '' && waitSince > 0 && now - waitSince >= SCAN_WAIT_SAY_MS) {
+            if (relW?.['state'] !== 'waiting' || relW['version'] !== waitTag.replace(/^v/, '')) {
+              await $.fs.write(`${root}/${RELEASE_MARKER}`, `${JSON.stringify({ state: 'waiting', version: waitTag.replace(/^v/, ''), since: waitSince })}\n`).catch(quiet)
+              await journal('mod', 'decision', {}, `PA3 ${waitTag} has waited ${String(Math.round((now - waitSince) / 3_600_000))} h for its public release scan: ${strOf(found?.['why'])}`)
+            }
+          } else if (r.exitCode === 0 && !offline && waitTag === '' && relW?.['state'] === 'waiting') {
+            await $.fs.write(`${root}/${RELEASE_MARKER}`, '{}\n').catch(quiet)
+          }
           // 3.32.5: a release asked about is asked again until it is installed: after "Not now" (later), and after an
           // install that did not take (done, the same version still newer than the installed one). 3.35.2: under
           // `upgrade: ask` RELEASE_ASK_AGAIN_MS after its picker (the check runs every 15 minutes now); under `auto` only a
@@ -2709,7 +2725,7 @@ ${REPLAN_NOTICE}`)
         // 3.36: this start's check refused the source or its newest release: said once (sayRefused)
         const startRefused = startCheckRefused(checkText, sidNow, startAt)
         if (startRefused !== '') {
-          await sayRefused(startRefused, '', false)
+          await sayRefused(startRefused, '', false, startCheckScan(checkText))
         }
         const runNow = markerOf(await $.fs.read(`${root}/${UPDATE_MARKER}`).catch(() => null))
         // 3.32.5: a failed update (the release marker's `failed`) holds work until PA3 is updated, or for this session

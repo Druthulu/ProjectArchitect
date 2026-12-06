@@ -161,6 +161,8 @@ jobs:
           retention-days: 30
 
   scan:
+    # 3.36.10: never rename this workflow file or this job's name: every installed PA3 looks the job up by both
+    # (pa/release.py SCAN_WORKFLOW, SCAN_JOB), and a renamed one leaves every update waiting
     name: release scan
     if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'Druthulu/ProjectArchitect'
     runs-on: ubuntu-latest

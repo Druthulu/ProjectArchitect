@@ -155,7 +155,7 @@ def run(inp, cfg):
         try:
             from .. import health
             _start_checked(mod_root, sid, health.run_running(mod_root), state="offline" if _CHECK["offline"] else "done",
-                           refused=_CHECK.get("refused") or "")
+                           refused=_CHECK.get("refused") or "", scan=_CHECK.get("refused_scan") is True)
         except Exception as exc:
             log.log("start_check_failed", session_id=sid, error=str(exc)[:200])
     if source == "startup" and not agent_of(inp):
@@ -966,6 +966,8 @@ def _update_check(inp, cfg, fresh_s=0):
     """
     _CHECK["offline"] = False
     _CHECK["refused"] = ""      # 3.36: the source or its newest release failed its check (why)
+    _CHECK["refused_scan"] = False  # 3.36.10: that refusal is the public scan's (a release that passes fixes it)
+    _CHECK["waiting"] = None    # 3.36.10: {tag, why, since}: the newest release waits for its public scan
     _CHECK["target"] = ""       # 3.36: the newest checked release's commit
     if not _check_due(inp):
         return None
@@ -991,6 +993,7 @@ def _update_check(inp, cfg, fresh_s=0):
             return None
         if last.get("status") == "refused":
             _CHECK["refused"] = str(last.get("why") or "PA3's update source failed its check")
+            _CHECK["refused_scan"] = last.get("scan") is True
             return None
         now = last_at    # the stamp below keeps the last fetch's time
         fetched = True
@@ -1012,7 +1015,20 @@ def _update_check(inp, cfg, fresh_s=0):
     rel = release.newest(clone)
     if rel.get("refused"):
         _CHECK["refused"] = rel["refused"]
-        _write_stamp(stamp_path, {"checked_at": now, "status": "refused", "why": rel["refused"]})
+        _CHECK["refused_scan"] = rel.get("scan") is True
+        _write_stamp(stamp_path, dict({"checked_at": now, "status": "refused", "why": rel["refused"]},
+                                      **({"scan": True} if _CHECK["refused_scan"] else {})))
+        return None
+    if rel.get("waiting"):
+        # 3.36.10: the newest release waits for its public scan: nothing to take yet; since when, kept across checks
+        tag = str(rel.get("tag") or "")
+        prev = fsutil.read_json(stamp_path, None)
+        since = now
+        if isinstance(prev, dict) and prev.get("waiting_tag") == tag and isinstance(prev.get("waiting_since"), (int, float)):
+            since = prev["waiting_since"]
+        _CHECK["waiting"] = {"tag": tag, "why": rel["waiting"], "since": since}
+        _write_stamp(stamp_path, {"checked_at": now, "status": "ok", "remote_version": "", "waiting_tag": tag,
+                                  "waiting_since": since})
         return None
     target = rel.get("commit") or ""
     if not target:
@@ -1141,7 +1157,10 @@ def check_main(argv):
     if not line:
         if _CHECK.get("refused"):   # 3.36: the source or its newest release failed its check: never installed
             from .. import release
-            print(_json.dumps({"refused": _CHECK["refused"], "reinstall": release.REINSTALL}))
+            print(_json.dumps(dict({"refused": _CHECK["refused"], "reinstall": release.REINSTALL},
+                                   **({"scan": True} if _CHECK.get("refused_scan") else {}))))
+        elif _CHECK.get("waiting"):   # 3.36.10: the newest release waits for its public scan (since: s)
+            print(_json.dumps(_CHECK["waiting"]))
         elif _CHECK["offline"]:   # 3.32.5: the source did not answer: the mod says so, with the manual update's command
             print(_json.dumps({"offline": True}))
         return 0
@@ -1218,7 +1237,7 @@ def _auto_run(root, sid, line):
             % (what, health.RELOAD))
 
 
-def _start_checked(root, sid, update_running, state="done", refused=""):
+def _start_checked(root, sid, update_running, state="done", refused="", scan=False):
     """3.29.1 T8: ``.run/mod/start-check.json``: this session start's update check has answered, and whether an
     update run is going (``{"session", "at" (s), "update", "state"}``). The mod holds every piece of work until it
     reads this for its own start (or its wait ends), then none while an update runs or until the restart loads it.
@@ -1228,6 +1247,8 @@ def _start_checked(root, sid, update_running, state="done", refused=""):
     doc = {"session": sid, "at": _time.time(), "update": bool(update_running), "state": state}
     if refused:
         doc["refused"] = refused
+        if scan:
+            doc["scan"] = True      # 3.36.10: the public scan's refusal (a release that passes fixes it)
     _write_mod_json(root, "start-check.json", doc)
 
 

@@ -2354,9 +2354,18 @@ def _release_line(project, colors):
             return _paint("⬆ Project Architect %supdate failed · manual update required (ask Claude)"
                           % ((failed + " ") if failed else ""), RED, colors)
     if isinstance(doc, dict) and _text(doc.get("state")) == "refused":
-        # 3.36: an update refused (its source or its newest release failed PA3's signature check): nothing was
-        # installed; red until a check passes (the mod empties the marker then)
-        return _paint("⬆ PA3 update refused · it failed the signature check (ask Claude)", RED, colors)
+        # 3.36: an update refused (its source or its newest release failed PA3's release check): nothing was
+        # installed; red until a check passes (the mod empties the marker then). 3.36.10: a failed public scan is
+        # held, not refused for good: PA3 takes the next release that passes, by itself (yellow, nothing to do)
+        if doc.get("scan") is True:
+            return _paint("⬆ PA3 update held · its release did not pass the public virus scan; the next one that "
+                          "passes installs by itself", YELLOW, colors)
+        return _paint("⬆ PA3 update refused · it failed PA3's release check (ask Claude)", RED, colors)
+    if isinstance(doc, dict) and _text(doc.get("state")) == "waiting":
+        # 3.36.10: the newest release has waited a day for its public scan (the mod writes this after 24 h)
+        version = _text(doc.get("version"))
+        return _paint("⬆ PA3 %swaits for its public virus scan (a day or more)" % ((version + " ") if version else ""),
+                      YELLOW, colors)
     if want is None:
         # 3.29.2: the start hook's update check is under way (its note says checking, at most 2 minutes old)
         sc = _read_json(os.path.join(project, ".run", "mod", "start-check.json"), None)
