@@ -445,6 +445,9 @@ class ProjectLineTest(LedgerCase):
                     "last_request": int(_time.time()) - 30, "ttl": "5m", "pings": pings,
                     "last_ping": last_ping, "via": "monitor",
                     "agent_type": "expert-fable", "idle": True}}})
+            # 3.36.10 CI (Windows): two writes of the same size inside one 15.6 ms clock step keep the file's
+            # (mtime, size), so _read_json's cache served the first one; a rewrite is a new read
+            statusline._JSON_CACHE.clear()
 
         def warm():
             return statusline._warm_pings(self.project, _time.time(), "agent-1")
