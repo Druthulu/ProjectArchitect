@@ -2,6 +2,19 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.36.8 — Updates check the virus scan for themselves
+
+- An update no longer takes the developer's word that a release was scanned. Before taking a new release, PA3 now
+  rebuilds the release's archive from the signed tag and requires the exact hash the developer signed, so the
+  VirusTotal report the tag links is a report on exactly the code being installed.
+- It then waits until the public repository's own workflow has passed its new **release scan** job for that release:
+  the job checks the signature, rebuilds the archive and reads VirusTotal's report on it. A scan that ran and failed
+  refuses the release. The result is public, as an entry in the test report and a VirusTotal badge on the README.
+- With your own free VirusTotal API key in `PA3_VIRUSTOTAL_API_KEY`, PA3 also reads the report itself and refuses
+  unless no engine flags it. The wiki's Security page says exactly what is checked.
+- Releases are now scanned as an uncompressed zip, which every git rebuilds to the same bytes; the tests check that on
+  Linux, Windows and macOS for each release.
+
 ## 3.36.7 — Updates mid-task, and no report lost
 
 - An update no longer waits for the running task to finish. It installs as soon as no agent is in the middle of a

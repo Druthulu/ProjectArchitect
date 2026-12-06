@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 _KEY = {}
-SHA = "a" * 64      # the fixture tags' archive hash (the client checks the line's shape, not the archive)
+SHA = "a" * 64      # a hash no archive has (3.36.8: a client rebuilds the archive; :func:`sign` signs the real one)
 
 
 def _git(cwd, *args):
@@ -33,9 +33,15 @@ def key():
     return _KEY["path"], _KEY["line"]
 
 
-def message(version, verdict="clean (0/70)"):
+def archive(repo, version, rev="HEAD"):
+    """3.36.8: the release archive's hash of ``rev`` (pa.release, as every client rebuilds it)."""
+    from pa import release
+    return release.archive_sha256(repo, rev, version)
+
+
+def message(version, verdict="clean (0/70)", sha=SHA):
     return ("Project Architect 3.0, version %s\n\narchive-sha256: %s\n"
-            "virustotal: https://www.virustotal.com/gui/file/%s %s\n" % (version, SHA, SHA, verdict))
+            "virustotal: https://www.virustotal.com/gui/file/%s %s\n" % (version, sha, sha, verdict))
 
 
 def sign(repo, version, rev="HEAD", msg=None):
@@ -43,7 +49,7 @@ def sign(repo, version, rev="HEAD", msg=None):
     path, _ = key()
     fd, mfile = tempfile.mkstemp(prefix="pa3-tagmsg-")
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(msg if msg is not None else message(version))
+        fh.write(msg if msg is not None else message(version, sha=archive(repo, version, rev)))
     try:
         _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "gpg.format=ssh",
              "-c", "user.signingkey=%s" % path, "tag", "-s", "-f", "v%s" % version, "-F", mfile, rev)

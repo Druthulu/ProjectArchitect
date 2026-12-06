@@ -3,14 +3,14 @@
 </p>
 
 <p align="center">
-  <img alt="version 3.36.7" src="https://img.shields.io/badge/version-3.36.7-3b82f6">
+  <img alt="version 3.36.8" src="https://img.shields.io/badge/version-3.36.8-3b82f6">
   <img alt="for Claude Code" src="https://img.shields.io/badge/for-Claude%20Code-d97757">
   <img alt="Windows, WSL, Linux, macOS" src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20WSL%20%7C%20Linux%20%7C%20macOS-64748b">
   <br>
   <a href="https://github.com/Druthulu/ProjectArchitect/actions/workflows/tests.yml"><img alt="tests" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fdruthulu.github.io%2FProjectArchitect%2Fbadges%2Ftests.json"></a>
   <a href="https://druthulu.github.io/ProjectArchitect/coverage/"><img alt="coverage" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fdruthulu.github.io%2FProjectArchitect%2Fbadges%2Fcoverage.json"></a>
   <a href="https://github.com/Druthulu/ProjectArchitect/wiki/Security"><img alt="releases: signed" src="https://img.shields.io/badge/releases-signed-16a34a"></a>
-  <a href="https://github.com/Druthulu/ProjectArchitect/wiki/Security"><img alt="VirusTotal: scanned" src="https://img.shields.io/badge/VirusTotal-scanned-16a34a"></a>
+  <a href="https://github.com/Druthulu/ProjectArchitect/wiki/Security"><img alt="VirusTotal" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fdruthulu.github.io%2FProjectArchitect%2Fbadges%2Fvirustotal.json"></a>
 </p>
 
 **Project Architect turns Claude Code into a small team that works from a plan.** It is a project management

@@ -1,6 +1,10 @@
 # tests.yml -- the package's test suite on Linux, Windows and macOS, for each release tag and on demand (3.36.3).
 # Results: per-test rows in the run's checks (JUnit), an Allure report and the coverage report on the repo's
 # GitHub Pages, and the coverage badge's numbers beside them. Runs only in the public repository.
+# 3.36.8: on a release tag, the job "release scan" checks the signed release against PA3's pinned keys, rebuilds its
+# archive to the signed hash and reads VirusTotal's report on it (the key: the repository secret VIRUSTOTAL_API_KEY);
+# every PA3 update waits for this job to pass at the tag's commit (pa/release.py, public_scan). Each OS's job also
+# rebuilds the archive to its signed hash. The scan is an entry in the Allure report and a badge.
 name: tests
 
 on:
@@ -40,6 +44,12 @@ jobs:
         run: |
           git config --global user.name "PA3 CI"
           git config --global user.email "ci@users.noreply.github.com"
+      - name: The release archive rebuilds to its signed hash on this OS (release tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: project-architect-3.0
+        run: |
+          git fetch --quiet --force origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          python -m pa.release archive-check .. "$GITHUB_REF_NAME"
       - name: Run the suite (under coverage on Linux, its Python subprocesses too)
         working-directory: project-architect-3.0
         run: |
@@ -150,9 +160,31 @@ jobs:
           path: ${{ runner.temp }}/results
           retention-days: 30
 
+  scan:
+    name: release scan
+    if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'Druthulu/ProjectArchitect'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: The signed release, its rebuilt archive and VirusTotal's report on it
+        working-directory: project-architect-3.0
+        env:
+          VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
+        run: |
+          git fetch --quiet --force origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          mkdir -p "$RUNNER_TEMP/scan"
+          python3 -m pa.release ci-scan .. "$GITHUB_REF_NAME" --out "$RUNNER_TEMP/scan/scan.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-scan
+          path: ${{ runner.temp }}/scan
+          retention-days: 90
+
   report:
     if: always() && github.repository == 'Druthulu/ProjectArchitect'
-    needs: [python, mod]
+    needs: [python, mod, scan]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -181,6 +213,29 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - name: The release scan in the report (release tags)
+        shell: python
+        run: |
+          import json, os, time, uuid
+          if os.path.isfile("results/scan.json"):
+              with open("results/scan.json", encoding="utf-8") as f:
+                  scan = json.load(f)
+              now = int(time.time() * 1000)
+              verdict = scan.get("verdict") or scan.get("why") or "not scanned"
+              result = {
+                  "uuid": str(uuid.uuid4()), "historyId": "release-scan", "testCaseId": "release-scan",
+                  "name": "release scan: %s %s" % (scan.get("tag", ""), verdict),
+                  "fullName": "release scan", "status": "passed" if scan.get("ok") else "failed",
+                  "statusDetails": {"message": "signed, archive %s rebuilt to its signed hash; VirusTotal: %s"
+                                    % (scan.get("sha256", "")[:12], verdict)},
+                  "stage": "finished", "start": now, "stop": now,
+                  "labels": [{"name": "parentSuite", "value": "Release"}, {"name": "suite", "value": "VirusTotal"}],
+                  "links": [{"name": "VirusTotal report", "url": scan.get("link", ""), "type": "link"}],
+              }
+              os.makedirs("results/allure", exist_ok=True)
+              with open("results/allure/%s-result.json" % result["uuid"], "w", encoding="utf-8") as f:
+                  json.dump(result, f)
+              print(result["name"], result["status"])
       - name: Allure report, with the last report's history
         run: |
           mkdir -p results/allure/history
@@ -230,6 +285,26 @@ jobs:
           with open("site/badges/tests.json", "w", encoding="utf-8") as f:
               json.dump(tests, f)
           print(tests)
+          # 3.36.8: the VirusTotal badge: this tag's release scan, else the last one's (a run with no scan keeps it)
+          import urllib.request
+          vt = None
+          if os.path.isfile("results/scan.json"):
+              with open("results/scan.json", encoding="utf-8") as f:
+                  scan = json.load(f)
+              text = scan.get("verdict") or scan.get("why") or "not scanned"
+              color = ("orange" if text.startswith("override") else "brightgreen") if scan.get("ok") else "red"
+              vt = {"schemaVersion": 1, "label": "VirusTotal", "color": color,
+                    "message": "%s · %s" % (text, scan.get("tag", ""))}
+          else:
+              try:
+                  with urllib.request.urlopen(os.environ["SITE"] + "/badges/virustotal.json", timeout=20) as r:
+                      vt = json.loads(r.read().decode("utf-8"))
+              except Exception as exc:
+                  print("no earlier VirusTotal badge:", exc)
+          if vt:
+              with open("site/badges/virustotal.json", "w", encoding="utf-8") as f:
+                  json.dump(vt, f)
+              print(vt)
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site

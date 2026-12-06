@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -120,7 +121,8 @@ class ReleaseTest(unittest.TestCase):
 
     def test_an_override_verdict_is_a_release_line(self):
         self.commit("3.41.0")
-        rf.sign(self.up, "3.41.0", msg=rf.message("3.41.0", "override: one engine's heuristic, checked by hand"))
+        rf.sign(self.up, "3.41.0", msg=rf.message("3.41.0", "override: one engine's heuristic, checked by hand",
+                                                  rf.archive(self.up, "3.41.0")))
         self.assertEqual(release.move(self.clone, self.cfg)["status"], "moved")
 
     def test_a_wrong_origin_is_refused_before_any_fetch(self):
@@ -137,6 +139,175 @@ class ReleaseTest(unittest.TestCase):
         with open(os.path.join(self.cfg, "pa3-developer.json"), "w") as fh:
             json.dump({"source": gone, "signers": [rf.key()[1]]}, fh)
         self.assertEqual(release.move(self.clone, self.cfg)["status"], "offline")
+
+    # ------------------------------------------------------------------ 3.36.8: the archive and the public scan
+
+    def test_a_signed_hash_that_is_not_the_archive_is_refused(self):
+        self.commit("3.41.0")
+        rf.sign(self.up, "3.41.0", msg=rf.message("3.41.0"))   # signed, but the hash of no archive
+        out = release.move(self.clone, self.cfg)
+        self.assertEqual(out["status"], "refused")
+        self.assertIn("v3.41.0's archive does not match its signed hash", out["why"])
+        ok, doc = release.archive_check(self.up, "v3.41.0")
+        self.assertFalse(ok)
+        self.assertEqual(doc["rebuilt"], rf.archive(self.up, "3.41.0"))
+
+    def test_the_archive_is_the_uncompressed_zip_and_the_same_on_every_call(self):
+        a = release.archive_sha256(self.up, "v3.40.0", "3.40.0")
+        self.assertRegex(a, r"^[0-9a-f]{64}$")
+        self.assertEqual(release.archive_sha256(self.up, "v3.40.0", "3.40.0"), a)
+        data = release.archive_bytes(self.up, "v3.40.0", "3.40.0")
+        self.assertEqual(data[:2], b"PK")
+        self.assertIn(b"ProjectArchitect-3.40.0/project-architect-3.0/VERSION", data)
+        self.assertIn(b"3.40.0\n", data)                        # stored, not compressed
+        self.assertTrue(release.archive_check(self.up, "v3.40.0")[0])
+        self.assertEqual(release.archive_sha256(self.up, "v9.9.9", "9.9.9"), "")
+
+    def user_machine(self):
+        """A user's machine: no developer source (the fixture key only), so the public scan counts."""
+        with open(os.path.join(self.cfg, "pa3-developer.json"), "w") as fh:
+            json.dump({"signers": [rf.key()[1]]}, fh)
+        git(self.clone, "remote", "set-url", "origin", release.UPDATE_URL)
+
+    def fake_github(self, jobs, head_branch="v3.40.0", calls=None):
+        """``release._http_json`` answering the workflow runs and the run's jobs."""
+        commit = git(self.up, "rev-parse", "v3.40.0^{commit}").strip()
+
+        def http(url, headers=None, timeout=None):
+            if calls is not None:
+                calls.append(url)
+            if "/actions/workflows/" in url:
+                return 200, {"workflow_runs": [{"id": 7, "head_sha": commit, "head_branch": head_branch,
+                                                "status": "completed", "html_url": "run7"}]}, ""
+            if url.endswith("/actions/runs/7/jobs"):
+                return 200, {"jobs": jobs}, ""
+            return 404, None, "HTTP 404"
+        return http
+
+    def test_a_user_takes_a_release_only_once_its_public_scan_passed(self):
+        self.user_machine()
+        orig = release._http_json
+        try:
+            release._http_json = self.fake_github([{"name": "release scan", "status": "in_progress"}])
+            rel = release.newest(self.clone, self.cfg)
+            self.assertEqual(set(rel), {"waiting", "tag"})       # no commit: nothing to take yet
+            self.assertIn("its public release scan is still running", rel["waiting"])
+            self.assertEqual(release.move(self.clone, self.cfg, fetch_first=False)["status"], "waiting")
+            release._http_json = self.fake_github([{"name": "release scan", "status": "completed",
+                                                    "conclusion": "failure", "html_url": "job9"}])
+            rel = release.newest(self.clone, self.cfg)
+            self.assertEqual(rel["refused"], "v3.40.0: its public release scan did not pass (job9)")
+            calls = []
+            release._http_json = self.fake_github([{"name": "release scan", "status": "completed",
+                                                    "conclusion": "success"}], calls=calls)
+            self.assertEqual(release.newest(self.clone, self.cfg)["version"], "3.40.0")
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(release.newest(self.clone, self.cfg)["version"], "3.40.0")
+            self.assertEqual(len(calls), 2)                     # remembered for this commit: asked once
+        finally:
+            release._http_json = orig
+
+    def test_a_run_for_another_ref_or_without_the_scan_job_counts_for_nothing(self):
+        self.user_machine()
+        orig = release._http_json
+        try:
+            release._http_json = self.fake_github([{"name": "release scan", "status": "completed",
+                                                    "conclusion": "success"}], head_branch="main")
+            self.assertIn("has not run yet", release.newest(self.clone, self.cfg)["waiting"])
+            release._http_json = self.fake_github([{"name": "python", "status": "completed", "conclusion": "success"}])
+            self.assertIn("has not run yet", release.newest(self.clone, self.cfg)["waiting"])
+            release._http_json = lambda url, headers=None, timeout=None: (0, None, "no network")
+            self.assertIn("GitHub did not answer (no network)", release.newest(self.clone, self.cfg)["waiting"])
+        finally:
+            release._http_json = orig
+
+    def test_the_developers_machine_skips_only_the_public_scan(self):
+        orig = release._http_json
+        try:
+            release._http_json = lambda url, headers=None, timeout=None: self.fail("no lookup on his machine")
+            self.assertEqual(release.newest(self.clone, self.cfg)["version"], "3.40.0")
+        finally:
+            release._http_json = orig
+
+    def test_a_users_own_virustotal_key_reads_the_report_too(self):
+        self.user_machine()
+        sha = rf.archive(self.up, "3.40.0", "v3.40.0")
+        orig, env = release._http_json, os.environ.get(release.VT_KEY_ENV)
+        github = self.fake_github([{"name": "release scan", "status": "completed", "conclusion": "success"}])
+        seen = {}
+
+        def vt(stats):
+            def http(url, headers=None, timeout=None):
+                if url.startswith("https://www.virustotal.com/"):
+                    seen.update(url=url, key=(headers or {}).get("x-apikey"))
+                    return 200, {"data": {"attributes": {"last_analysis_stats": stats}}}, ""
+                return github(url, headers, timeout)
+            return http
+        try:
+            os.environ[release.VT_KEY_ENV] = "user-key"
+            release._http_json = vt({"malicious": 2, "undetected": 60})
+            self.assertEqual(release.newest(self.clone, self.cfg)["refused"],
+                             "v3.40.0: VirusTotal, read with your own key: 2/62 engines flagged it")
+            self.assertEqual(seen, {"url": release.VT_API % sha, "key": "user-key"})
+            release._http_json = vt({"malicious": 0, "undetected": 63, "harmless": 1})
+            self.assertEqual(release.newest(self.clone, self.cfg)["version"], "3.40.0")
+        finally:
+            release._http_json = orig
+            if env is None:
+                os.environ.pop(release.VT_KEY_ENV, None)
+            else:
+                os.environ[release.VT_KEY_ENV] = env
+
+    def test_ci_scan_verifies_against_the_pinned_keys_and_reads_virustotal(self):
+        sha = rf.archive(self.up, "3.40.0", "v3.40.0")
+        orig = release._http_json
+        try:
+            ok, doc = release.ci_scan(self.up, "v3.40.0", "ci-key", tries=1)
+            self.assertFalse(ok)                                # the fixture key is no pinned key
+            self.assertIn("did not verify as a PA3 release", doc["why"])
+            with unittest.mock.patch.object(release, "SIGNERS", release.SIGNERS + (("pa3-test", rf.key()[1].split(" ", 2)[2]),)):
+                release._http_json = lambda url, headers=None, timeout=None: (
+                    200, {"data": {"attributes": {"last_analysis_stats": {"undetected": 64}}}}, "")
+                ok, doc = release.ci_scan(self.up, "v3.40.0", "ci-key", tries=1)
+                self.assertTrue(ok, doc)
+                self.assertEqual((doc["sha256"], doc["verdict"], doc["link"]),
+                                 (sha, "clean (0/64)", release.VT_GUI % sha))
+                ok, doc = release.ci_scan(self.up, "v3.40.0", "", tries=1)
+                self.assertFalse(ok)
+                self.assertIn("no VirusTotal key", doc["verdict"])
+                release._http_json = lambda url, headers=None, timeout=None: (404, None, "HTTP 404")
+                ok, doc = release.ci_scan(self.up, "v3.40.0", "ci-key", tries=1)
+                self.assertEqual((ok, doc["verdict"]), (False, "VirusTotal has no report on the archive %s" % sha[:12]))
+        finally:
+            release._http_json = orig
+
+    def test_a_signed_override_passes_said_as_such(self):
+        self.assertEqual(release.vt_verdict({"malicious": 1, "undetected": 63}, "checked by hand"),
+                         ("passed", "override: checked by hand (1/64 flagged)"))
+        self.assertEqual(release.vt_verdict({"suspicious": 1, "undetected": 63})[0], "failed")
+        self.assertEqual(release.vt_verdict({})[0], "waiting")
+
+    def test_waiting_moves_nothing_and_is_no_failure_for_the_update(self):
+        self.assertEqual(release.move(self.clone, self.cfg)["status"], "current")   # on v3.40.0, following it
+        self.assertTrue(release.follows_release(self.clone))
+        self.commit("3.40.1")
+        rf.sign(self.up, "3.40.1")
+        git(self.clone, "fetch", "-q", "--tags", "origin")
+        self.user_machine()
+        before = release.head(self.clone)
+        orig = release._http_json
+        try:
+            release._http_json = lambda url, headers=None, timeout=None: (200, {"workflow_runs": []}, "")
+            out = release.move(self.clone, self.cfg, fetch_first=False)
+            self.assertEqual((out["status"], out["tag"]), ("waiting", "v3.40.1"))
+            self.assertEqual(release.head(self.clone), before)            # still on v3.40.0
+            self.assertTrue(release.follows_release(self.clone))           # so the installer stays on it
+            with unittest.mock.patch.object(release, "move", return_value=out):
+                with unittest.mock.patch("sys.stdout"):
+                    self.assertEqual(release.main(["move", self.clone]), 0)
+        finally:
+            release._http_json = orig
+        self.assertEqual(release.main(["bogus"]), 2)
 
     def test_sources_compare_loosely(self):
         self.assertTrue(release.same_source("https://github.com/Druthulu/ProjectArchitect.git",

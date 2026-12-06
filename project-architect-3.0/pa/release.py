@@ -10,16 +10,25 @@ The one exception is the developer's own machines: ``<config dir>/pa3-developer.
 project's) may name another ``source`` (his dev repo, where he signs a release before he pushes it). It changes the
 source only: the signature is checked all the same. Tests may add ``signers`` there (a throwaway key).
 
+3.36.8 (his word, 2026-12-05): the tag's release archive (the uncompressed zip, :func:`archive_sha256`) is rebuilt
+and must have the signed hash, and an update takes a release only once the public repository's own workflow has
+looked its archive up on VirusTotal and passed (:func:`scan_state`); see "the public scan" below.
+
 CLI (the installed copy runs it, so the code that checks a fetched release is the code already trusted):
-``python -m pa.release move <clone>``: fetch, verify, check out the release; one JSON line, exit 0 when on it.
+``python -m pa.release move <clone>``: fetch, verify, check out the release; one JSON line, exit 0 when on it (or
+waiting for its public scan). ``ci-scan <clone> <tag>`` and ``archive-check <clone> <tag>`` (the public workflow).
 """
 
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.request
 
 from . import fsutil, paths
 
@@ -136,10 +145,55 @@ def release_tags(clone):
     return sorted(tags, reverse=True)
 
 
-def verify(clone, tag, config_dir=None):
-    """``(True, '')`` when ``tag`` is a signed PA3 release, else ``(False, why)``: a good signature by a pinned key,
-    the tag message's ``archive-sha256:`` and ``virustotal:`` lines (the same hash), and the VERSION in the tag's
-    tree equal to the tag's version."""
+def _archive_cmd(clone, rev, version, attrs):
+    """3.36.8: the release archive's one command: the uncompressed zip (`-0`: no compression library's bytes in it) of
+    ``rev`` under ``ProjectArchitect-<version>/``, line endings and attributes pinned (only the tree's own
+    ``.gitattributes`` apply), so a client, CI and the developer's scan build the same bytes."""
+    return ["git", "-C", clone, "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "tar.umask=0002",
+            "-c", "core.attributesFile=%s" % attrs.replace("\\", "/"), "archive", "--format=zip", "-0",
+            "--prefix=ProjectArchitect-%s/" % version, rev]
+
+
+def _archive_run(clone, rev, version, sink):
+    """Stream the release archive of ``rev`` into ``sink(chunk)``; True when git succeeded."""
+    fd, attrs = tempfile.mkstemp(prefix="pa3-noattrs-")
+    os.close(fd)
+    env = dict(os.environ, GIT_ATTR_NOSYSTEM="1")
+    try:
+        p = subprocess.Popen(_archive_cmd(clone, rev, version, attrs), stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, env=env)
+    except OSError:
+        os.remove(attrs)
+        return False
+    try:
+        for chunk in iter(lambda: p.stdout.read(1 << 16), b""):
+            sink(chunk)
+        p.stdout.close()
+        return p.wait(timeout=GIT_TIMEOUT_S * 4) == 0
+    except (OSError, subprocess.SubprocessError):
+        p.kill()
+        return False
+    finally:
+        try:
+            os.remove(attrs)
+        except OSError:
+            pass
+
+
+def archive_sha256(clone, rev, version):
+    """3.36.8: the SHA-256 of ``rev``'s release archive (:func:`_archive_cmd`), '' when git fails."""
+    h = hashlib.sha256()
+    return h.hexdigest() if _archive_run(clone, rev, version, h.update) else ""
+
+
+def archive_bytes(clone, rev, version):
+    """3.36.8: ``rev``'s release archive itself (the developer's scan uploads it), ``b''`` when git fails."""
+    parts = []
+    return b"".join(parts) if _archive_run(clone, rev, version, parts.append) else b""
+
+
+def _verify(clone, tag, config_dir=None):
+    """``(ok, why, archive sha256)``; see :func:`verify`."""
     fd, signers = tempfile.mkstemp(prefix="pa3-signers-", suffix=".txt")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
@@ -155,16 +209,161 @@ def verify(clone, tag, config_dir=None):
         why = _last_line(err, "exit %d" % rc)
         if "no signature found" in why:
             why = "it is not signed"
-        return False, "%s did not verify as a PA3 release (%s)" % (tag, why)
+        return False, "%s did not verify as a PA3 release (%s)" % (tag, why), ""
     rc, msg, _ = _git(clone, "cat-file", "tag", tag)
     sha, vt = SHA_LINE.search(msg or ""), VT_LINE.search(msg or "")
     if rc != 0 or not sha or not vt or sha.group(1) != vt.group(1):
-        return False, "%s is signed but carries no VirusTotal release line" % tag
+        return False, "%s is signed but carries no VirusTotal release line" % tag, ""
     rc, text, _ = _git(clone, "show", "%s:project-architect-3.0/VERSION" % tag)
     have = version_key(_version_line(text))
     if rc != 0 or have != version_key(tag):
-        return False, "%s's VERSION does not match its name" % tag
-    return True, ""
+        return False, "%s's VERSION does not match its name" % tag, ""
+    # 3.36.8 (his word, 2026-12-05: "make sure signing matches file hash"): the archive the scan names is this code
+    signed = sha.group(1)
+    built = archive_sha256(clone, tag, tag[1:])
+    if built != signed:
+        return False, "%s's archive does not match its signed hash (rebuilt %s, signed %s)" % (
+            tag, built[:12] or "none", signed[:12]), ""
+    return True, "", signed
+
+
+def verify(clone, tag, config_dir=None):
+    """``(True, '')`` when ``tag`` is a signed PA3 release, else ``(False, why)``: a good signature by a pinned key,
+    the tag message's ``archive-sha256:`` and ``virustotal:`` lines (the same hash), the VERSION in the tag's tree
+    equal to the tag's version, and (3.36.8) the tag's release archive, rebuilt here, of exactly that hash."""
+    ok, why, _sha = _verify(clone, tag, config_dir)
+    return ok, why
+
+
+# --------------------------------------------------------------------------- the public scan (3.36.8)
+#
+# His word (2026-12-05): "i want the clients self updater to verify our claims with a trusted authority and not just
+# take our word for it". The release's archive is looked up on VirusTotal by the public repository's own workflow
+# (tests.yml, the job SCAN_JOB) on the tag push, with the key in a repository secret; an update takes a release only
+# once GitHub's public record shows that job passed for the tag's commit. With a user's own VirusTotal key
+# (VT_KEY_ENV) the updater also reads the report itself. The developer's machines (a developer file naming a source:
+# his dev repo, where a release is signed before it is pushed) skip only the wait for the public job.
+
+GITHUB_API = "https://api.github.com/repos/Druthulu/ProjectArchitect"
+SCAN_WORKFLOW = "tests.yml"
+SCAN_JOB = "release scan"
+VT_API = "https://www.virustotal.com/api/v3/files/%s"
+VT_GUI = "https://www.virustotal.com/gui/file/%s"
+VT_KEY_ENV = "PA3_VIRUSTOTAL_API_KEY"
+HTTP_TIMEOUT_S = 15
+SCANNED_FILE = "pa3-scanned.json"    # in the clone's git dir: commits whose public scan passed (asked once)
+
+
+def _http_json(url, headers=None, timeout=HTTP_TIMEOUT_S):
+    """``(HTTP status, parsed JSON or None, why)``; status 0 when there was no answer."""
+    h = {"User-Agent": "pa3-updater", "Accept": "application/json"}
+    h.update(headers or {})
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=timeout) as r:
+            return r.status, json.loads(r.read().decode("utf-8") or "null"), ""
+    except urllib.error.HTTPError as exc:
+        return exc.code, None, "HTTP %d" % exc.code
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return 0, None, str(exc) or exc.__class__.__name__
+
+
+def vt_verdict(stats, override=""):
+    """``(state, text)`` for VirusTotal's ``last_analysis_stats``: ``passed`` with no malicious or suspicious engine
+    (or a signed override, said as such), ``waiting`` when no engine has answered yet, else ``failed``."""
+    stats = stats if isinstance(stats, dict) else {}
+    bad = sum(int(stats.get(k) or 0) for k in ("malicious", "suspicious"))
+    seen = bad + sum(int(stats.get(k) or 0) for k in ("undetected", "harmless"))
+    if seen == 0:
+        return "waiting", "VirusTotal has no finished analysis yet"
+    if bad == 0:
+        return "passed", "clean (0/%d)" % seen
+    if override:
+        return "passed", "override: %s (%d/%d flagged)" % (override, bad, seen)
+    return "failed", "%d/%d engines flagged it" % (bad, seen)
+
+
+def vt_report(sha, key, override=""):
+    """``(state, text, stats)``: VirusTotal's report on the archive ``sha``, read with ``key``."""
+    st, doc, why = _http_json(VT_API % sha, {"x-apikey": key})
+    if st == 404:
+        return "failed", "VirusTotal has no report on the archive %s" % sha[:12], {}
+    if st != 200 or not isinstance(doc, dict):
+        return "waiting", "VirusTotal did not answer (%s)" % (why or st), {}
+    stats = ((doc.get("data") or {}).get("attributes") or {}).get("last_analysis_stats") or {}
+    state, text = vt_verdict(stats, override)
+    return state, text, stats
+
+
+def public_scan(tag, commit):
+    """``(state, why)``: the public repository's SCAN_JOB on the push of ``tag`` at ``commit``, from GitHub's API:
+    ``passed``, ``failed`` (it ran and did not pass), or ``waiting`` (not run or not finished yet, or no answer)."""
+    st, doc, why = _http_json("%s/actions/workflows/%s/runs?head_sha=%s&event=push&per_page=20"
+                              % (GITHUB_API, SCAN_WORKFLOW, commit), {"Accept": "application/vnd.github+json"})
+    if st != 200 or not isinstance(doc, dict):
+        return "waiting", "GitHub did not answer (%s)" % (why or st)
+    runs = [r for r in doc.get("workflow_runs") or []
+            if isinstance(r, dict) and r.get("head_sha") == commit and r.get("head_branch") == tag]
+    pending = failed = ""
+    for run in sorted(runs, key=lambda r: str(r.get("created_at") or ""), reverse=True):
+        st, jobs, why = _http_json("%s/actions/runs/%s/jobs" % (GITHUB_API, run.get("id")),
+                                   {"Accept": "application/vnd.github+json"})
+        if st != 200 or not isinstance(jobs, dict):
+            return "waiting", "GitHub did not answer (%s)" % (why or st)
+        scan = [j for j in jobs.get("jobs") or [] if isinstance(j, dict) and j.get("name") == SCAN_JOB]
+        link = (scan[0].get("html_url") if scan else "") or run.get("html_url") or ""
+        if scan and scan[0].get("status") == "completed":
+            if scan[0].get("conclusion") == "success":
+                return "passed", link
+            failed = failed or link
+        elif run.get("status") != "completed" or scan:
+            pending = pending or link
+    if pending:
+        return "waiting", "its public release scan is still running (%s)" % pending
+    if failed:
+        return "failed", "its public release scan did not pass (%s)" % failed
+    return "waiting", "its public release scan has not run yet"
+
+
+def _scanned_path(clone):
+    rc, out, _ = _git(clone, "rev-parse", "--absolute-git-dir")
+    d = out.strip() if rc == 0 else ""
+    return os.path.join(d, SCANNED_FILE) if d else ""
+
+
+def scan_state(clone, tag, commit, sha, config_dir=None, override=""):
+    """``(state, why)`` for an update to ``tag``: ``passed`` once the public scan passed (remembered per commit),
+    and with the user's own key (VT_KEY_ENV) VirusTotal's report says clean too; the developer's own machines skip
+    the public scan's wait (his release is signed there before it is pushed)."""
+    if developer(config_dir).get("source"):
+        return "passed", "the developer's machine"
+    path = _scanned_path(clone)
+    seen = fsutil.read_json(path, {}) if path else {}
+    seen = seen if isinstance(seen, dict) else {}
+    if seen.get(commit) != "passed":
+        state, why = public_scan(tag, commit)
+        if state != "passed":
+            return state, why
+        if path:
+            seen[commit] = "passed"
+            try:
+                with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                    json.dump(seen, fh)
+            except OSError:
+                pass
+    key = os.environ.get(VT_KEY_ENV, "").strip()
+    if key:
+        state, text, _stats = vt_report(sha, key, override)
+        if state != "passed":
+            return state, "VirusTotal, read with your own key: %s" % text
+    return "passed", ""
+
+
+def _override(clone, tag):
+    """The signed tag's override reason ('' when its verdict is clean)."""
+    rc, msg, _ = _git(clone, "cat-file", "tag", tag)
+    m = VT_LINE.search(msg or "") if rc == 0 else None
+    v = m.group(2) if m else ""
+    return v[len("override: "):].strip() if v.startswith("override: ") else ""
 
 
 def _version_line(text):
@@ -176,18 +375,27 @@ def _version_line(text):
     return ""
 
 
-def newest(clone, config_dir=None):
-    """The newest release tag, checked: ``{tag, version, commit}``; ``{refused: why}`` when it does not verify
-    (never an older one instead); ``{}`` when the clone holds no release tag."""
+def newest(clone, config_dir=None, scan=True):
+    """The newest release tag, checked: ``{tag, version, commit}``; ``{refused: why}`` when it does not verify or its
+    public scan did not pass (never an older one instead); ``{waiting: why, tag}`` (no commit: nothing to take yet)
+    while its public scan has not passed (3.36.8); ``{}`` when the clone holds no release tag. ``scan=False``: the
+    signature and the archive only (the developer's own checks before a push)."""
     tags = release_tags(clone)
     if not tags:
         return {}
     key, tag = tags[0]
-    ok, why = verify(clone, tag, config_dir)
+    ok, why, sha = _verify(clone, tag, config_dir)
     if not ok:
         return {"refused": why}
     rc, commit, _ = _git(clone, "rev-parse", "%s^{commit}" % tag)
-    return {"tag": tag, "version": ".".join(map(str, key)), "commit": commit.strip()}
+    commit = commit.strip()
+    if scan:
+        state, why = scan_state(clone, tag, commit, sha, config_dir, _override(clone, tag))
+        if state == "failed":
+            return {"refused": "%s: %s" % (tag, why)}
+        if state != "passed":
+            return {"waiting": "%s waits: %s" % (tag, why), "tag": tag}
+    return {"tag": tag, "version": ".".join(map(str, key)), "commit": commit}
 
 
 def fetch(clone, config_dir=None, timeout=None):
@@ -209,6 +417,13 @@ def head(clone):
     return out.strip() if rc == 0 else ""
 
 
+def follows_release(clone):
+    """3.36.8: the clone's branch ``main`` is checked out and follows a release tag (a :func:`move` put it there)."""
+    rc, branch, _ = _git(clone, "symbolic-ref", "--quiet", "--short", "HEAD")
+    rc2, merge, _ = _git(clone, "config", "--get", "branch.main.merge")
+    return rc == 0 and branch.strip() == "main" and rc2 == 0 and bool(TAG_RE.match(merge.strip()[len("refs/tags/"):]))
+
+
 def _follows(clone, tag):
     """True when the clone's branch ``main`` is checked out and follows ``tag`` (see :func:`move`)."""
     rc, branch, _ = _git(clone, "symbolic-ref", "--quiet", "--short", "HEAD")
@@ -219,7 +434,8 @@ def _follows(clone, tag):
 def move(clone, config_dir=None, fetch_first=True):
     """Fetch, check the newest release and check it out. ``{status, tag, version, commit, why}``: status ``moved`` |
     ``current`` | ``offline`` (the fetch failed) | ``refused`` (a wrong origin or a release that does not verify:
-    nothing changed) | ``none`` (no release tag).
+    nothing changed) | ``none`` (no release tag) | ``waiting`` (3.36.8: the newest release's public scan has not
+    passed yet; nothing changed, the next check looks again).
 
     The clone's branch ``main`` is put on the release and follows its tag (``branch.main.merge refs/tags/<tag>``),
     not ``origin/main``: a project still on an older PA3 updates with ``git pull --ff-only`` on this clone (its own
@@ -235,6 +451,8 @@ def move(clone, config_dir=None, fetch_first=True):
         return {"status": "none", "why": "the PA3 source holds no release tag"}
     if "refused" in rel:
         return {"status": "refused", "why": rel["refused"]}
+    if "waiting" in rel:
+        return {"status": "waiting", "why": rel["waiting"], "tag": rel.get("tag", "")}
     there = head(clone) == rel["commit"]
     if there and _follows(clone, rel["tag"]):
         return dict(rel, status="current")
@@ -246,14 +464,62 @@ def move(clone, config_dir=None, fetch_first=True):
     return dict(rel, status="current" if there else "moved")
 
 
+def archive_check(clone, tag):
+    """3.36.8 (CI, each OS): ``(ok, doc)``: ``tag``'s release archive rebuilt here has its signed hash."""
+    rc, msg, _ = _git(clone, "cat-file", "tag", tag)
+    m = SHA_LINE.search(msg or "") if rc == 0 else None
+    signed = m.group(1) if m else ""
+    built = archive_sha256(clone, tag, tag[1:])
+    return bool(signed) and built == signed, {"tag": tag, "signed": signed, "rebuilt": built}
+
+
+def ci_scan(clone, tag, key, tries=4, wait_s=20):
+    """3.36.8 (the public workflow's SCAN_JOB): ``(ok, doc)``: ``tag`` verifies against the pinned keys alone (the
+    signature, the release lines, the VERSION, the rebuilt archive's hash), and VirusTotal's report on that archive,
+    read with ``key``, is clean (or carries the signed tag's override, said as such)."""
+    empty = tempfile.mkdtemp(prefix="pa3-nodev-")         # no developer file: the pinned keys alone
+    try:
+        ok, why, sha = _verify(clone, tag, empty)
+    finally:
+        os.rmdir(empty)
+    doc = {"tag": tag, "sha256": sha, "link": VT_GUI % sha if sha else "", "verified": ok, "why": why}
+    if not ok:
+        return False, doc
+    if not key:
+        doc.update(state="failed", verdict="no VirusTotal key (the repository secret VIRUSTOTAL_API_KEY)")
+        return False, doc
+    state, text, stats = "waiting", "", {}
+    for n in range(max(1, tries)):
+        state, text, stats = vt_report(sha, key, _override(clone, tag))
+        if state != "waiting":
+            break
+        if n + 1 < tries:
+            time.sleep(wait_s)
+    doc.update(state=state, verdict=text, stats=stats)
+    return state == "passed", doc
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
-    if len(args) != 2 or args[0] != "move":
-        sys.stderr.write("usage: python -m pa.release move <clone>\n")
-        return 2
-    out = move(args[1])
-    print(json.dumps(out, sort_keys=True))
-    return 0 if out.get("status") in ("moved", "current") else 1
+    if len(args) == 2 and args[0] == "move":
+        out = move(args[1])
+        print(json.dumps(out, sort_keys=True))
+        # 3.36.8: waiting moved nothing and is no failure (the next check looks again)
+        return 0 if out.get("status") in ("moved", "current", "waiting") else 1
+    if len(args) in (3, 5) and args[0] in ("ci-scan", "archive-check") and (len(args) == 3 or args[3] == "--out"):
+        if args[0] == "archive-check":
+            ok, doc = archive_check(args[1], args[2])
+        else:
+            ok, doc = ci_scan(args[1], args[2], os.environ.get("VIRUSTOTAL_API_KEY", "").strip())
+        if len(args) == 5:
+            with open(args[4], "w", encoding="utf-8", newline="\n") as fh:
+                json.dump(dict(doc, ok=ok), fh, indent=1)
+        print(json.dumps(dict(doc, ok=ok), sort_keys=True))
+        return 0 if ok else 1
+    sys.stderr.write("usage: python -m pa.release move <clone>\n"
+                     "       python -m pa.release ci-scan <clone> <tag> [--out <file>]   (key: $VIRUSTOTAL_API_KEY)\n"
+                     "       python -m pa.release archive-check <clone> <tag> [--out <file>]\n")
+    return 2
 
 
 if __name__ == "__main__":

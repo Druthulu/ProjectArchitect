@@ -1,6 +1,6 @@
 # Installing Project Architect 3.0
 
-Project Architect 3.0, version 3.36.7: PA 3.3 (the version is the phase that published it).
+Project Architect 3.0, version 3.36.8: PA 3.3 (the version is the phase that published it).
 
 PA 3.2 is one session: you open a bare `claude` and talk with Claude, your partner. When you
 approve a plan, the mod (a Claude Code plugin the installer sets up) runs its tasks inside that
@@ -45,7 +45,10 @@ checks the newest release tag's signature and installs exactly that release; wit
 is enough. Since 3.36 every release is a signed tag: PA3 installs only a tag signed by one of the
 two keys pinned in its code and carrying its VirusTotal line, never `main`'s tip, and refuses (with
 this reinstall as the fix) a clone whose `origin` is not PA3's repository or a newest tag that does
-not verify. Neither script does anything else — the
+not verify. Since 3.36.8 it also rebuilds the release's archive and requires the hash in the signed
+tag, and takes a new release only once the public repository's release scan job passed for it
+(VirusTotal's report on that archive; set `PA3_VIRUSTOTAL_API_KEY` to your own key to have it read
+the report too). Details: the wiki's Security page. Neither script does anything else — the
 installer itself stays plain Python. Already know which interpreter should run the hooks? Call it
 directly instead: `python pa_install.py --root`.
 

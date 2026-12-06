@@ -250,6 +250,10 @@ def ensure_clone(env, source=None):
         return result
     if status == "offline":
         return _offline(out.get("why") or "git fetch failed", result["head"])
+    if status == "waiting" and not fresh and release.follows_release(clone):
+        # 3.36.8: the newest release waits for its public scan: the clone stays on the release it already has
+        result["status"] = "current"
+        return result
     result.update(status="refused", cause=out.get("why") or "no signed release")
     return result
 

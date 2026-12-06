@@ -4473,6 +4473,9 @@ def _doctor_released(doc):
     if rel.get("refused"):
         doc.fail("release: %s; %s" % (rel["refused"], release.REINSTALL))
         return
+    if rel.get("waiting"):                       # 3.36.8: its public scan has not passed yet: taken once it has
+        doc.warn("release: %s" % rel["waiting"])
+        return
     up = ""
     if rel.get("commit"):
         try:
