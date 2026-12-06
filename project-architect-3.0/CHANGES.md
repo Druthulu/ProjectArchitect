@@ -2,6 +2,19 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.36.11 — Every long run shows its progress
+
+- The rules for long runs are now one short recipe that every agent reads: a long run goes under PA3's guard, and
+  the script itself prints its counts at every level of its work, like `batches 2/7` and `keys 41/187`, and only
+  when they change. A script written before this gets its counts added before it runs again. Agents no longer start
+  a second "reporter" shell to print counts for a script; earlier wording allowed that.
+- A guarded run with no new count for 5 minutes turns yellow on the statusline and says `no progress for 12m`, so a
+  long run never goes quiet unseen.
+- The guard's stall stop works again for runs that print the same count over and over: a repeated count is no
+  longer taken as a sign of life. A busy run is still never stopped, however long it takes. A run that waits a long
+  time on something outside your computer, like a download, can be given a longer stall time.
+- Runs already going when the update arrives finish as they are.
+
 ## 3.36.10 — Clearer update messages, and one setting for a whole organization
 
 - When a new release did not pass its public virus scan, PA3 now says it plainly: the update is held, PA3 stays on

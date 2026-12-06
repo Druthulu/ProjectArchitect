@@ -2418,6 +2418,35 @@ Milestone: the levers are off — verified by: python -m unittest discover tests
         shells = self._guarded("loop.sh", status)
         self.assertRegex(shells[0], r"· running 2m 0[4-6]s · batches 0/3 · ~1h06m left · 13\.5 cores · coder waiting$")
 
+    def test_a_guarded_run_with_no_new_count_for_five_minutes_is_yellow(self):
+        """3.36.11 (the developer: "instead of blind days long work"): counts unchanged for 5 minutes (the guard's
+        `progress_new`), or none printed in 5 minutes, put `no progress for <t>` after the running time, in yellow."""
+        ten = (time.time() - 600) * 1000
+        status = {"v": 1, "state": "running", "cores": 12.4, "eta_s": 2305, "progress_new": time.time() - 400,
+                  "progress": {"text": "keys 34/103", "n": 34, "m": 103, "at": time.time() - 20},
+                  "levels": [{"label": "batches", "text": "batches 1/4", "n": 1, "m": 4},
+                             {"label": "keys", "text": "keys 34/103", "n": 34, "m": 103}]}
+        shells = self._guarded("loop.sh", status, at=ten)
+        self.assertRegex(shells[0], r"· running 10m 0[0-2]s · no progress for 6m · batches 1/4 · keys 34/103 · "
+                                    r"~38m left · 12\.4 cores · coder waiting$")
+        self.assertIn(statusline.YELLOW + "  ", statusline.render(self.payload, config.defaults()))
+        status["progress_new"] = time.time() - 60                      # a count moved a minute ago: no mark
+        self.assertNotIn("no progress", self._guarded("loop.sh", status, at=ten)[0])
+        none = {"v": 1, "state": "running", "cores": 0.2, "progress": None, "levels": [], "progress_new": None}
+        self.assertRegex(self._guarded("bake.sh", none, at=ten)[0], r"· running 10m 0[0-2]s · no progress for 10m · "
+                                                                       r"0\.2 cores · coder waiting$")
+        self.assertNotIn("no progress", self._guarded("bake.sh", none)[0])     # 2 minutes in: too early to say
+
+    def test_a_guard_from_before_3_36_11_is_read_by_its_progress_time(self):
+        """3.36.11: a running guard with no `progress_new` (started before the update) is read by its progress's
+        `at`; none at all: from the run's start."""
+        ten = (time.time() - 600) * 1000
+        old = {"v": 1, "state": "running", "cores": 1.0,
+               "progress": {"text": "chunk 3/9", "n": 3, "m": 9, "at": time.time() - 360}}
+        self.assertIn("· no progress for 6m · chunk 3/9 ·", self._guarded("run.sh", old, at=ten)[0])
+        old["progress"]["at"] = time.time() - 30
+        self.assertNotIn("no progress", self._guarded("run.sh", old, at=ten)[0])
+
     def test_a_guarded_shell_under_a_minute_left_reads_lt_1m(self):
         """3.34: under a minute left reads `<1m left`, never `~0m left` (the end-to-end check's row)."""
         shells = self._guarded("work.py", {"v": 1, "state": "running", "cores": 0.0, "eta_s": 58,

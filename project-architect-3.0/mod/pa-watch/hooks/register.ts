@@ -146,11 +146,11 @@ const shellPaths = (command: string, resultText: string): { cmd: string; out?: s
 }
 /** 3.35: what an agent reads right after it starts a run under PA3's guard (the Bash result's `context`). */
 export const guardLaunchNote = (id: string): string =>
-  `PA3: this run (${id}) is under the guard, and its statusline line shows only what it prints. It must print a ` +
-  '`PROGRESS:` line at least every few minutes, and when one step of its count takes longer (a batch of keys), its ' +
-  'inner count too, each with its own word (`PROGRESS: batches 2/7`, `PROGRESS: keys 41/187`), into the guard log. ' +
-  `If it does not, stop it now (TaskStop ${id}), add them (a small side reporter into the log works for a ` +
-  'script you cannot change), and start it again. --estimate comes from measured times when you have them.'
+  `PA3: this run (${id}) is under the guard, and its statusline row shows only the counts it prints (the long-run ` +
+  'recipe, project-architect section 9). Its script prints them itself into the guard log, one per level of its ' +
+  'work with its own word (`PROGRESS: batches 2/7`, `PROGRESS: keys 41/187`), at least every few minutes and only ' +
+  `when a count changes. If it does not, stop it now (TaskStop ${id}), add them to the script, and start it again; ` +
+  'never a second shell to report for it (3.36.11). --estimate comes from measured times when you have them.'
 /** 3.34 (C4): PA3's guard exits 124 on a stall, its only stop (3.34.2: the overrun stop, 125, removed: "not force
  * timelimits"); the line's reason when the status file has none. */
 const GUARD_REASON: Readonly<Record<number, string>> = { 124: 'no CPU and no output for 10 min' }

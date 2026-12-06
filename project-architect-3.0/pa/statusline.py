@@ -2013,6 +2013,7 @@ RED_ROW_S = 120     # 3.32.14: as the mod's band (card.ts RED_ROW_MS): a red she
 SHELL_TEXT_MAX = 40     # 3.34 (C3): a shell row's progress or last-line text
 SHELL_TAIL_BYTES = 4096     # 3.34 (C3): an unguarded shell's log is read from its last 4 KB only
 GUARD_REASONS = {"stalled": "no CPU and no output for 10 min"}     # 3.34.2: a stall is the guard's only stop
+QUIET_S = 300       # 3.36.11: a guarded run with no new count for 5 minutes reads "no progress for <t>", yellow
 
 
 SHELL_WORD_END = " \t\n;&|()<>"     # 3.34.3: what ends an unquoted shell word
@@ -2192,7 +2193,12 @@ def _shell_lines(ctx, now, max_w, colors):
     never a raw log line (the guard's ``last_line`` included).
 
     3.34.2: a guard whose recorded path does not read (bfm's ``$P/x13/loopA.log``) is found through the
-    ``pa_guard: status <path>`` line it prints first to the shell's output (``_shell_guard``)."""
+    ``pa_guard: status <path>`` line it prints first to the shell's output (``_shell_guard``).
+
+    3.36.11 (the developer: "instead of blind days long work"): a guarded run whose counts have not changed for
+    ``QUIET_S`` (the guard's ``progress_new``, else its start), or that has printed none, reads
+    ``◐ <title> · running <t> · no progress for <q> · …`` in yellow. A guard from before 3.36.11 (no
+    ``progress_new``) is read by its progress's ``at``."""
     sid, project = ctx.get("sid") or "", ctx.get("project") or ""
     if not sid or not project:
         return []
@@ -2239,6 +2245,7 @@ def _shell_lines(ctx, now, max_w, colors):
                 # 3.33.2: from an hour on, as the task row reads (4h59m, not 299m 26s)
                 ran = fmt_elapsed(secs) if secs >= 3600 else "%dm %02ds" % (secs // 60, secs % 60)
                 detail = ""
+                color = DIM
                 if guard:           # 3.34 (C3): the guard's status file
                     prog = guard.get("progress")
                     pieces = [_shell_text(prog.get("text")) if isinstance(prog, dict) else ""]   # 3.34.1: no last_line
@@ -2246,6 +2253,14 @@ def _shell_lines(ctx, now, max_w, colors):
                     levels = [lv for lv in guard.get("levels") or [] if isinstance(lv, dict) and _text(lv.get("text"))]
                     if len(levels) >= 2:
                         pieces = [_shell_text(levels[0].get("text")), _shell_text(levels[-1].get("text"))]
+                    # 3.36.11: no new count for QUIET_S, from the run's start when it printed none
+                    since = guard.get("progress_new") if "progress_new" in guard else \
+                        prog.get("at") if isinstance(prog, dict) else None
+                    since = _num(since, None)
+                    quiet = now - since if since is not None else secs
+                    if secs >= QUIET_S and quiet >= QUIET_S:
+                        pieces.insert(0, "no progress for %s" % fmt_elapsed(min(quiet, secs)))
+                        color = YELLOW
                     eta = _num(guard.get("eta_s"), None)
                     if eta is not None:   # under a minute: "<1m", never "~0m"
                         pieces.append("~%s left" % fmt_elapsed(eta) if eta >= 60 else "<1m left")
@@ -2261,7 +2276,6 @@ def _shell_lines(ctx, now, max_w, colors):
                             detail = " · " + found
                             break
                 text = "  %s %s · running %s%s%s" % (SHELL_SPINNER[int(now) % 4], who, ran, detail, tail)
-                color = DIM
             if max_w > 0 and len(text) > max_w:
                 text = text[:max_w - 1] + "…"
             out.append(_paint(text, color, colors) if colors else text)

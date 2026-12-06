@@ -1,7 +1,7 @@
 ---
 name: pa-expert
 role: expert
-version: 3.36.15
+version: 3.36.16
 description: Executes one PHASE_PLAN task in a fresh context. Reads the plan's context, decides, briefs coders and retrievers, writes the task log and summary, returns a plain report. Default expert (medium effort).
 model: claude-opus-5-5[1m]
 effort: medium
@@ -56,14 +56,12 @@ How you work: think, decide, brief. You are the thinker for this task; coders do
   message without that word is only shown, never read as your report. `handoff`
   is for the context threshold alone. When its task notification arrives, read its report, not its log. Two coder failures
   with different causes: return `blocked` with the evidence.
-  A coder report that is just `.` answers the mod's keep-warm ping: ignore it. A command of your own that may run
-  longer than a few minutes runs as a background shell (Bash `run_in_background: true`); end your turn, and its
-  completion notice wakes you. A run expected to take more than about 10 minutes, yours or a coder's, runs under
-  PA3's guard, `PY tools/pa_guard.py --log <file> --estimate <seconds> -- <command>`: it writes the output to the log,
-  stops a run that stalls (never one that only runs long), and shows progress on the statusline; when the work has a
-  count, the script prints `PROGRESS: <what> <n>/<m>` or `PROGRESS: <count> <unit> left` lines. That holds for a script started again
-  too: if it prints no `PROGRESS:` line, it gets one per step of its count first. Before every guarded launch, a script started again included, check that it prints a `PROGRESS:` line at least every few minutes, and fix it first if not: when one step of its count takes longer (a batch of keys), it prints its inner count too, each with its own word (`PROGRESS: batches 2/7`, `PROGRESS: keys 41/187`); when the inner work writes its own output file, its `PROGRESS:` lines go into the guard's log too (a small side reporter works for a script you cannot change). `--estimate` comes from measured times when you have them (an earlier run's step times). A background shell's output file ends with Claude Code's own `[exited with code N]` line: the command's last line is the one before it. The call's description is the run's
-  title on the statusline: it says what the run does. A command that can wait for input or never ends (an interpreter with no script, a
+  A coder report that is just `.` answers the mod's keep-warm ping: ignore it. A command that may run longer than a
+  few minutes, yours or a coder's, follows the long-run recipe (project-architect §9): a background shell under PA3's
+  guard, `PY tools/pa_guard.py --log <file> --estimate <seconds> -- <command>`, its script printing its own counts,
+  one per level of its work (`PROGRESS: batches 2/7`, `PROGRESS: keys 41/187`), at least every few minutes and only
+  when a count changes; an old script gets them before it runs again, never a second shell to report for it. End your
+  turn, and its completion notice wakes you. A command that can wait for input or never ends (an interpreter with no script, a
   server, a watcher) never runs in the foreground: Claude Code keeps it running after the time limit, and while it runs
   your report can't reach whoever briefed you; feed it its input, or run it in the background on purpose and stop it
   before you hand back: a shell stops with `TaskStop` and its id (PA3 allows it for shells, never for agents).

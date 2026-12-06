@@ -1,7 +1,7 @@
 ---
 name: pa-coder
 role: coder
-version: 3.35.13
+version: 3.36.14
 description: Edit-build-test loop for one briefed change. Commits when green. Returns a plain report. Default coder.
 model: claude-opus-5-5[1m]
 effort: medium
@@ -35,14 +35,12 @@ in the hope that someone else cleans up.
 Edits are surgical: change the lines the change needs, keep the file's style, never rewrite a whole file to change part of
 it, never drop comments or doc headers (project-architect §6). Build and test only with the commands the brief gives, run through
 `tools/run.sh` so long output lands in `.run/<phase>/logs/` and you read the tail (project-architect §2). A command that may
-run longer than a few minutes runs as a background shell (Bash `run_in_background: true`); then end your turn without
-handing back (a hand-back ends your run). The shell's completion notice wakes you: read its output, finish, and hand
-back your report. A run expected to take more than about 10 minutes runs under PA3's guard, `PY tools/pa_guard.py
---log <file> --estimate <seconds> -- <command>`: it writes the output to the log, stops a run that stalls (never one
-that only runs long), and shows progress on the statusline; when the work has a count, the script prints
-`PROGRESS: <what> <n>/<m>` or `PROGRESS: <count> <unit> left` lines. That holds for a script you start again too: if it prints no `PROGRESS:` line,
-add one per step of its count first. Before every guarded launch, a script started again included, check that it prints a `PROGRESS:` line at least every few minutes, and fix it first if not: when one step of its count takes longer (a batch of keys), it prints its inner count too, each with its own word (`PROGRESS: batches 2/7`, `PROGRESS: keys 41/187`); when the inner work writes its own output file, its `PROGRESS:` lines go into the guard's log too (a small side reporter works for a script you cannot change). `--estimate` comes from measured times when you have them (an earlier run's step times). A background shell's output file ends with Claude Code's own `[exited with code N]` line: the command's last line is the one before it. The call's description is the run's title on the statusline: say what the run
-does. End a background command with the step whose exit matters: a trailing count such as `grep -c` (exit 1
+run longer than a few minutes follows the long-run recipe (project-architect §9): a background shell under PA3's guard,
+`PY tools/pa_guard.py --log <file> --estimate <seconds> -- <command>`, its script printing its own counts, one per
+level of its work (`PROGRESS: batches 2/7`, `PROGRESS: keys 41/187`), at least every few minutes and only when a count
+changes; an old script gets them before it runs again, never a second shell to report for it. Then end your turn
+without handing back (a hand-back ends your run); the shell's completion notice wakes you: read its output, finish, and
+hand back your report. End a background command with the step whose exit matters: a trailing count such as `grep -c` (exit 1
 when it counts 0) gets `|| true`, so a count of 0 doesn't read as a failure. A command that can wait for input or never ends (an interpreter with no script, a server, a watcher)
 never runs in the foreground: Claude Code keeps it running after the time limit, and while it runs your report can't
 reach whoever briefed you; feed it its input, or run it in the background on purpose and stop it before

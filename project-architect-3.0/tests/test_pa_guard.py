@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(PKG, "tools"))
 import pa_guard as G  # noqa: E402
 
 FIELDS = {"v", "cmd", "log", "pid", "started", "estimate", "updated", "state", "rc", "cores", "log_bytes",
-          "progress", "levels", "eta_s", "eta_basis", "last_line", "ended", "reason"}
+          "progress", "levels", "progress_new", "eta_s", "eta_basis", "last_line", "ended", "reason"}
 
 
 class ParseTest(unittest.TestCase):
@@ -167,6 +167,11 @@ class RunTest(unittest.TestCase):
         self.assertEqual((st["progress"]["n"], st["progress"]["m"]), (2, 10))
         self.assertEqual(st["progress"]["text"], "2/10 files")
         self.assertIsNotNone(st["progress"]["at"])
+        self.assertGreaterEqual(st["progress_new"], st["started"])      # 3.36.11: when a count last changed
+
+    def test_no_count_leaves_progress_new_empty(self):
+        _, st, _ = self.guard("print('working')", "--estimate", "60", "--sample", "0.2")
+        self.assertIsNone(st["progress_new"])
 
     def test_nested_levels_in_status(self):
         """3.34.4: a run printing two counts keeps both, outermost first, in the status file's `levels`."""
@@ -186,6 +191,26 @@ class RunTest(unittest.TestCase):
         self.assertEqual((st["state"], st["rc"]), ("stalled", 124))
         self.assertEqual(st["reason"], "no CPU and no output for 0.02 min")
         self.assertIn("· stalled\n", p.stdout)
+
+    def test_a_repeated_count_is_no_sign_of_life(self):
+        """3.36.11 (bfm's side reporter: the same `batches`/`keys` lines appended every 90 s kept the log growing, so a
+        stuck run never read as a stall): counts that repeat their last text, alternating labels included, are
+        nothing new; an idle run printing only them stops as a stall."""
+        code = ("import time\nwhile True:\n    print('PROGRESS: batches 1/4'); print('PROGRESS: keys 34/103')\n"
+                "    time.sleep(0.1)")
+        p, st, text = self.guard(code, "--estimate", "60", "--stall-min", "0.02", "--sample", "0.2")
+        self.assertEqual(p.returncode, 124, text[-400:])
+        self.assertIn("PA_GUARD STALL ", text)
+        self.assertEqual(st["state"], "stalled")
+        self.assertLess(st["progress_new"], st["ended"] - 1.0)           # the counts stopped changing early on
+
+    def test_changing_counts_and_other_output_are_activity(self):
+        """3.36.11: an idle run whose counts move, or that prints anything else, is no stall."""
+        for line in ("'PROGRESS: keys %d/40' % i", "'compiled f%d' % i"):
+            code = "import time\nfor i in range(40):\n    print(%s); time.sleep(0.1)" % line
+            p, st, text = self.guard(code, "--estimate", "60", "--stall-min", "0.02", "--sample", "0.2")
+            self.assertEqual(p.returncode, 0, text[-400:])
+            self.assertNotIn("PA_GUARD STALL", text)
 
     def test_a_run_past_its_estimate_goes_on(self):
         """3.34.2 (the developer: "not force timelimits"): no overrun stop; a busy run three times its estimate ends

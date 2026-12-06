@@ -128,14 +128,26 @@ session; the harness manages context. Never let an imagined budget shorten a rea
 takes the context it takes. Plain-English recaps at phase end define every term they use.
 
 ## 9. Long compute and harness gotchas
-A command that may run longer than a few minutes (a bake, a backtest, a batch) runs as a background shell (Bash
-`run_in_background: true`). Then end your turn without handing back (a hand-back ends your run); the shell's
-completion notice wakes you: read its output, finish, and hand back your report. A run expected to take more than
-about 10 minutes runs under PA3's guard, `{{PY}} tools/pa_guard.py --log <file> --estimate <seconds> -- <command>`
-(log, a stall stop but never a time limit, statusline progress; a counted job prints `PROGRESS: <what> <n>/<m>` or
-`PROGRESS: <count> <unit> left` lines; a script started again without them gets one first; before every guarded launch (a script started again included) the script is checked to print progress every few minutes, an inner count when a step takes longer, and fixed first; `--estimate` from measured times; a background shell's output file ends with Claude Code's `[exited with code N]` line; the call's description,
-the run's title on the statusline, says what it does). Shorter commands run in the
-foreground with a raised timeout (`BASH_MAX_TIMEOUT_MS` is set). A command that can wait for input or never ends (an
+**The long-run recipe.** A command that may run longer than a few minutes (a bake, a backtest, a batch):
+1. Runs as a background shell (Bash `run_in_background: true`) under PA3's guard:
+   `{{PY}} tools/pa_guard.py --log <file> --estimate <seconds> -- <command>`. The guard keeps the log, stops a run
+   that stalls (never one that only runs long) and feeds the run's statusline row. The call's description is the
+   row's title: say what it does.
+2. The script prints its own counts: `PROGRESS: <word> <n>/<m>` or `PROGRESS: <count> <word> left`, one per level
+   of its work, outermost first, each with its own word (`PROGRESS: batches 2/7`, `PROGRESS: keys 41/187`), at least
+   every few minutes, and only when a count changes (a repeated count is no sign of life to the guard; 5 minutes
+   without a new one turns the row yellow).
+3. Everything the work prints reaches the guard's log; an inner step that writes its own output file prints its
+   count to the log too.
+4. `--estimate` comes from measured times when there are any (an earlier run's step times).
+5. A script written before this recipe gets 2 and 3 before it runs again. Never a second shell to report for it:
+   fix the script.
+
+Then end your turn without handing back (a hand-back ends your run); the shell's completion notice wakes you: read its
+output (it ends with Claude Code's own `[exited with code N]` line; the command's last line is the one before it),
+finish, and hand back your report. A run that waits on something outside the machine (a download, a remote job) gets
+a `--stall-min` past its longest wait. Shorter commands run in the foreground with a raised timeout
+(`BASH_MAX_TIMEOUT_MS` is set). A command that can wait for input or never ends (an
 interpreter with no script, a server, a watcher) never runs in the foreground: Claude Code keeps it running after the
 time limit, and while it runs your report can't reach whoever briefed you; feed it its input, or run it in the
 background on purpose and stop it before you hand back: a shell stops with `TaskStop` and its id (PA3 allows it

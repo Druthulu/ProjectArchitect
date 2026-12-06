@@ -1105,6 +1105,8 @@ describe('background shells (3.28.1 T15)', () => {
     expect(note).toContain('PA3: this run (g1) is under the guard')
     expect(note).toContain('`PROGRESS: keys 41/187`')
     expect(note).toContain('TaskStop g1')
+    expect(note).toContain('never a second shell to report for it')    // 3.36.11: no side reporter
+    expect(note).not.toContain('side reporter')
     expect((plain as { context?: readonly string[] }).context ?? []).toEqual([])
   })
 
