@@ -2,6 +2,17 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.36.12 — Plan work stays with the plan's agents
+
+- Claude no longer does any part of a plan task's work, however small. A task's patches, files, checks and commits
+  stay with the task's expert, and its coder does them. If a task hands Claude its work (such as "ready for you to
+  land"), Claude sends it back to the expert with its answer.
+- An expert no longer hands its task's work to Claude or to you. Everything the task needs, changes to the project's
+  own tools included, is done by its coders, told so from the start. A step past the task's plan goes to Claude,
+  who asks you only when it would change what the phase delivers.
+- Claude still handles small requests you make directly, outside the plan.
+- A project rule that gave Claude a plan task's work is now retired instead of followed.
+
 ## 3.36.11 — Every long run shows its progress
 
 - The rules for long runs are now one short recipe that every agent reads: a long run goes under PA3's guard, and
