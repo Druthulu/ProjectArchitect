@@ -1,0 +1,28 @@
+{
+  "about": "The test suite by feature (3.36.10 CI): each OS job runs one step per feature, Allure groups results by feature (Behaviors), and the run's summary shows a feature x OS table. Every tests/test_*.py belongs to exactly one feature: tests/ci_features.py check.",
+  "features": [
+    {"key": "install", "name": "Install, updates and releases",
+     "modules": ["install_managed", "install_migrate", "install_onex", "install_overlay", "install_project",
+                 "install_root", "install_stock20", "install_upgrade", "pa3_update", "release", "managed", "repairs",
+                 "pa_park", "health", "split"]},
+    {"key": "hooks", "name": "Session hooks",
+     "modules": ["hooks", "session_start", "post_tool_use", "permission_request", "notify", "liveness", "guard"]},
+    {"key": "statusline", "name": "Statusline and display",
+     "modules": ["statusline", "desktop_app", "feed"]},
+    {"key": "ledger", "name": "Usage ledger and savings",
+     "modules": ["ledger_cli", "ledger_reconcile", "ledger_scoped", "savings", "savings_tally", "savings_v4",
+                 "accounts", "credit", "tools_credit", "prices", "fit", "usage_api", "summary", "db", "export",
+                 "replay", "transcript"]},
+    {"key": "plans", "name": "Plans, tasks and records",
+     "modules": ["genplan", "task_log", "records", "card", "curate", "discussion", "history", "indexes",
+                 "journal_rollup", "phaseend_index", "outline", "status", "audit"]},
+    {"key": "tools", "name": "Guard and tools",
+     "modules": ["pa_guard", "run_cleanup", "tools", "launch", "cli", "config", "fsutil", "ladder", "ci_features"]},
+    {"key": "external", "name": "External coders",
+     "modules": ["pa_ext", "ext_child"]},
+    {"key": "bench", "name": "Bench",
+     "modules": ["bench", "bench_grade", "bench_grade_text", "bench_ledger", "seed_floor", "acceptance"]},
+    {"key": "bugreport", "name": "Bug reports",
+     "modules": ["pa_bugreport"]}
+  ]
+}
