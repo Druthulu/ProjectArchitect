@@ -161,11 +161,11 @@ jobs:
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/results/mod"
           claude plugin test project-architect-3.0/mod/pa 2>&1 | tee "$RUNNER_TEMP/mod.log"
-      - name: The mod's results as JUnit
+      - name: The mod's results as JUnit and Allure
         if: always()
         shell: python
         run: |
-          import os, re
+          import hashlib, json, os, re, time, uuid
           from xml.sax.saxutils import quoteattr
           tmp = os.environ["RUNNER_TEMP"]
           suites, current = {}, None
@@ -198,6 +198,29 @@ jobs:
           with open(os.path.join(tmp, "results", "mod", "junit-mod.xml"), "w", encoding="utf-8") as f:
               f.write("\n".join(out))
           print(sum(len(c) for c in suites.values()), "mod tests in", len(suites), "files")
+          # 3.36.10: Allure results of their own (JUnit carries no labels): Behaviors groups them as the epic
+          # "Mod (TypeScript)", then the test file, then its describe block; Suites as the same under "Mod (TypeScript)"
+          adir = os.path.join(tmp, "results", "allure")
+          os.makedirs(adir, exist_ok=True)
+          now = int(time.time() * 1000)
+          status_of = {"pass": "passed", "fail": "failed", "skip": "skipped", "todo": "skipped"}
+          for name, cases in suites.items():
+              stem = os.path.basename(name).split(".test.")[0]
+              for status, title, secs in cases:
+                  group, _, test = title.rpartition(" > ")
+                  key = hashlib.md5(f"mod/pa/{name} > {title}".encode("utf-8")).hexdigest()
+                  labels = [{"name": "parentSuite", "value": "Mod (TypeScript)"}, {"name": "suite", "value": stem},
+                            {"name": "epic", "value": "Mod (TypeScript)"}, {"name": "feature", "value": stem},
+                            {"name": "framework", "value": "claude plugin test"}, {"name": "language", "value": "typescript"}]
+                  if group:
+                      labels += [{"name": "subSuite", "value": group}, {"name": "story", "value": group}]
+                  r = {"uuid": str(uuid.uuid4()), "historyId": key, "testCaseId": key, "name": test,
+                       "fullName": f"mod/pa/{name} > {title}", "status": status_of[status], "stage": "finished",
+                       "start": now, "stop": now + int(secs * 1000), "labels": labels}
+                  if status == "fail":
+                      r["statusDetails"] = {"message": "failed (claude plugin test); the run's mod job log has the assertion"}
+                  with open(os.path.join(adir, r["uuid"] + "-result.json"), "w", encoding="utf-8") as f:
+                      json.dump(r, f)
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -297,7 +320,7 @@ jobs:
            "buildUrl": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
            "reportName": "Project Architect 3.0 tests"}
           EOF
-          npx --yes allure-commandline@2 generate results/allure results/mod -o site --clean
+          npx --yes allure-commandline@2 generate results/allure -o site --clean   # 3.36.10: the mod's results are Allure's own now
       - name: Coverage report and the badges' numbers
         shell: python
         run: |
