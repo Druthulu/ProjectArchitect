@@ -150,6 +150,8 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("v3.41.0's archive does not match its signed hash", out["why"])
         ok, doc = release.archive_check(self.up, "v3.41.0")
         self.assertFalse(ok)
+        # the wiki's release table alone skips the rebuild (releases before 3.36.8 were scanned compressed)
+        self.assertEqual(release.verify(self.up, "v3.41.0", self.cfg, archive=False), (True, ""))
         self.assertEqual(doc["rebuilt"], rf.archive(self.up, "3.41.0"))
 
     def test_the_archive_is_the_uncompressed_zip_and_the_same_on_every_call(self):
@@ -162,6 +164,23 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn(b"3.40.0\n", data)                        # stored, not compressed
         self.assertTrue(release.archive_check(self.up, "v3.40.0")[0])
         self.assertEqual(release.archive_sha256(self.up, "v9.9.9", "9.9.9"), "")
+
+    def test_the_archive_is_the_same_in_every_time_zone(self):
+        """3.36.9: zip timestamps are git's localtime: the archive pins UTC, so any zone rebuilds one hash (3.36.8
+        was signed in Mountain time and refused everywhere else, GitHub's runners included)."""
+        before = os.environ.get("TZ")
+        hashes = set()
+        try:
+            for tz in ("MST7MDT", "JST-9", "UTC0", "NZST-12", "HST10"):
+                os.environ["TZ"] = tz
+                hashes.add(release.archive_sha256(self.up, "v3.40.0", "3.40.0"))
+        finally:
+            if before is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = before
+        self.assertEqual(len(hashes), 1, hashes)
+        self.assertNotIn("", hashes)
 
     def user_machine(self):
         """A user's machine: no developer source (the fixture key only), so the public scan counts."""

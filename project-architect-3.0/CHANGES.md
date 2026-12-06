@@ -2,6 +2,15 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.36.9 — Updates work again after 3.36.8
+
+- 3.36.8 rebuilt each release's archive in your computer's time zone, but the release was signed in the
+  developer's. Outside that time zone every update check said the release was refused, and the public scan failed
+  the same way. The archive is now always built in UTC, so every computer and the public scan get the same hash.
+- **If you updated to 3.36.8:** PA3 keeps working, but it cannot update past 3.36.8 by itself. Reinstall once:
+  download PA3 from https://github.com/Druthulu/ProjectArchitect (Code, then Download ZIP) and run install.cmd
+  (Windows) or ./install.sh from its project-architect-3.0 folder. Updates are automatic again after that.
+
 ## 3.36.8 — Updates check the virus scan for themselves
 
 - An update no longer takes the developer's word that a release was scanned. Before taking a new release, PA3 now

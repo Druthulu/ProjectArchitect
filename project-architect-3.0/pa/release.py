@@ -158,7 +158,10 @@ def _archive_run(clone, rev, version, sink):
     """Stream the release archive of ``rev`` into ``sink(chunk)``; True when git succeeded."""
     fd, attrs = tempfile.mkstemp(prefix="pa3-noattrs-")
     os.close(fd)
-    env = dict(os.environ, GIT_ATTR_NOSYSTEM="1")
+    # 3.36.9: TZ pinned to UTC. A zip's DOS timestamps are git's localtime of the commit time, so the bytes followed
+    # the machine's time zone (3.36.8: signed in Mountain time, rebuilt in UTC on GitHub's runners and elsewhere in
+    # each user's zone: every check refused). "UTC0" reads the same to glibc, macOS and Windows' C runtime.
+    env = dict(os.environ, GIT_ATTR_NOSYSTEM="1", TZ="UTC0")
     try:
         p = subprocess.Popen(_archive_cmd(clone, rev, version, attrs), stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, env=env)
@@ -192,7 +195,7 @@ def archive_bytes(clone, rev, version):
     return b"".join(parts) if _archive_run(clone, rev, version, parts.append) else b""
 
 
-def _verify(clone, tag, config_dir=None):
+def _verify(clone, tag, config_dir=None, archive=True):
     """``(ok, why, archive sha256)``; see :func:`verify`."""
     fd, signers = tempfile.mkstemp(prefix="pa3-signers-", suffix=".txt")
     try:
@@ -220,18 +223,20 @@ def _verify(clone, tag, config_dir=None):
         return False, "%s's VERSION does not match its name" % tag, ""
     # 3.36.8 (his word, 2026-12-05: "make sure signing matches file hash"): the archive the scan names is this code
     signed = sha.group(1)
-    built = archive_sha256(clone, tag, tag[1:])
+    built = archive_sha256(clone, tag, tag[1:]) if archive else signed
     if built != signed:
         return False, "%s's archive does not match its signed hash (rebuilt %s, signed %s)" % (
             tag, built[:12] or "none", signed[:12]), ""
     return True, "", signed
 
 
-def verify(clone, tag, config_dir=None):
+def verify(clone, tag, config_dir=None, archive=True):
     """``(True, '')`` when ``tag`` is a signed PA3 release, else ``(False, why)``: a good signature by a pinned key,
     the tag message's ``archive-sha256:`` and ``virustotal:`` lines (the same hash), the VERSION in the tag's tree
-    equal to the tag's version, and (3.36.8) the tag's release archive, rebuilt here, of exactly that hash."""
-    ok, why, _sha = _verify(clone, tag, config_dir)
+    equal to the tag's version, and (3.36.8) the tag's release archive, rebuilt here, of exactly that hash.
+    ``archive=False`` (the wiki's release table only: releases before 3.36.8 were scanned as a compressed zip) skips
+    the rebuild; an install or update never does."""
+    ok, why, _sha = _verify(clone, tag, config_dir, archive)
     return ok, why
 
 
