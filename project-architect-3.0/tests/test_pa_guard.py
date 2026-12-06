@@ -240,9 +240,10 @@ class RunTest(unittest.TestCase):
         code = ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time\\nt = time.time()\\n"
                 "while time.time() - t < 3: pass'], start_new_session=True).wait()")
         p, st, text = self.guard(code, "--estimate", "60", "--stall-min", "0.02", "--sample", "0.2")
-        self.assertEqual(p.returncode, 0, text)
+        self.assertEqual(p.returncode, 0, text)      # unseen CPU would stop it as a stall within 1.2 s
         self.assertNotIn("PA_GUARD STALL", text)
-        self.assertGreater(st["cores"], 0.3)
+        # 3.36.12 (CI run 47684598894, macOS): no check of the last sample's cores: macOS drops an exited child's CPU
+        # from the sum, so a sample taken as the busy child ends reads 0.0 (the run itself was right)
 
     @unittest.skipIf(os.name == "nt", "POSIX sessions (Windows: the job object holds every descendant)")
     def test_a_child_in_its_own_session_is_stopped_with_the_run(self):
