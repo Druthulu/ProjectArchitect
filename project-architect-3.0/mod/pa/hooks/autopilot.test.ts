@@ -4818,6 +4818,37 @@ describe('a stopped loop agent (T11-fix2)', () => {
     expect([loop2(w).holds, loopOf(w).task?.attempt, loopOf(w).task?.kind]).toEqual([[], 2, 'relaunch'])
   })
 
+  // 3.36.13: an expert stopped before its first turn's end (lastCompleteAt 0) is dated from its stop, not read as warm.
+  test('release(stopped) of an expert stopped 2 h ago before its first turn ended: respawned, no send (3.36.13)', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { [LOOP]: running({ holds: ['stopped'], task: { id: 'T1', title: 'add function', agent: 'pa-expert',
+      coder: 'opus55', effort: 'medium', attempt: 1, kind: 'task', agentId: 'E1', startSha: 'abc', spawnedAt: NOW - 3 * 3_600_000,
+      lastCompleteAt: 0, contract: null, plan: T1, stopped: { at: NOW - 2 * 3_600_000, status: 'killed' } } }) })
+    w.list = [] // as in 'whose send fails': the stopped agent is no longer listed
+    stoppedReq(w, NOW, { hold: 'stopped', note: 'Use ints.' })
+    await $.session.start(START)
+    await clock.advance(2_000)
+    expect(w.sends).toEqual([])
+    expect(experts(w).length).toBe(1)
+    expect(experts(w)[0]?.prompt).toContain('PROGRESS: phase-ends/current/TASK_PROGRESS.md')
+    expect(experts(w)[0]?.prompt).toContain('Use ints.')
+    expect([loop2(w).holds, loopOf(w).task?.attempt, loopOf(w).task?.kind]).toEqual([[], 2, 'relaunch'])
+  })
+
+  test('release(stopped) of an expert stopped 10 min ago before its first turn ended: resumed by message (3.36.13)', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { [LOOP]: running({ holds: ['stopped'], task: { id: 'T1', title: 'add function', agent: 'pa-expert',
+      coder: 'opus55', effort: 'medium', attempt: 1, kind: 'task', agentId: 'E1', startSha: 'abc', spawnedAt: NOW - 3 * 3_600_000,
+      lastCompleteAt: 0, contract: null, plan: T1, stopped: { at: NOW - 10 * 60_000, status: 'killed' } } }) })
+    setStatus(w, 'E1', 'killed')
+    stoppedReq(w, NOW, { hold: 'stopped', note: 'Use ints.' })
+    await $.session.start(START)
+    await clock.advance(2_000)
+    expect(w.sends.length).toBe(1)
+    expect(w.sends[0]).toContain('Use ints.')
+    expect(experts(w).length).toBe(0)
+  })
+
   test('release(stopped, fresh): respawned without a send', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [LOOP]: running({ holds: ['stopped'] }) })

@@ -1827,7 +1827,12 @@ export function armAutopilot(on: On): void {
             const fresh = input['fresh'] === true
             const k = t.attempt + 1
             const meta: Meta = { task: t.id, agentId: t.agentId }
-            if (!fresh && t.agentId !== '' && !(await expertCold(t))) {
+            // 3.36.13: a stopped expert runs no more, so its last request was at its stop at the latest. coldOf reads a
+            // lastAt of 0 as "still on its first turn" (warm), which an expert stopped before its first turn's end is not:
+            // it is dated from the stop. A pause is not a stop (its expert may still be at work): it keeps coldOf's reading.
+            const st = t.stopped
+            const stopAt = st !== undefined && st !== null && st.status !== 'paused' ? st.at : 0
+            if (!fresh && t.agentId !== '' && !(await coldOf(t.agentId, t.agent, Math.max(t.lastCompleteAt, stopAt), t.spawnedAt))) {
               const sent = await $.session.send({ to: { agentId: t.agentId }, text: stoppedText(note) })
               await log('release.resume', { agentId: t.agentId, delivered: sent.isDelivered, reason: sent.reason ?? '' })
               if (sent.isDelivered) {

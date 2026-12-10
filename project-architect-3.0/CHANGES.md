@@ -2,6 +2,13 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.36.13 — A stopped task never resumes on an expired cache
+
+- When you stop a task with Ctrl+C and later tell Claude to go on, its expert is resumed by message only while its
+  cache is still warm. An expert you stopped before its first turn ended, and that stayed stopped past its cache's
+  life, now hands over to a fresh expert with its progress and your note, instead of being woken on an expired cache.
+  A paused task works as before.
+
 ## 3.36.12 — Plan work stays with the plan's agents
 
 - Claude no longer does any part of a plan task's work, however small. A task's patches, files, checks and commits
