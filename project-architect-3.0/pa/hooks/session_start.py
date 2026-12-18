@@ -923,6 +923,9 @@ FETCH_WAIT_S = 8
 # machine: a check skips its fetch when any project's fetched (or started fetching) within this long, and reads the
 # shared clone as it is. Two fetches of one clone at once fail on git's lock, and a failed fetch reads as offline.
 MOD_FETCH_FRESH_S = 14 * 60
+# 3.36.15: a start's stamp says `fetching` (its fetch outlived the start's wait and runs on): a later start within this
+# long reads the clone as it is instead of fetching again, which fails on the running fetch's lock and read as offline.
+FETCH_BUSY_S = 5 * 60
 
 
 def _fetch_clone(clone, wait_s):
@@ -985,9 +988,15 @@ def _update_check(inp, cfg, fresh_s=0):
 
     import subprocess
     from .. import fsutil
-    last = fsutil.read_json(stamp_path, None) if fresh_s else None
+    last = fsutil.read_json(stamp_path, None)
     last_at = last.get("checked_at") if isinstance(last, dict) else None
-    if isinstance(last_at, (int, float)) and 0 <= now - last_at < fresh_s:
+    age = now - last_at if isinstance(last_at, (int, float)) else -1
+    if 0 <= age < FETCH_BUSY_S and last.get("status") == "fetching" and not fresh_s:
+        # 3.36.15: an earlier start's fetch may still run (never killed; WSL's over /mnt/z is slow). A second fetch of
+        # the clone fails on git's lock and read as offline (bfm: two starts 13 s apart): read the clone as it is.
+        now = last_at
+        fetched = True
+    elif fresh_s and 0 <= age < fresh_s:
         if last.get("status") == "offline":
             _CHECK["offline"] = True
             return None

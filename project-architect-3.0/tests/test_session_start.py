@@ -1208,6 +1208,33 @@ class UpdateCheckTest(unittest.TestCase):
         self.assertEqual(fetches[0].wait(timeout=60), 0)   # never killed: it ended on its own, and worked
         self.assertIn("feature S", ss._update_check(self._inp(), config.defaults()))
 
+    def test_a_start_during_an_earlier_starts_fetch_is_not_offline(self):
+        """3.36.15 (bfm, 2026-12-17: two starts 13 s apart): a start whose stamp says `fetching` from a recent start
+        reads the clone as it is, never a second fetch that fails on the first's lock and reads as offline; an old
+        `fetching` stamp fetches as before."""
+        import time as _time
+        from pa.hooks import session_start as ss
+        self._release("feature B")
+        _git_run(["-C", self.clone, "fetch", "--quiet", "--tags", "--force", "origin"])   # the first start's fetch
+        stamp = os.path.join(self.pa3_dir, "update.json")
+        with open(stamp, "w", encoding="utf-8") as fh:
+            json.dump({"checked_at": _time.time() - 13, "status": "fetching"}, fh)
+        calls = []
+        real = ss._fetch_clone
+        ss._fetch_clone = lambda clone, wait_s: calls.append(clone) or False     # a second fetch would fail
+        try:
+            line = ss._update_check(self._inp(), config.defaults())
+            self.assertEqual(calls, [])
+            self.assertFalse(ss._CHECK["offline"])
+            self.assertIn("feature B", line)
+            with open(stamp, "w", encoding="utf-8") as fh:
+                json.dump({"checked_at": _time.time() - ss.FETCH_BUSY_S - 5, "status": "fetching"}, fh)
+            self.assertIsNone(ss._update_check(self._inp(), config.defaults()))
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(ss._CHECK["offline"])       # an old stamp: the fetch runs, and its failure is offline
+        finally:
+            ss._fetch_clone = real
+
     def test_wrong_origin_refused(self):
         """3.36: a clone whose origin is not PA3's source is refused before any fetch, with the reinstall step."""
         import contextlib

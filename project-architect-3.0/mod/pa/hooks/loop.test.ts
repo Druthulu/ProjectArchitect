@@ -10,6 +10,7 @@ import {
   batchDoneNotice, batchOf, driveOf, talkLine, withDrive, doneInName, STALL_NOTICE_MS, proposalOf,
   stopNotice, UNREAD_CHARS, cardMergeOf, openPhaseOf, finishedTaskDirs, catchUpNotice, mergeNotice, mergeText, CATCH_UP_QUESTION, mergeSeenOf, mergeSeenText, unseenMerge,
   expertsOf, formerIdsOf, MAX_FORMER, redirectOf, taskChild, manualUpdate, UPDATE_ENV, endedWords, runEndedNotice, BLOCK_CHARS,
+  offlineNotice, START_NOTICE_MARK, withoutStartNotices,
 } from './loop'
 
 // 3.32.10: a rules or candidates entry carries the planner's simple-English note under its line (the card's body).
@@ -590,6 +591,23 @@ describe('the start check (3.30.2)', () => {
     expect(startCheckOffline(t({ state: 'offline', session: 'S0' }), 'S1', 100_000)).toBe(false)
     expect(startCheckOffline(null, 'S1', 100_000)).toBe(false)
     expect(startCheckState(t({ state: 'offline' }), 'S1', 100_000, 100_000)).toBe('done')
+  })
+
+  test('withoutStartNotices (3.36.15): an earlier start\'s own notice goes, every other message stays', () => {
+    const start = offlineNotice('py tools/pa3_update.py')
+    const check = offlineNotice('py tools/pa3_update.py', 'check')
+    expect(start).toBe('‹pa› The update check at this start could not reach PA3\'s source, so no update was looked for. ' +
+      'PA3 checks again every 15 minutes. Tell the developer in one line, with the command that updates PA3 by hand, to ' +
+      'type in the prompt: `! py tools/pa3_update.py`.')
+    expect(start.includes(START_NOTICE_MARK)).toBe(true)
+    expect(check.startsWith('‹pa› The update check PA3 runs every 15 minutes could not reach')).toBe(true)
+    const outbox = [
+      { kind: 'other', text: `A loop prompt arrived: ${start}`, child: '', at: 1 },
+      { kind: 'other', text: `A loop prompt arrived: ${check}`, child: '', at: 2 },
+      { kind: 'dev', text: 'The update check at this start is what I asked about', child: '', at: 3 },
+    ]
+    expect(withoutStartNotices(outbox).map(m => m.at)).toEqual([2, 3])
+    expect(withoutStartNotices([])).toEqual([])
   })
 })
 

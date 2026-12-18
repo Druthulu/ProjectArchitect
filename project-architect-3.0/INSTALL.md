@@ -1,6 +1,6 @@
 # Installing Project Architect 3.0
 
-Project Architect 3.0, version 3.36.14: PA 3.3 (the version is the phase that published it).
+Project Architect 3.0, version 3.36.15: PA 3.3 (the version is the phase that published it).
 
 PA 3.2 is one session: you open a bare `claude` and talk with Claude, your partner. When you
 approve a plan, the mod (a Claude Code plugin the installer sets up) runs its tasks inside that
@@ -244,8 +244,8 @@ machine, and again inside WSL for a project that runs there:
 
 Claude then writes the project's choice with `tools/pa_ext.py set` (`--coder <config>/<alias>`,
 `--lanes`, `--escalate`, `--effort`); `set --show` prints it. The key stays in
-`~/.claude/pa3-ext/<config>/key` on that machine; Claude Code reads it there, so the coder's commands
-never see it.
+`~/.claude/pa3-ext/<config>/key` on that machine; Claude Code reads it through a fixed command, never
+through the coder's environment: the protection it gives its own sign-in file.
 
 Then start working: open a bare `claude` in the repo and talk with Claude.
 

@@ -1123,10 +1123,18 @@ export const manualUpdate = (python: string): string =>
  * and its installer steps inherit, so a profile path's letter outside the Windows code page cannot break it. */
 export const UPDATE_ENV: Readonly<Record<string, string>> = { PYTHONUTF8: '1' }
 
+/** 3.36.15: what a notice about one session start says (offlineNotice's 'start' form). A resume reloads the session's
+ * outbox, so such a notice that never reached Claude (bfm: two starts closed within seconds) reached the next start's
+ * Claude as that start's news ("could not reach", seconds before "PA3 updated"); a start drops them first. */
+export const START_NOTICE_MARK = 'The update check at this start '
+export function withoutStartNotices<T extends { kind: string; text: string }>(outbox: readonly T[]): T[] {
+  return outbox.filter(m => !(m.kind === 'other' && m.text.includes(START_NOTICE_MARK)))
+}
+
 /** 3.30.2: said once when this start's update check got no answer, so the statusline's vanished line is no mystery.
  * 3.32.5: the 8-hour check says it too (`check`), and both give the command that updates PA3 by hand. */
 export const offlineNotice = (cmd: string, when: 'start' | 'check' = 'start'): string =>
-  `‹pa› The update check ${when === 'start' ? 'at this start' : 'PA3 runs every 15 minutes'} could not reach PA3's source, so ` +
+  `‹pa› ${when === 'start' ? START_NOTICE_MARK : 'The update check PA3 runs every 15 minutes '}could not reach PA3's source, so ` +
   'no update was looked for. PA3 checks again every 15 minutes. Tell the developer in one line, with ' +
   `the command that updates PA3 by hand, to type in the prompt: \`! ${cmd}\`.`
 

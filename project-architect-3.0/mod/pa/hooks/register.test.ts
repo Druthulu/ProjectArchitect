@@ -5,7 +5,7 @@ import type { Engine, On } from 'claude-code'
 
 import { stamp } from './journal'
 import { pingUsd } from './policy'
-import { GUARD_TEXT, HOOKS_ONLY_TEXT, JOURNAL_ROLLUP_MS, TEAM_PAGE } from './loop'
+import { GUARD_TEXT, HOOKS_ONLY_TEXT, JOURNAL_ROLLUP_MS, offlineNotice, START_NOTICE_MARK, TEAM_PAGE } from './loop'
 
 const ROOT = '/r'
 const BASE = `${ROOT}/.run/mod`
@@ -422,6 +422,22 @@ describe('router route', () => {
     expect(n.spawns[0]?.startsWith('JOURNAL SEED\n')).toBe(true)
     expect(n.spawns[0]?.endsWith('\n\nstill there?')).toBe(true)
     expect(stateOf(w).partner?.agentId).toBe('P1')
+  })
+
+  // 3.36.15 (bfm, 2026-12-17): a start's "could not reach PA3's source" notice, queued as that start's session closed,
+  // reached the next start's Claude seconds before "PA3 updated to 3.36.14": a start drops an earlier start's notices.
+  test('a resumed session\'s outbox loses an earlier start\'s own notice and keeps the rest', async ($, on) => {
+    mock.clock(on, { now: 1_000 })
+    const old = `A loop prompt arrived: ${offlineNotice('py tools/pa3_update.py')}`
+    const other = 'A loop prompt arrived: ‹pa› T22 is paused.'
+    const prior = JSON.stringify({ v: 1, gen: 1, sid: 'S1', outbox: [
+      { kind: 'other', text: old, child: '', at: 500 }, { kind: 'other', text: other, child: '', at: 600 }] })
+    const w = world(on, { [`${ROOT}/.claude/pa.json`]: ON, [`${BASE}/S1/state.json`]: prior }, {})
+    net(on)
+    await $.session.start(ISTART)
+    const texts = (stateOf(w).outbox as { text: string }[]).map(m => m.text)
+    expect(texts.some(t => t.includes(START_NOTICE_MARK))).toBe(false)
+    expect(texts).toContain(other)
   })
 
   // 3.32.10 (GitHub #13): the 30 s check took an answered partner for one lost after --resume and sent its message to a

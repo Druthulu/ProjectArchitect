@@ -57,6 +57,8 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_URL = "https://openrouter.ai/api"
+COMMON_URLS = ("Common addresses: https://openrouter.ai/api (OpenRouter), https://api.anthropic.com (Anthropic's API, on "
+               "a Claude Console key), or a local server's, such as http://localhost:1234 (LM Studio).")
 KEY_FILE = "key"        # 3.36.14: <folder>/key, the key alone, mode 0600 on POSIX; the settings' apiKeyHelper prints it
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
 
@@ -366,9 +368,14 @@ def _edit(current, configs, ask, ask_secret, out):
         cname, cfolder, cmeta = current
         cur_url = cmeta.get("url") or DEFAULT_URL
         cur_models = cmeta.get("models") if isinstance(cmeta.get("models"), dict) else {}
-    else:
-        cname, cfolder, cur_url, cur_models = "", "", DEFAULT_URL, {}
-    url = _ask(ask, "URL", cur_url).rstrip("/")
+    else:       # 3.36.15: a new config has no default address (an Enter once picked OpenRouter's for any key)
+        cname, cfolder, cur_url, cur_models = "", "", "", {}
+        out(COMMON_URLS)
+    url = ""
+    while not url:
+        url = _ask(ask, "URL", cur_url).rstrip("/")
+        if not url:
+            out("Type the backend's address.")
     existing = {n: m.get("url", "") for n, _, m in configs}
     dname = cname
     if not dname:

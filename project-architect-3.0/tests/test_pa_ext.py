@@ -169,6 +169,21 @@ class NewConfigTest(_Base):
                 self.assertEqual(os.stat(os.path.join(folder, f)).st_mode & 0o777, 0o600, f)
 
 
+class NewConfigAddressTest(_Base):
+    def test_no_default_address_the_common_ones_listed_and_an_empty_answer_asks_again(self):
+        """3.36.15: a new config's address has no default (an Enter once picked OpenRouter's, whatever the key)."""
+        code, out = self.run_setup(["", "  ", self.url, "", DS, "", ""], [GOOD])
+        self.assertEqual(code, 0, out)
+        lines = out.splitlines()
+        self.assertIn(pa_ext.COMMON_URLS, lines)
+        self.assertLess(lines.index(pa_ext.COMMON_URLS), lines.index("URL: "))
+        self.assertEqual(lines.count("URL: "), 3)                         # no `[default]` in the prompt
+        self.assertEqual(lines.count("Type the backend's address."), 2)
+        self.assertIn("https://api.anthropic.com", pa_ext.COMMON_URLS)
+        self.assertIn("https://openrouter.ai/api", pa_ext.COMMON_URLS)
+        self.assertTrue(os.path.isfile(os.path.join(self.root, "local", "key")))
+
+
 class KeyHelperTest(_Base):
     """3.36.14: the key reaches Claude Code only through the config folder's apiKeyHelper."""
 

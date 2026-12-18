@@ -2,6 +2,17 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.36.15 — No false "couldn't reach the source", and setup asks for the address
+
+- A session you close within seconds no longer leaves Claude an old "the update check couldn't reach PA3's source"
+  message for the next time you open it. That message is about one start only; a later start drops it.
+- Opening a project again while the previous start is still downloading PA3's update no longer reads as "couldn't
+  reach the source": the second start uses what is already downloaded.
+- The external-coder setup no longer fills in OpenRouter's address for a new config. It lists the common ones
+  (OpenRouter, Anthropic's API, a local server) and asks you to type one.
+- The External coders wiki page says plainly how the key is kept: in its own file, read by Claude Code through a fixed
+  command, never through the coder's environment, the same protection Claude Code gives its own sign-in.
+
 ## 3.36.14 — External coders without the sandbox, and on your plan's API credits
 
 - An external coder's key now lives in its own file, `~/.claude/pa3-ext/<config>/key`, and Claude Code reads it from

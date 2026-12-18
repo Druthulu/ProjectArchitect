@@ -30,8 +30,8 @@ What differs:
    - Windows: double-click `%USERPROFILE%\.claude\pa3-src\project-architect-3.0\setup-external.cmd`;
    - Linux and WSL: `sh ~/.claude/pa3-src/project-architect-3.0/setup-external.sh`.
 
-   Its questions are the URL (Enter for OpenRouter), a name, the key and the model ids (e.g.
-   `deepseek/deepseek-v4.1-flash-1017`). It tests each model and saves nothing on a failure.
+   Its questions are the URL (no default: it lists OpenRouter's, Anthropic's and a local server's), a name, the key
+   and the model ids (e.g. `deepseek/deepseek-v4.1-flash-1017`). It tests each model and saves nothing on a failure.
 
    Which model: DeepSeek V4.1 Flash is the one PA3 tested end to end and recommends. GLM-5.3 Flash passed easy and
    medium tasks at max for about three times DeepSeek's price, but most of its hardest attempts ran out of time and
@@ -48,7 +48,8 @@ What differs:
    success, run `{{PY}} tools/pa_ext.py check` and show its lines, then go on to the project's settings.
 
 The key lives only in `~/.claude/pa3-ext/<config>/key` on that machine; Claude Code reads it through the folder's
-`apiKeyHelper`, so no command a coder runs sees it. A project that runs in WSL needs the setup run in WSL too.
+`apiKeyHelper`, never through the coder's environment: the protection Claude Code gives its own sign-in file. A
+project that runs in WSL needs the setup run in WSL too.
 
 ## The project's settings (yours to write, from the conversation)
 Ask the developer per config and per model what each is for, then write exactly that with `{{PY}} tools/pa_ext.py set`:

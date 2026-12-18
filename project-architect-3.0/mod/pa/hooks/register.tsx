@@ -45,7 +45,7 @@ import {
   modelName, switchHeldLines,
 } from './feed'
 import { driveOf, EXT_SEEN, EXT_STATUS, extAt, externalReminder, INTAKE_WAITS, intakeDue, LOOP_FILE, loopAgentIds, nextIdOf, ownsLoop, parseLoop, planPhase, projectName, queuedTo, RESTART_LINE, sessionTitle, setupNotice, SHELLS_FILE, shellsOf, shellsOut, statusWord, talkLine } from './loop'
-import { desktopText, expertsOf, GUARD_TEXT, HOOKS_ONLY_TEXT, JOURNAL_ROLLUP_MS, ownerLive, ownerProcOf, PARENTS_FILE, parentsOf, redirectOf, SECOND_WINDOW_TEXT, taskChild, withParents } from './loop'
+import { desktopText, expertsOf, GUARD_TEXT, HOOKS_ONLY_TEXT, JOURNAL_ROLLUP_MS, ownerLive, ownerProcOf, PARENTS_FILE, parentsOf, redirectOf, SECOND_WINDOW_TEXT, taskChild, withParents, withoutStartNotices } from './loop'
 import {
   answerLine, APPROVED, askBody, decisionLine, dialogCopy, DIALOG_FILE, dialogJson, FALLBACK_OPTIONS, FALLBACK_QUESTION, fallbackLine, installs, isReplan,
   dialogKey, dropAgentDialogs, holdingAgent, learnedFile, PLAN_PANE, planBody, planFilePath, planLogLines, presentHold, slugArgv, slugFile, trialLine,
@@ -549,7 +549,9 @@ export const register: Register = (on, options) => {
         from = prev === null ? '' : lastSid
       }
       const gen = Math.max(await read($, genAtom), armed.gen, prev?.gen ?? 0) + 1
-      const s: RouterState = { ...(prev ?? defaultState(sidNow, gen)), sid: sidNow, gen }
+      const loaded = prev ?? defaultState(sidNow, gen)
+      // 3.36.15: an earlier start's own notices that never reached Claude go (withoutStartNotices)
+      const s: RouterState = { ...loaded, outbox: withoutStartNotices(loaded.outbox), sid: sidNow, gen }
       await update($, stateAtom, () => s)
       await update($, genAtom, () => gen)
       await $.fs.write(statePath(base, sidNow), serializeState(s))
