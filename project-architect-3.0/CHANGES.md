@@ -2,6 +2,12 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.36.16 — A saved key stays with its own address
+
+- Editing an external-coder config and typing a different address no longer offers to keep the saved key: the key
+  you saved goes only to the address you saved it with. Setup says the address is new and asks for its key; pressing
+  Enter saves nothing and leaves the config as it was. Thanks to TheWyn for the report (#29).
+
 ## 3.36.15 — No false "couldn't reach the source", and setup asks for the address
 
 - A session you close within seconds no longer leaves Claude an old "the update check couldn't reach PA3's source"

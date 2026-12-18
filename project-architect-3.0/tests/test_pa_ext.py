@@ -251,6 +251,30 @@ class UpdateTest(_Base):
         self.assertEqual(pa_ext._read_key(os.path.join(self.root, "local")), GOOD)
         self.assertTrue(self.status()[1]["ok"])
 
+    def test_a_new_address_asks_for_its_key(self):
+        """3.36.16 (#29): the saved key goes only to the address it was saved with; another URL asks for its key."""
+        self.new_config()
+        folder = os.path.join(self.root, "local")
+        before = (pa_ext._read_key(folder), self.srv.seen[:])
+        other = self.url + "/other"
+        # menu 1 (the config), a new URL, the name (Enter); Enter at the key
+        code, out = self.run_setup(["1", other, ""], [""])
+        self.assertEqual(code, 0, out)
+        self.assertIn("New address for local: type its key (the saved key stays with %s)." % self.url, out)
+        self.assertNotIn("Enter keeps the current one", out)
+        self.assertIn("no key given, nothing saved", out)
+        self.assertEqual((pa_ext._read_key(folder), self.srv.seen), before)       # nothing sent, nothing changed
+        self.assertEqual(self.meta_url(folder), self.url)
+        # the new URL with its key typed: saved, with the new address
+        code, out = self.run_setup(["1", other, "", "", "", "", "", ""], [GOOD])
+        self.assertEqual(code, 0, out)
+        self.assertIn("Key: ", out.splitlines())
+        self.assertEqual((pa_ext._read_key(folder), self.meta_url(folder)), (GOOD, other))
+
+    def meta_url(self, folder):
+        with open(os.path.join(folder, "pa3-ext.json"), encoding="utf-8") as fh:
+            return json.load(fh)["url"]
+
 
 class MenuTest(_Base):
     def test_menu_order_and_exit_writes_nothing(self):

@@ -395,6 +395,10 @@ def _edit(current, configs, ask, ask_secret, out):
     out("The key is written only to %s on this machine and sent only to %s for the test requests."
         % (key_path(folder), url))
     old_key = _read_key(cfolder)
+    # 3.36.16 (#29): a saved key goes only to the address it was saved with; another URL, even the same host's, asks
+    if old_key and url != cur_url.rstrip("/"):
+        out("New address for %s: type its key (the saved key stays with %s)." % (cname, cur_url))
+        old_key = ""
     key = ask_secret("Key (Enter keeps the current one): " if old_key else "Key: ").strip() or old_key
     if not key:
         out("no key given, nothing saved")
