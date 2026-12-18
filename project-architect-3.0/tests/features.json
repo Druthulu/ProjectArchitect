@@ -19,7 +19,7 @@
     {"key": "tools", "name": "Guard and tools",
      "modules": ["pa_guard", "run_cleanup", "tools", "launch", "cli", "config", "fsutil", "ladder", "ci_features"]},
     {"key": "external", "name": "External coders",
-     "modules": ["pa_ext", "ext_child"]},
+     "modules": ["pa_ext", "ext_child", "sandbox_leftovers"]},
     {"key": "bench", "name": "Bench",
      "modules": ["bench", "bench_grade", "bench_grade_text", "bench_ledger", "seed_floor", "acceptance"]},
     {"key": "bugreport", "name": "Bug reports",

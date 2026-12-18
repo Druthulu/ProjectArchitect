@@ -13,6 +13,7 @@ import http.server
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -90,11 +91,8 @@ class _Base(unittest.TestCase):
         self.th.start()
         self.url = "http://127.0.0.1:%d" % self.srv.server_address[1]
         self.root = os.path.join(self.home, ".claude", "pa3-ext")
-        self._sandbox_missing = pa_ext.sandbox_missing
-        pa_ext.sandbox_missing = lambda: False
 
     def tearDown(self):
-        pa_ext.sandbox_missing = self._sandbox_missing
         self.srv.shutdown()
         self.srv.server_close()
         for k, v in self._env.items():
@@ -139,9 +137,12 @@ class NewConfigTest(_Base):
         folder = os.path.join(self.root, "local")
         with open(os.path.join(folder, "settings.json"), "rb") as fh:
             settings = fh.read()
-        want = json.dumps({"env": {"ANTHROPIC_BASE_URL": self.url, "ANTHROPIC_AUTH_TOKEN": GOOD,
-                                   "ANTHROPIC_API_KEY": ""}}, indent=2) + "\n"
+        # 3.36.14: no key in the settings' env (every coder command would inherit it): the helper prints the key file
+        want = json.dumps({"env": {"ANTHROPIC_BASE_URL": self.url},
+                           "apiKeyHelper": pa_ext.helper_command(folder)}, indent=2) + "\n"
         self.assertEqual(settings, want.encode("utf-8"))
+        with open(os.path.join(folder, "key"), "rb") as fh:
+            self.assertEqual(fh.read(), GOOD.encode("utf-8"))
         with open(os.path.join(folder, "pa3-ext.json"), "rb") as fh:
             raw = fh.read()
         self.assertTrue(raw.endswith(b"}\n"))
@@ -159,11 +160,47 @@ class NewConfigTest(_Base):
         self.assertIn(st["text"], out)
         self.assertIn("deepseek (%s): ok" % DS, out)
         self.assertIn("The key is written only to %s on this machine and sent only to %s"
-                      % (os.path.join(folder, "settings.json"), self.url), out)
+                      % (os.path.join(folder, "key"), self.url), out)
         self.assertNotIn(GOOD.encode(), raw)
+        self.assertNotIn(GOOD.encode(), settings)
         self.assertNotIn(GOOD, out)
         if os.name != "nt":
-            self.assertEqual(os.stat(os.path.join(folder, "settings.json")).st_mode & 0o777, 0o600)
+            for f in ("key", "settings.json"):
+                self.assertEqual(os.stat(os.path.join(folder, f)).st_mode & 0o777, 0o600, f)
+
+
+class KeyHelperTest(_Base):
+    """3.36.14: the key reaches Claude Code only through the config folder's apiKeyHelper."""
+
+    def test_the_helper_prints_the_key_file_in_this_systems_shell(self):
+        folder = os.path.join(self.root, "a b")      # a space in the path stays one argument
+        pa_ext._write_settings(folder, self.url, GOOD)
+        cmd = pa_ext.helper_command(folder)
+        self.assertEqual(cmd, ('type "%s"' if os.name == "nt" else "cat '%s'") % os.path.join(folder, "key"))
+        r = subprocess.run(cmd, shell=True, capture_output=True)     # cmd on Windows, /bin/sh elsewhere
+        self.assertEqual((r.returncode, r.stdout.decode("utf-8").strip()), (0, GOOD))
+
+    def test_a_config_from_before_is_moved_once_and_keeps_its_key(self):
+        folder = os.path.join(self.root, "old")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "settings.json"), "w", encoding="utf-8") as fh:   # as setup wrote it before
+            json.dump({"env": {"ANTHROPIC_BASE_URL": self.url, "ANTHROPIC_AUTH_TOKEN": GOOD,
+                               "ANTHROPIC_API_KEY": ""}}, fh)
+        self.assertEqual(pa_ext._read_key(folder), GOOD)
+        self.assertEqual(pa_ext.ensure_key_helper(folder), GOOD)
+        with open(os.path.join(folder, "settings.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh), {"env": {"ANTHROPIC_BASE_URL": self.url},
+                                             "apiKeyHelper": pa_ext.helper_command(folder)})
+        self.assertEqual(pa_ext._read_key(folder), GOOD)
+        before = os.stat(os.path.join(folder, "settings.json")).st_mtime_ns
+        self.assertEqual(pa_ext.ensure_key_helper(folder), GOOD)      # already moved: nothing written
+        self.assertEqual(os.stat(os.path.join(folder, "settings.json")).st_mtime_ns, before)
+
+    def test_a_folder_without_a_key_writes_nothing(self):
+        folder = os.path.join(self.root, "empty")
+        os.makedirs(folder)
+        self.assertEqual(pa_ext.ensure_key_helper(folder), "")
+        self.assertEqual(os.listdir(folder), [])
 
 
 class BadKeyTest(_Base):
@@ -196,8 +233,7 @@ class UpdateTest(_Base):
         self.assertEqual(code, 0)
         self.assertIn("Key (Enter keeps the current one): ", out)
         self.assertIn("Alias for %s [deepseek]: " % DS, out)
-        with open(os.path.join(self.root, "local", "settings.json"), encoding="utf-8") as fh:
-            self.assertEqual(json.load(fh)["env"]["ANTHROPIC_AUTH_TOKEN"], GOOD)
+        self.assertEqual(pa_ext._read_key(os.path.join(self.root, "local")), GOOD)
         self.assertTrue(self.status()[1]["ok"])
 
 
@@ -340,10 +376,17 @@ class CheckTest(_Base):
         self.assertEqual(self._check(),
                          (1, "no external coders configured on this machine: run setup-external"))
 
-    def test_linux_without_the_sandbox(self):
+    def test_a_config_from_before_is_moved_and_connects(self):
+        """3.36.14: no bubblewrap or socat line any more; a config whose key sat in env is moved by the check."""
         self._make(GOOD)
-        pa_ext.sandbox_missing = lambda: True
-        self.assertEqual(self._check(), (1, "local: connected (deepseek ok, glm ok)\n" + pa_ext.SANDBOX_LINE))
+        folder = os.path.join(self.root, "local")
+        with open(os.path.join(folder, "settings.json"), "w", encoding="utf-8") as fh:
+            json.dump({"env": {"ANTHROPIC_BASE_URL": self.url, "ANTHROPIC_AUTH_TOKEN": GOOD,
+                               "ANTHROPIC_API_KEY": ""}}, fh)
+        os.remove(os.path.join(folder, "key"))
+        self.assertEqual(self._check(), (0, "local: connected (deepseek ok, glm ok)"))
+        with open(os.path.join(folder, "settings.json"), encoding="utf-8") as fh:
+            self.assertNotIn("ANTHROPIC_AUTH_TOKEN", json.load(fh)["env"])
 
 
 class DefaultsTest(unittest.TestCase):
@@ -425,8 +468,6 @@ for line in sys.stdin:
         os._exit(1)
     usage = {model: {"inputTokens": 1000, "cacheReadInputTokens": 2000, "cacheCreationInputTokens": 0,
                      "outputTokens": 500}}
-    if mode == "leak":
-        usage["claude-haiku-4-5"] = {"inputTokens": 1}
     result, is_error = "done: " + text.splitlines()[0] + "\nline 2" + os.environ.get("FAKE_TAIL", ""), False
     if mode == "plan" and len(rec["msgs"]) == 1:        # a turn that ends on its plan
         result = "I'll start by reading the pointers."
@@ -535,14 +576,15 @@ class RunTest(_RunBase):
         self.assertEqual(rec["status"], "done")
         self.assertEqual((rec["config"], rec["alias"], rec["model"], rec["parent_sid"]),
                          ("local", "deepseek", DS, "parent-sid"))
-        self.assertEqual((rec["turns"], rec["health"]), (2, {"denied": {"Bash": 1}, "sandbox": 0, "guard": 0,
+        self.assertEqual((rec["turns"], rec["health"]), (2, {"denied": {"Bash": 1}, "guard": 0,
                                                               "blocked": 0, "unanswered": 0,   # 3.32.9
                                                               "retries": 0, "nudges": 0}))   # 3.30: for the review
         self.assertGreaterEqual(rec["ended"], rec["started"])
         # argv
         a = fake["argv"]
         for flag, val in (("--setting-sources", "user"), ("--model", DS), ("--effort", "high"),   # EXT_EFFORT, not the file's low
-                          ("--session-id", rec["child_sid"]), ("--agent", "pa-coder")):
+                          ("--session-id", rec["child_sid"]), ("--agent", "pa-coder"),
+                          ("--permission-mode", "default")):        # 3.36.14: no scrub forcing it any more
             self.assertEqual(a.count(flag), 1, flag)
             self.assertEqual(a[a.index(flag) + 1], val, flag)
         self.assertEqual(a.count("--allowedTools"), 1)
@@ -582,8 +624,7 @@ class RunTest(_RunBase):
             'You run on an external model through tools/pa_ext.py, outside Claude Code\'s subscription. Your Agent '
             'tool is off: for a code lookup run "/x/py3" tools/pa_ext.py ask "<question>"; a code retriever answers '
             'in under 40 lines.\nCorrections from your expert arrive as messages in this conversation: apply each at '
-            'your next step.\nA command that fails at once with a `bwrap:` line never ran: its sandbox collided with '
-            'another coder\'s. Run it again; that is no reason to stop.\n\n' + pa_ext.HELP_TEXT + '\n\n'
+            'your next step.\n\n' + pa_ext.HELP_TEXT + '\n\n'
             '# The project-architect skill (binding)\n\n# House rules\nSKILL BODY\n\n'
             '# CLAUDE.md (project instructions)\n\nPROJECT CLAUDE\n'), app)
         self.assertNotIn("name: project-architect", app)
@@ -598,7 +639,7 @@ class RunTest(_RunBase):
         self.assertNotIn("ANTHROPIC_BASE_URL", st["env"])
         for k in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"):
             self.assertEqual(st["env"][k], DS)
-        self.assertEqual(st["env"]["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], "1")
+        self.assertNotIn("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", st["env"])     # 3.36.14: so no sandbox on Linux
         self.assertEqual(st["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "1000000")
         self.assertEqual(st["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "65536")
         self.assertEqual(sorted(st["hooks"]), sorted(pa_ext.HOOK_EVENTS + ("PermissionRequest",)))
@@ -654,13 +695,6 @@ class RunTest(_RunBase):
                                                 "429 Provider returned error"])
         self.assertEqual(self._record()["status"], "blocked")
 
-    def test_claude_key_in_model_usage_is_a_leak(self):
-        os.environ["FAKE_MODE"] = "leak"
-        code, out = self._run()
-        self.assertEqual(code, 0)
-        self.assertEqual(out.splitlines()[:2], ["done: CODER TASK T5.c1 · do it",
-                                                "LEAK: requests ran on claude-haiku-4-5"])
-
     def test_lane_full(self):
         self._w(os.path.join(self.proj, ".claude", "pa.json"), json.dumps({"external": {"lanes": {"local": 1}}}))
         self._running("T9.c1")
@@ -679,9 +713,22 @@ class RunTest(_RunBase):
         self.assertEqual(code, 3)
         self.assertTrue(out.startswith("blocked: unknown model zzz in local"), out)
 
-    def test_no_sandbox_starts_nothing(self):
-        pa_ext.sandbox_missing = lambda: True
-        self.assertEqual(self._run(), (3, "blocked: " + pa_ext.SANDBOX_LINE))
+    def test_a_config_from_before_is_moved_before_the_coder_starts(self):
+        """3.36.14: the key leaves the settings' env before any coder runs, so the coder's commands never inherit it."""
+        with open(os.path.join(self.folder, "settings.json"), "w", encoding="utf-8") as fh:
+            json.dump({"env": {"ANTHROPIC_BASE_URL": self.url, "ANTHROPIC_AUTH_TOKEN": GOOD,
+                               "ANTHROPIC_API_KEY": ""}}, fh)
+        os.remove(os.path.join(self.folder, "key"))
+        code, out = self._run()
+        self.assertEqual(code, 0, out)
+        with open(os.path.join(self.folder, "settings.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh), {"env": {"ANTHROPIC_BASE_URL": self.url},
+                                             "apiKeyHelper": pa_ext.helper_command(self.folder)})
+        self.assertNotIn(GOOD, json.dumps(self._fake()["env"]))
+
+    def test_a_config_without_a_key_starts_nothing(self):
+        os.remove(os.path.join(self.folder, "key"))
+        self.assertEqual(self._run(), (3, "blocked: no key in local (run setup-external)"))
         self.assertFalse(os.path.exists(self.log))
         self.assertFalse(os.path.exists(os.path.join(self.ext, "T5.c1.json")))
 
@@ -811,7 +858,8 @@ class ShowTest(_ModBase):
     def test_cost_file_over_two_runs(self):
         self.assertEqual(self._run()[0], 0)
         e = self._json(os.path.join(self.mod, "ext.json"), False)
-        self.assertEqual((e["runs"], e["tokens"], e["models"][DS]["tokens"], e["leaked"]), (1, 3500, 3500, []))
+        self.assertEqual((e["runs"], e["tokens"], e["models"][DS]["tokens"]), (1, 3500, 3500))
+        self.assertNotIn("leaked", e)       # 3.36.14: the leak check is gone
         one = (1000 * 0.098 + 2000 * 0.00294 + 500 * 0.294) / 1e6
         self.assertAlmostEqual(e["usd"], one, places=12)
         k = e["key"]["local"]
@@ -829,7 +877,7 @@ class ShowTest(_ModBase):
 
     def test_health_block_kinds_counts_and_placement(self):
         """3.30: denied calls grouped by what a rule must cover (past `cd … &&` and `VAR=`; an interpreter with its
-        script's folder), sandbox, read guard, retries and nudges; Claude Code's permission_denials win; the block
+        script's folder), read guard, retries and nudges; Claude Code's permission_denials win; the block
         sits between the report and the summary, and the journal's report has none of it."""
         h = pa_ext.Health()
         ev = lambda t, b: {"type": t, "message": {"content": [b]}}   # noqa: E731
@@ -837,7 +885,6 @@ class ShowTest(_ModBase):
         calls = [("Bash", "cd /p && /usr/bin/python3 .run/T1/dis.py a.o", denied),
                  ("Bash", "mipsel-linux-gnu-objdump -drz a.o", denied), ("Bash", "mipsel-linux-gnu-objdump -d b.o", denied),
                  ("Bash", "X=1 bash .run/T1/bin/dt.sh d", denied), ("Write", "/etc/x", denied),
-                 ("Bash", "ls", "Exit code 1 bwrap: Can't find source path /h/.mcp.json"),
                  ("Bash", "cat big.c", "PreToolUse:Bash hook error: big.c is 113.4k chars, over "
                                        "guard.whole_read_chars (20000):")]
         for i, (tool, arg, text) in enumerate(calls):
@@ -852,15 +899,14 @@ class ShowTest(_ModBase):
                                             "e.g. `mipsel-linux-gnu-objdump -drz a.o`; python3 .run/… ×1"), lines[1])
         self.assertIn("bash .run/… ×1", lines[1])
         self.assertIn("Write ×1, e.g. `/etc/x`", lines[1])
-        self.assertEqual(lines[2:], ["- sandbox (bwrap) failures 1, each re-run",
-                                     "- read-guard blocks 1 (whole reads of big files)",
+        self.assertEqual(lines[2:], ["- read-guard blocks 1 (whole reads of big files)",
                                      "- API retries 1; nudges after a turn with no report 1"])
         result = [{"tool_name": "Bash", "tool_input": {"command": "make all"}}]
         self.assertIn("- denied 1 (no allow rule covers them): make ×1, e.g. `make all`", h.lines(result))
         self.assertEqual(pa_ext.Health().lines(), [])
         state = pa_ext._new_state()
         state["result"] = {"result": "done: fixed", "num_turns": 3, "permission_denials": result, "usage": {}}
-        text, ok = pa_ext.finish(state, 0, "T5.c1", "DeepSeek", DS, h)
+        text, ok = pa_ext.finish(state, 0, "T5.c1", "DeepSeek", h)
         self.assertTrue(ok)
         out = text.split("\n")
         self.assertEqual((out[0], out[1], out[-1]), ("done: fixed", lines[0],
@@ -922,7 +968,7 @@ class ShowTest(_ModBase):
         pa_ext.runs(out=out.append, cwd=self.proj)
         self.assertEqual(out[0], "External coder runs since the last review: 1")
         self.assertEqual(out[1], "- T2.c1 · DeepSeek V4.1 Flash · done · 9 min · 40 turns · denied 3 "
-                                 "(mipsel-linux-gnu-objdump 3) · sandbox 1 · read guard 0 · retries 0")
+                                 "(mipsel-linux-gnu-objdump 3) · read guard 0 · retries 0")     # 3.36.14: no sandbox
         for want in ("- Disassemble with tools/dis.py", "- Bash(x:*) (added 2026-10-21)",
                      "Model notes for local/deepseek: ", "- No cd chains (T10, 2026-10-20)", 'Settings: {"effort": "max"}'):
             self.assertIn(want, out)
@@ -988,7 +1034,7 @@ class ShowTest(_ModBase):
         live = self._json(os.path.join(self.mod, "ext.json"), False)["live"]["T5.c2"]
         self.assertEqual(live["tokens"], 7000)
         self.assertAlmostEqual(live["usd"], 2 * (1000 * 0.098 + 2000 * 0.00294 + 500 * 0.294) / 1e6, places=12)
-        show.cost({"modelUsage": {DS: {"inputTokens": 2000, "cacheReadInputTokens": 4000, "outputTokens": 1000}}}, [])
+        show.cost({"modelUsage": {DS: {"inputTokens": 2000, "cacheReadInputTokens": 4000, "outputTokens": 1000}}})
         e = self._json(os.path.join(self.mod, "ext.json"), False)
         self.assertEqual((e["live"], e["runs"], e["tokens"]), ({}, 1, 7000))
 
@@ -1241,7 +1287,7 @@ class LearningTest(_RunBase):
         rec["health"]["judge"] = {"allowed": 170, "denied": 0, "network": 0, "outside": 0,
                                   "learned": ["Bash(make:*)", "Bash(bash .run/P40/T11/RM2/_tools/score.sh:*)"]}
         self.assertTrue(pa_ext.run_clean(self.proj, rec))
-        rec["health"]["sandbox"] = 1      # 3.30.7: two coders' sandboxes colliding (bfm G18) is no friction either
+        rec["health"]["sandbox"] = 1      # a record from before 3.36.14 (sandbox collisions, bfm G18): no friction
         self.assertTrue(pa_ext.run_clean(self.proj, rec))
         # 3.32.9: a read guard's block (the outline served, a range read next) and an unanswered judge are no friction;
         # another guard's block (a search from a filesystem root) is; a record from before has no `blocked`

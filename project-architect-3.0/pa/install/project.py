@@ -2179,6 +2179,17 @@ def _floor_stop(opts):
     return None if ok else why
 
 
+def _sandbox_leftovers(env):
+    """3.36.14: what Claude Code's Linux sandbox left where external coders ran, removed once
+    (pa/install/sandbox_leftovers.py); nothing in a dry run."""
+    if env.dry_run:
+        return
+    from . import sandbox_leftovers
+    gone = sandbox_leftovers.clean(env.repo)
+    if gone:
+        note("removed what Claude Code's sandbox left from external coders: %s" % ", ".join(gone))
+
+
 def install_project(opts):
     """Run P1..P3, P6 (memory link), P7, P10 for a fresh or already-PA3 repository."""
     print("Project Architect 3.0 -- per-repo install (--project)%s"
@@ -2215,6 +2226,7 @@ def install_project(opts):
         results["P7"] = claude_and_settings(env)
         first_run_marker(env, "gen3" if env.layout == "pa3" else "vanilla")      # 3.24 T5
         results["P9"] = _import_ledger_slices(env)
+        _sandbox_leftovers(env)                                                 # 3.36.14
     except (OSError, ValueError, sm.MergeError) as exc:
         step("P10", "close", "FAIL", "%s: %s" % (type(exc).__name__, exc))
         note("partial install: re-run the same command once the cause is fixed "

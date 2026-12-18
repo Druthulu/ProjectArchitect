@@ -159,7 +159,7 @@ class BenchRun(unittest.TestCase):
         self.assertEqual((t["turns"], t["turns_source"], t["cache_write"]), (2, "transcript", 40))
         self.assertEqual((coder["model"], coder["effort"], coder["w5h_before"]), ("claude-opus-5-5", "medium", 10.0))
         self.assertEqual(doc["claude_code"], "2.1.282")
-        self.assertEqual(doc["harness_version"], "3.36.13")        # I11: the package VERSION
+        self.assertEqual(doc["harness_version"], "3.36.14")        # I11: the package VERSION
         self.assertIn("coder pa-coder claude-opus-5-5/medium pass 4/4", text)   # 3.25 T6a: was coder-opus55
         readme = (SCRATCH / "README.md").read_text(encoding="utf-8")
         self.assertIn("| canary | max20 | coder | pa-coder |", readme)   # 3.10.6 T6: preset column
@@ -472,8 +472,9 @@ class BenchRun(unittest.TestCase):
             else:
                 self.assertNotIn("--append-system-prompt-file", argv)
 
-    def test_external_attempt_argv_env_cost_turns_leak(self):
-        """3.3 T10b: pa_ext's child: explicit allow list, config folder env, pa.prices cost, transcript there, LEAK."""
+    def test_external_attempt_argv_env_cost_turns(self):
+        """3.3 T10b: pa_ext's child: explicit allow list, config folder env, pa.prices cost, transcript there. 3.36.14:
+        `--permission-mode default`, no subprocess scrub, no LEAK note (another model's usage is just priced)."""
         import pa_ext
         from pa import prices
         folder = self.ext_config()
@@ -496,10 +497,9 @@ class BenchRun(unittest.TestCase):
         rec = bench.run_task(ctx, "coder", task, meta)
         (call,) = self.calls()
         argv = call["argv"]
-        self.assertNotIn("--permission-mode", argv)
         flag = lambda f: argv[argv.index(f) + 1]   # noqa: E731
-        self.assertEqual((flag("--setting-sources"), flag("--model"), flag("--effort"), flag("--agent")),
-                         ("user", self.EXT_DS, "medium", "pa-coder"))
+        self.assertEqual((flag("--setting-sources"), flag("--model"), flag("--effort"), flag("--agent"),
+                          flag("--permission-mode")), ("user", self.EXT_DS, "medium", "pa-coder", "default"))
         self.assertIn("--strict-mcp-config", argv)
         self.assertEqual(argv[-1], "--x")
         allow = json.loads((BENCH / "settings" / "allow.json").read_text(encoding="utf-8"))["permissions"]["allow"]
@@ -509,9 +509,12 @@ class BenchRun(unittest.TestCase):
         self.assertEqual(Path(flag("--agents")), run_dir / "agents.json")
         self.assertIn("pa-coder", json.loads((run_dir / "agents.json").read_text(encoding="utf-8")))
         sets = json.loads((run_dir / "settings.json").read_text(encoding="utf-8"))
-        self.assertEqual((sets["env"]["ANTHROPIC_MODEL"], sets["env"]["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], sets["hooks"]),
-                         (self.EXT_DS, "1", {}))
+        self.assertEqual((sets["env"]["ANTHROPIC_MODEL"], sets["hooks"]), (self.EXT_DS, {}))
+        self.assertNotIn("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", sets["env"])
         self.assertEqual(call["config_dir"], folder)
+        user = json.loads((Path(folder) / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(user, {"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9/api"},
+                                "apiKeyHelper": pa_ext.helper_command(folder)})
         self.assertEqual(call["anthropic"], [])   # setUp's ANTHROPIC_API_KEY is stripped
         want = sum(prices.cost_of(u, m, ttl_default="5m", ctx=0)[0] for m, u in mu.items())
         self.assertGreater(want, 0)
@@ -519,8 +522,8 @@ class BenchRun(unittest.TestCase):
         self.assertNotEqual(rec["cost_usd"], 0.05)   # never total_cost_usd
         self.assertEqual((rec["turns"], rec["turns_source"]), (2, "transcript"))
         self.assertTrue(list(Path(folder).glob(f"projects/*/{rec['session_id']}.jsonl")))
-        self.assertEqual(rec["leak"], ["claude-haiku-5-5"])
-        self.assertIn("LEAK: requests ran on claude-haiku-5-5", rec["detail"])
+        self.assertNotIn("leak", rec)
+        self.assertNotIn("LEAK", rec["detail"])
         self.assertNotIn("!= file", rec["detail"])
 
     def test_external_timeout_is_priced_from_its_transcript(self):
@@ -585,7 +588,6 @@ class BenchRun(unittest.TestCase):
         self.assertEqual((doc["external"], doc["arms"][0]["model"]), ("openrouter-deepseek/deepseek", self.EXT_DS))
         self.assertEqual(doc["external_settings"], {"CLAUDE_CODE_MAX_CONTEXT_TOKENS": "1000000",
                                                     "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "65536", "help": "off"})
-        self.assertTrue(all("leak" not in t for t in doc["arms"][0]["tasks"]))
 
     def test_consequence_failure_fails_task(self):
         """T3 (3.9.7): shape passes, the coder's change fails the hidden tests -> passed false."""

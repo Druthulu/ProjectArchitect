@@ -1584,7 +1584,7 @@ EXT_LIVE_STALE_S = 180   # a running external coder's tally beats every 30 s: an
 
 
 def _line_external(ext, cfg, now=None):
-    """3.3: ``External · 2.1M tokens · $0.04 spent · $49.97 left [· LEAK: <ids>]``.
+    """3.3: ``External · 2.1M tokens · $0.04 spent · $49.97 left`` (3.36.14: no LEAK segment, the check is gone).
 
     ``ext``: the launcher's ``<root>/.run/mod/<sid>/ext.json``; ``cfg``: the merged statusline
     config (:func:`sl_config`). The finished runs' totals plus each running coder's tally so far
@@ -1609,9 +1609,6 @@ def _line_external(ext, cfg, now=None):
                 for k in keys.values()]
         text = "no cap" if any(v is None for v in left) else "%s left" % fmt_money(sum(left))
         segments.append(_seg(text, None, colors))
-    leaked = ext.get("leaked")
-    if isinstance(leaked, list) and leaked:
-        segments.append(_seg("LEAK: %s" % ", ".join(_text(i) for i in leaked), BOLD_RED, colors))
     return _join(segments, colors)
 
 

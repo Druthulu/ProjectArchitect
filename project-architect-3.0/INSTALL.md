@@ -1,6 +1,6 @@
 # Installing Project Architect 3.0
 
-Project Architect 3.0, version 3.36.13: PA 3.3 (the version is the phase that published it).
+Project Architect 3.0, version 3.36.14: PA 3.3 (the version is the phase that published it).
 
 PA 3.2 is one session: you open a bare `claude` and talk with Claude, your partner. When you
 approve a plan, the mod (a Claude Code plugin the installer sets up) runs its tasks inside that
@@ -240,12 +240,12 @@ machine, and again inside WSL for a project that runs there:
    from `~/.claude/pa3-src/project-architect-3.0/`. It reads the key with hidden typing, tests each
    model, saves nothing on a failure, and then lists each model's hosts with the guardrail to add to
    the key on openrouter.ai (one key per model when their best hosts differ).
-3. On Linux and WSL: `sudo apt-get install -y bubblewrap socat` (the coder's sandbox).
-4. In a project, `python tools/pa_ext.py check` prints each config's state.
+3. In a project, `python tools/pa_ext.py check` prints each config's state.
 
 Claude then writes the project's choice with `tools/pa_ext.py set` (`--coder <config>/<alias>`,
 `--lanes`, `--escalate`, `--effort`); `set --show` prints it. The key stays in
-`~/.claude/pa3-ext/<config>/settings.json` on that machine.
+`~/.claude/pa3-ext/<config>/key` on that machine; Claude Code reads it there, so the coder's commands
+never see it.
 
 Then start working: open a bare `claude` in the repo and talk with Claude.
 

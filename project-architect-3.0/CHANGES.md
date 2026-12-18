@@ -2,6 +2,23 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.36.14 — External coders without the sandbox, and on your plan's API credits
+
+- An external coder's key now lives in its own file, `~/.claude/pa3-ext/<config>/key`, and Claude Code reads it from
+  there, so nothing the coder runs can see it. Your configs move over by themselves at the next coder run or
+  `check`; there is nothing to set up again.
+- On Linux and WSL, external coders no longer run their commands in Claude Code's sandbox. It left empty files in the
+  project (`package.json`, lock files, `.env.*` and a few more) and a list of those names in `.git/info/exclude`, one
+  more copy at every coder start. An empty `package.json` stops Node scripts in the project, and the list hid a real
+  `package.json` or lock file from git. This update removes them once: only empty files git doesn't track, only where
+  that list is, and only while no external coder is running. bubblewrap and socat are no longer needed.
+- External coders now work the same on Windows, macOS, Linux and WSL: PA3's judge and fixed rules guard all of them,
+  as they always did on Windows.
+- The `LEAK` line is gone from external coders' reports and the statusline. It flagged every Claude model, so a coder
+  could not run on Anthropic's own API.
+- So an external coder can now run on Anthropic's API, which the monthly API credits of Max, Ultra and Team plans pay
+  for. The External coders wiki page has the setup. Thanks to TheWyn for working this out (#29).
+
 ## 3.36.13 — A stopped task never resumes on an expired cache
 
 - When you stop a task with Ctrl+C and later tell Claude to go on, its expert is resumed by message only while its

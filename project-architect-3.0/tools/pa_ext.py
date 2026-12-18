@@ -2,8 +2,7 @@
 """pa_ext.py -- external coders: one config folder per backend under ~/.claude/pa3-ext/ (3.3 T2).
 
 setup   interactive: add or update a backend (URL, key, models); saves only when every model answers
-check   one tiny request per config and model, one line per config; exit 0 when every model is ok (and, on
-        Linux, bubblewrap and socat are installed)
+check   one tiny request per config and model, one line per config; exit 0 when every model is ok
 run     <config>/<alias> <brief file>: one self-contained headless `claude -p` coder on that backend (3.3 T5);
         prints its report, its HEALTH block when it met friction (3.30) and one summary line; exit 0 with a
         report, 3 without, 4 when blocked by a lane/label; `run --resume <label>` restarts a cut-off run (its
@@ -30,8 +29,12 @@ project-anchored edit rules); a call no rule approves goes to PA3's judge (pa/ho
 nothing outside the project, the project's learned decisions, then Opus 5.5); a model new to the project runs one
 coder at a time until a run comes back clean (learning mode).
 
-Stdlib only. The key is written only to <folder>/settings.json; it never reaches the output,
-status.json, pa3-ext.json or an exception message.
+Stdlib only. The key is written only to <folder>/key; it never reaches the output, status.json, pa3-ext.json, an
+exception message or a coder's environment. 3.36.14: Claude Code reads it through the folder settings'
+`apiKeyHelper`, so no command, hook or helper a coder starts inherits it. (Before, the key sat in the settings' env and
+CLAUDE_CODE_SUBPROCESS_ENV_SCRUB stripped it, which on Linux also ran every coder command in Claude Code's sandbox:
+bubblewrap and socat to install, and empty placeholder files left in the project root. pa/install/sandbox_leftovers.py
+removes those once.)
 """
 
 import argparse
@@ -41,6 +44,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -53,8 +57,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_URL = "https://openrouter.ai/api"
-SANDBOX_LINE = ("this machine: external coders need bubblewrap and socat on Linux: "
-                "sudo apt-get install -y bubblewrap socat")
+KEY_FILE = "key"        # 3.36.14: <folder>/key, the key alone, mode 0600 on POSIX; the settings' apiKeyHelper prints it
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
 
 
@@ -93,19 +96,32 @@ def load_configs():
     return out
 
 
+def key_path(folder):
+    return os.path.join(folder, KEY_FILE)
+
+
+def helper_command(folder):
+    """3.36.14: the folder's apiKeyHelper, the command that prints its key file. Claude Code runs it through /bin/sh on
+    Linux and macOS and through cmd on Windows, and sends what it prints as the request's key."""
+    path = key_path(folder)
+    if os.name == "nt":
+        return 'type "%s"' % os.path.normpath(path)
+    return "cat " + shlex.quote(path)
+
+
 def _read_key(folder):
+    """The folder's key: <folder>/key, else (a config set up before 3.36.14) its settings' ANTHROPIC_AUTH_TOKEN."""
+    key = fsutil.read_text(key_path(folder), None) if folder else None
+    if key is not None and key.strip():
+        return key.strip()
     s = fsutil.read_json(os.path.join(folder, "settings.json")) if folder else None
     env = s.get("env") if isinstance(s, dict) else None
     key = env.get("ANTHROPIC_AUTH_TOKEN") if isinstance(env, dict) else None
     return key if isinstance(key, str) else ""
 
 
-def _write_settings(folder, url, key):
-    """settings.json, mode 0600 from creation on POSIX (never chmod'ed after the key is on disk)."""
-    os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, "settings.json")
-    text = json.dumps({"env": {"ANTHROPIC_BASE_URL": url, "ANTHROPIC_AUTH_TOKEN": key,
-                               "ANTHROPIC_API_KEY": ""}}, indent=2) + "\n"
+def _write_private(path, text):
+    """A file mode 0600 from creation on POSIX (never chmod'ed after the key is on disk), replaced whole."""
     tmp = "%s.tmp.%d" % (path, os.getpid())
     if os.path.exists(tmp):
         os.unlink(tmp)
@@ -113,6 +129,32 @@ def _write_settings(folder, url, key):
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
     os.replace(tmp, path)
+
+
+def _write_settings(folder, url, key):
+    """<folder>/key (the key alone), then settings.json: the base URL in env and the apiKeyHelper that prints the key
+    (3.36.14; no key in env, so nothing a coder starts inherits it)."""
+    os.makedirs(folder, exist_ok=True)
+    _write_private(key_path(folder), key)
+    _write_private(os.path.join(folder, "settings.json"), json.dumps(
+        {"env": {"ANTHROPIC_BASE_URL": url}, "apiKeyHelper": helper_command(folder)}, indent=2) + "\n")
+
+
+def ensure_key_helper(folder):
+    """3.36.14: the folder's key, its settings moved to the key file and apiKeyHelper first when they still hold the
+    key in env (a config set up before) or name another helper. '' when the folder has no key (nothing written)."""
+    key = _read_key(folder)
+    if not key:
+        return ""
+    s = fsutil.read_json(os.path.join(folder, "settings.json"))
+    s = s if isinstance(s, dict) else {}
+    env = s.get("env") if isinstance(s.get("env"), dict) else {}
+    if (set(env) != {"ANTHROPIC_BASE_URL"} or s.get("apiKeyHelper") != helper_command(folder)
+            or fsutil.read_text(key_path(folder), "").strip() != key):
+        meta = fsutil.read_json(os.path.join(folder, "pa3-ext.json"))
+        url = env.get("ANTHROPIC_BASE_URL") or (meta.get("url") if isinstance(meta, dict) else "") or ""
+        _write_settings(folder, url, key)
+    return key
 
 
 def _write_meta(folder, name, url, models):
@@ -344,7 +386,7 @@ def _edit(current, configs, ask, ask_secret, out):
         out("A name uses a-z, 0-9 and -, starting with a letter or digit.")
     folder = os.path.join(root(), name)
     out("The key is written only to %s on this machine and sent only to %s for the test requests."
-        % (os.path.join(folder, "settings.json"), url))
+        % (key_path(folder), url))
     old_key = _read_key(cfolder)
     key = ask_secret("Key (Enter keeps the current one): " if old_key else "Key: ").strip() or old_key
     if not key:
@@ -444,12 +486,6 @@ def setup(ask=input, ask_secret=getpass.getpass, out=print):
 
 # --------------------------------------------------------------------------- check
 
-def sandbox_missing():
-    """Linux: a coder's commands run in Claude Code's sandbox, which keeps the key out; it needs bwrap and socat,
-    and without them no run starts or every command fails."""
-    return sys.platform.startswith("linux") and not all(shutil.which(p) for p in ("bwrap", "socat"))
-
-
 def check(out=print):
     configs = load_configs()
     if not configs:
@@ -457,7 +493,7 @@ def check(out=print):
         return 1
     all_ok = True
     for name, folder, meta in configs:
-        key, url = _read_key(folder), meta.get("url", "")
+        key, url = ensure_key_helper(folder), meta.get("url", "")
         models = meta.get("models") if isinstance(meta.get("models"), dict) else {}
         res = []
         for alias, m in models.items():
@@ -473,9 +509,6 @@ def check(out=print):
         else:
             out("%s: %s" % (name, ", ".join("%s ok" % a if ok else "%s failed: %s" % (a, e)
                                             for a, ok, e in res)))
-    if sandbox_missing():
-        out(SANDBOX_LINE)
-        all_ok = False
     return 0 if all_ok else 1
 
 
@@ -486,8 +519,8 @@ LABEL_RE = re.compile(r"CODER TASK (T\d+(?:\.\d+)*\.c\d+)")
 SAFE_LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
 BASE_ALLOW = ["Read", "Edit", "Write", "MultiEdit", "Grep", "Glob"]   # the bench's coders (tools/bench.py)
 # 3.30.1, the fence: a run's coder edits only inside the project (an Edit rule passed as a flag anchors at the working
-# directory and covers Write and MultiEdit; reads inside need no rule), and the read fence keeps its file tools and
-# its sandboxed commands out of the home folder and other drives. The project's bare or outside file-tool rules are
+# directory and covers Write and MultiEdit; reads inside need no rule), and the read fence keeps its file tools out of
+# the home folder and other drives (its commands meet PA3's judge). The project's bare or outside file-tool rules are
 # dropped (FILE_RULE_RE). Web tools are off: web needs go to the expert's web retriever.
 CODER_ALLOW = ["Edit(/**)"]
 CODER_DENY = ["Agent", "WebFetch", "WebSearch"]
@@ -674,9 +707,7 @@ def append_text(proj, py, pa_json=None, folder=None, alias=None, name=None):
     parts = ['You run on an external model through tools/pa_ext.py, outside Claude Code\'s subscription. '
              'Your Agent tool is off: for a code lookup run "%s" tools/pa_ext.py ask "<question>"; '
              'a code retriever answers in under 40 lines.\n'
-             'Corrections from your expert arrive as messages in this conversation: apply each at your next step.\n'
-             'A command that fails at once with a `bwrap:` line never ran: its sandbox collided with another '
-             'coder\'s. Run it again; that is no reason to stop.'
+             'Corrections from your expert arrive as messages in this conversation: apply each at your next step.'
              % py]
     if os.environ.get("PA_EXT_HELP") != "0":
         parts.append(HELP_TEXT)
@@ -709,9 +740,10 @@ def child_settings(sets, model_id, snippet, perm_hook=None):
     # Claude Code assumes 200k for an unknown model and, with auto-compact off, stops a run at about 177k ("Prompt is
     # too long", 3.3 T10; its window-enforcement flag does not lift that). DeepSeek and GLM take about 1M at the
     # pinned hosts; a model with less ends at its own limit with the API's error.
-    env.update({"CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",
-                "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_MAX_CONTEXT_TOKENS": EXT_WINDOW,
-                "CLAUDE_CODE_MAX_OUTPUT_TOKENS": EXT_MAX_OUTPUT})
+    # 3.36.14: no CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: the key reaches Claude Code only through the config folder's
+    # apiKeyHelper, never the environment its commands inherit.
+    env.update({"CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1", "DISABLE_AUTOUPDATER": "1",
+                "CLAUDE_CODE_MAX_CONTEXT_TOKENS": EXT_WINDOW, "CLAUDE_CODE_MAX_OUTPUT_TOKENS": EXT_MAX_OUTPUT})
     hooks = _dict(snippet.get("hooks"))
     out = {"env": env, "hooks": dict((e, hooks[e]) for e in HOOK_EVENTS if e in hooks)}
     if perm_hook:
@@ -773,7 +805,8 @@ def claude_exe():
 
 def claude_argv(run_dir, agent, model_id, effort, sid, allow, deny, resume=False, dirs=()):
     """The child's argv; 3.30.1: `dirs`, the folders outside the project its tools read (`set --dir`), as
-    working directories."""
+    working directories. 3.36.14: `--permission-mode default`, which the subprocess scrub used to force: Claude Code
+    starts `-p` on another provider, or with telemetry off, in auto mode when no mode is set."""
     extra = []
     for d in dirs:
         extra += ["--add-dir", d]
@@ -781,7 +814,8 @@ def claude_argv(run_dir, agent, model_id, effort, sid, allow, deny, resume=False
                            model_id, "--effort", effort, "--resume" if resume else "--session-id", sid,
                            "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                            "--replay-user-messages", "--settings", os.path.join(run_dir, "settings.json"),
-                           "--setting-sources", "user", "--permission-prompts", "none", "--strict-mcp-config",
+                           "--setting-sources", "user", "--permission-mode", "default", "--permission-prompts", "none",
+                           "--strict-mcp-config",
                            "--allowedTools", ",".join(allow), "--disallowedTools", ",".join(deny)] + extra + [
         "--append-system-prompt-file", os.path.join(run_dir, "append.md")]
 
@@ -839,12 +873,10 @@ def run_clean(proj, rec):
     of any kind (rules, the fixed rules, the judge), no read-guard failure, no nudge, and no note added for it after it
     ended (the expert's check-in found nothing to teach). 3.30.4: what the judge allowed or learned is no friction: a
     learned rule reaches the coders already running at their next call, a note only those that start after it (bfm:
-    every batch's own scratch scripts were learned, so no run could come back clean). 3.30.7: nor is a sandbox
-    (`bwrap:`) failure, two coders' sandboxes colliding, which the coder just runs again (bfm G18: counted, running
-    side by side would put a model back to one at a time by itself). 3.32.9: nor is a read guard's block (a whole
-    read of a big file: the guard serves its outline and the coder reads a range or searches; bfm: 9 of its last 60
-    runs had no other friction), nor a call PA3's judge could not answer (a usage limit, an error); the other
-    guards' blocks (a search from a filesystem root) still are. A record from before 3.32.9 has no `blocked`: its
+    every batch's own scratch scripts were learned, so no run could come back clean). 3.32.9: nor is a read guard's
+    block (a whole read of a big file: the guard serves its outline and the coder reads a range or searches; bfm: 9 of
+    its last 60 runs had no other friction), nor a call PA3's judge could not answer (a usage limit, an error); the
+    other guards' blocks (a search from a filesystem root) still are. A record from before 3.32.9 has no `blocked`: its
     `guard` counts."""
     h = _dict(rec.get("health"))
     if rec.get("status") != "done" or rec.get("report_word") is False or not h:
@@ -1131,11 +1163,11 @@ def _deny_kind(tool, cmd):
 
 
 class Health:
-    """One external coder's friction, for the expert's HEALTH lines (3.30): denied calls by kind, sandbox and
-    read-guard failures, API retries and nudges. Fed the stream's events while it runs, or a transcript's records."""
+    """One external coder's friction, for the expert's HEALTH lines (3.30): denied calls by kind, read-guard
+    failures, API retries and nudges. Fed the stream's events while it runs, or a transcript's records."""
 
     def __init__(self):
-        self.uses, self.denied, self.sandbox, self.guard, self.retries, self.nudges = {}, [], 0, 0, 0, 0
+        self.uses, self.denied, self.guard, self.retries, self.nudges = {}, [], 0, 0, 0
         self.judge = {}     # 3.30.1: ext_rules.tally of the run's decisions.jsonl
         self.blocked = 0    # 3.32.9: the other guards' blocks (a search from a filesystem root, ...): friction
         self.unanswered = set()     # 3.32.9: the calls PA3's judge could not answer (their tool_use ids)
@@ -1159,8 +1191,6 @@ class Health:
                     self.unanswered.add(b.get("tool_use_id"))
                 elif DENY_RE.search(text):
                     self.denied.append((tool, str(inp.get("command") or inp.get("file_path") or "")))
-                elif "bwrap:" in text:
-                    self.sandbox += 1
                 elif READ_GUARD_RE.search(text):
                     self.guard += 1
                 elif "PreToolUse" in text:
@@ -1183,9 +1213,9 @@ class Health:
     def summary(self, denials=None):
         """What the run record keeps for the phase-end review (3.30): denied calls by kind, and the other counts;
         3.30.1: the judge's tally (`judge`), when the hook decided anything."""
-        out = {"denied": dict((k, n) for k, n, _ in self.kinds(denials)), "sandbox": self.sandbox,
-               "guard": self.guard, "blocked": self.blocked, "unanswered": len(self.unanswered),
-               "retries": self.retries, "nudges": self.nudges}
+        out = {"denied": dict((k, n) for k, n, _ in self.kinds(denials)), "guard": self.guard,
+               "blocked": self.blocked, "unanswered": len(self.unanswered), "retries": self.retries,
+               "nudges": self.nudges}
         if self.judge:
             out["judge"] = dict((k, v) for k, v in self.judge.items() if k != "examples")
             if self.judge.get("examples"):
@@ -1214,8 +1244,6 @@ class Health:
                     j.get("network", 0), j.get("outside", 0)))
             out.append("- " + "; ".join(parts) + (" (e.g. %s)" % "; ".join(j["examples"][:2]) if j.get("examples")
                                                  else ""))
-        if self.sandbox:
-            out.append("- sandbox (bwrap) failures %d, each re-run" % self.sandbox)
         if self.guard:
             out.append("- read-guard blocks %d (whole reads of big files)" % self.guard)
         if self.blocked:
@@ -1438,7 +1466,7 @@ class Show:
                 ev.get("attempt") or 1)
             self.facts()
 
-    def finish(self, report, res, leaks):
+    def finish(self, report, res):
         """The report's journal entry; with a mod session, the finish card and ext.json."""
         done, commit = report_status(report)
         # 3.30: `end`, as the router journals an in-house coder's report (its ts, session, agentId and role fields)
@@ -1449,10 +1477,10 @@ class Show:
             return
         request(self.mod, "card", lambda _id: {"text": finish_card(self.proj, self.label, self.name, report, done,
                                                                     commit)})
-        self.cost(res, leaks)
+        self.cost(res)
 
-    def cost(self, res, leaks):
-        """ext.json: runs, tokens and usd (pa.prices rates, never costUSD) by model; the key's usage; leaked ids."""
+    def cost(self, res):
+        """ext.json: runs, tokens and usd (pa.prices rates, never costUSD) by model; the key's usage."""
         from pa import prices
         runs = {}
         for mid, u in _dict(res.get("modelUsage")).items():
@@ -1482,7 +1510,6 @@ class Show:
                 keys[self.config] = {"usage_first": first, "usage": key["usage"],
                                      "limit_remaining": key["limit_remaining"], "at": int(time.time())}
             data["key"] = keys
-            data["leaked"] = list(dict.fromkeys(list(data.get("leaked") or []) + list(leaks)))
             return data
         fsutil.locked_update(os.path.join(self.mod, "ext.json"), fn)
 
@@ -1536,9 +1563,7 @@ def _on_event(state, ev):
     if state.get("show") is not None:
         _quiet(state["show"].event, ev)
     t, sub = ev.get("type"), ev.get("subtype")
-    if t == "system" and sub == "init":
-        state["init_model"] = ev.get("model") if isinstance(ev.get("model"), str) else ""
-    elif t == "system" and sub == "api_retry":
+    if t == "system" and sub == "api_retry":
         err = ev.get("error") or ev.get("message") or ev
         state["retry_error"] = err if isinstance(err, str) else json.dumps(err, ensure_ascii=False)
     elif t == "result":
@@ -1648,11 +1673,11 @@ def drive(proc, run_dir, brief, state, beat):
 
 
 def _new_state():
-    return {"init_model": "", "result": None, "results": 0, "denials": 0, "retry_error": "", "stderr": [],
-            "wake": threading.Event(), "show": None, "leaks": []}
+    return {"result": None, "results": 0, "denials": 0, "retry_error": "", "stderr": [],
+            "wake": threading.Event(), "show": None}
 
 
-def finish(state, rc, label, name, model_id, health=None):
+def finish(state, rc, label, name, health=None):
     """(text to print, has a report): the report, its HEALTH block (3.30, for the expert; `state["report"]` keeps the
     report alone for the journal and the card), the one-line summary."""
     res = state["result"] or {}
@@ -1664,12 +1689,6 @@ def finish(state, rc, label, name, model_id, health=None):
         lines = ["blocked: the external coder ended without a report (exit %s)" % rc]
         lines += [text.strip()] if res.get("is_error") and isinstance(text, str) and text.strip() else []
         lines += [state["retry_error"]] if state["retry_error"] else state["stderr"][-5:]
-    leaks = [k for k in _dict(res.get("modelUsage")) if k != model_id]
-    if state["init_model"].startswith("claude") and state["init_model"] not in leaks:
-        leaks.append(state["init_model"])
-    state["leaks"] = leaks
-    if leaks:
-        lines.insert(1, "LEAK: requests ran on %s" % ", ".join(leaks))
     u = _dict(res.get("usage"))
     tokens = sum(v for v in (u.get(k) for k in ("input_tokens", "cache_read_input_tokens", "output_tokens"))
                  if isinstance(v, int))
@@ -1697,8 +1716,8 @@ def run(target, brief_path, out=print, cwd=None, resume=None):
                 raise Blocked("no earlier run of %s to resume" % resume)
             target, brief_path = "%s/%s" % (old.get("config"), old.get("alias")), old["brief"]
         config, alias, folder, model_id, name = resolve_model(target)
-        if sandbox_missing():
-            raise Blocked(SANDBOX_LINE)
+        if not ensure_key_helper(folder):       # 3.36.14: a config from before moves its key out of env first
+            raise Blocked("no key in %s (run setup-external)" % config)
         proj = find_root(cwd)
         brief = fsutil.read_text(brief_path, None)
         if brief is None:
@@ -1716,6 +1735,8 @@ def run(target, brief_path, out=print, cwd=None, resume=None):
         rec = {"label": label, "config": config, "alias": alias, "model": model_id, "name": name,
                "pid": os.getpid(), "child_sid": sid, "parent_sid": psid, "started": now, "heartbeat": now,
                "status": "running", "brief": _fwd(os.path.abspath(brief_path))}
+        from pa.install import sandbox_leftovers
+        sandbox_leftovers.clean(proj)   # 3.36.14: once no coder runs, what Claude Code's sandbox left before
         claim(proj, rec, lane_limit(pa_json, config))
     except Blocked as e:
         out("blocked: %s" % e)
@@ -1768,9 +1789,9 @@ def run(target, brief_path, out=print, cwd=None, resume=None):
                 pass
         decs = ext_rules.decisions(run_dir)     # 3.30.1: what the judge's hook decided, for HEALTH and the record
         show.health.judge = ext_rules.tally(decs) if decs else {}
-        text, ok = finish(state, rc, label, name, model_id, show.health)
+        text, ok = finish(state, rc, label, name, show.health)
         state["show"] = None
-        _quiet(show.finish, state["report"], state["result"] or {}, state["leaks"])
+        _quiet(show.finish, state["report"], state["result"] or {})
         res = state["result"] or {}   # 3.30: the record keeps what the phase-end review reads
         word = isinstance(res.get("result"), str) and bool(REPORT_RE.match(res["result"]))
         _set(proj, label, ended=int(time.time()), turns=res.get("num_turns") or 0, report_word=word,
@@ -2272,11 +2293,11 @@ def runs(count=False, mark=False, out=print, cwd=None):
                           if j.get(k))
         if j.get("examples"):   # 3.32.22 (#18): the first refusals' reasons
             judged += " (e.g. %s)" % "; ".join(re.sub(r"\s+", " ", str(e)).strip()[:80] for e in j["examples"][:2])
-        out("- %s · %s · %s · %d min%s · denied %d%s · sandbox %s · read guard %s · retries %s%s%s" % (
+        out("- %s · %s · %s · %d min%s · denied %d%s · read guard %s · retries %s%s%s" % (
             r.get("label"), r.get("name") or r.get("model"), r.get("status"), mins,
             " · %s turns" % r["turns"] if r.get("turns") else "", sum(denied.values()),
             " (%s)" % ", ".join("%s %d" % kv for kv in list(denied.items())[:6]) if denied else "",
-            h.get("sandbox", "?"), h.get("guard", "?"), h.get("retries", "?"), judged,
+            h.get("guard", "?"), h.get("retries", "?"), judged,
             " · clean" if run_clean(proj, r) else ""))
     pa_json = _dict(fsutil.read_json(os.path.join(proj, ".claude", "pa.json")))
     ext = _dict(pa_json.get("external"))

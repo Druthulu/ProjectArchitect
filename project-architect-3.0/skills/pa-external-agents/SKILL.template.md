@@ -47,8 +47,8 @@ What differs:
 4. The setup's result reaches you at the developer's next message. Explain a failure from the table below. On a
    success, run `{{PY}} tools/pa_ext.py check` and show its lines, then go on to the project's settings.
 
-The key lives only in `~/.claude/pa3-ext/<config>/settings.json` on that machine. A project that runs in WSL needs
-the setup run in WSL too.
+The key lives only in `~/.claude/pa3-ext/<config>/key` on that machine; Claude Code reads it through the folder's
+`apiKeyHelper`, so no command a coder runs sees it. A project that runs in WSL needs the setup run in WSL too.
 
 ## The project's settings (yours to write, from the conversation)
 Ask the developer per config and per model what each is for, then write exactly that with `{{PY}} tools/pa_ext.py set`:
@@ -90,8 +90,8 @@ early, and bfm's coders needed its disassembler. PA3 heals it without waiting fo
    never judged again; a refusal is remembered too. `{{PY}} tools/pa_ext.py runs` lists what it learned; `set --forget
    <rule>` drops one.
 3. **Learning mode.** A model new to the project runs one coder at a time there until a run comes back clean: no
-   denial, no read-guard failure, a proper report, no note added after it (what the judge allowed or learned, and a
-   sandbox collision between coders, don't count). Then it gets the project's lanes; a run that meets friction later
+   denial, no read-guard failure, a proper report, no note added after it (what the judge allowed or learned doesn't
+   count). Then it gets the project's lanes; a run that meets friction later
    puts it back to one at a time. A project with one lane sees no change.
 4. **The check-in after each coder.** A finished external coder's report ends with `HEALTH` lines when it met friction
    (`{{PY}} tools/pa_ext.py health <label>` prints them for any run). The task's expert reads them at once, corrects the
@@ -112,8 +112,7 @@ early, and bfm's coders needed its disassembler. PA3 heals it without waiting fo
    `--drop-note 2`, `--forget <rule>`, `--lanes …`), asked and applied the same way.
 
 ## Costs and safety
-- The launcher pins every model setting to the chosen model, and each run reports any other model it saw (`LEAK:` on
-  the report and in red on the statusline).
+- The launcher pins every model setting to the chosen model.
 - Claude Code's own cost figure for these models is meaningless; the ledger prices them from its own rows.
 - OpenRouter's key figures lag a few minutes.
 
@@ -126,10 +125,9 @@ early, and bfm's coders needed its disassembler. PA3 heals it without waiting fo
 | `404` model not found | a wrong model id | copy the id from the model's OpenRouter page (`vendor/model`) |
 | `429` or "Provider returned error" | the host is busy; Claude Code retried and gave up | pin a steadier host in the guardrail; the expert escalates the task meanwhile |
 | `connection failed` | no network, or the local server is not running | start it; `check` again |
-| `need bubblewrap and socat`, `bubblewrap is required` or `socat not installed` | Linux or WSL: the coder's commands run in Claude Code's sandbox, which keeps the key out, and it needs both | the developer runs `sudo apt-get install -y bubblewrap socat` in a terminal; `check` again |
+| `blocked: no key in <config>` | the config folder holds no key | the developer runs the setup again for that config |
 | `blocked: … without a report` | the run died (host errors, a crash) | the expert escalates; the error is in the report |
 | `blocked: the <config> lane is full` | that many runs are already going | wait for one to finish, or raise `--lanes` |
 | `blocked: learning mode: …` | the model is new to the project and runs one coder at a time until a run comes back clean | the expert starts it when the running coder reports; nothing to do |
 | `Refused by PA3: no network …` or `… is outside this project` | the judge's fixed rules | none: web needs go to the expert; a folder the tools must read is `set --dir` on the developer's word |
-| `LEAK: requests ran on <id>` | a request named another model | stop external runs and tell the developer; check the key's activity at openrouter.ai |
 | a command refused by PA3's judge | the judge found it against PA3's policy | the expert finds another route; `runs` lists what it refused, and `set --forget <key>` lets it be judged again |

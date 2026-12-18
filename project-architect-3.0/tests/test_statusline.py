@@ -3553,8 +3553,7 @@ class ExternalLineTest(LedgerCase):
     EXT = {"runs": 2, "tokens": 2100000, "usd": 0.04,
            "models": {"deepseek/deepseek-v4": {"tokens": 2100000, "usd": 0.04}},
            "key": {"openrouter-deepseek": {"usage_first": 0.0, "usage": 0.03,
-                                           "limit_remaining": 49.97, "at": 1}},
-           "leaked": []}
+                                           "limit_remaining": 49.97, "at": 1}}}
 
     def ext(self, doc):
         write_json(os.path.join(self.project, ".run", "mod", self.sid, "ext.json"), doc)
@@ -3594,12 +3593,11 @@ class ExternalLineTest(LedgerCase):
         self.ext(dict(self.EXT, key=key))
         self.assertEqual(self.external(), ["External · 2.1M tokens · $0.040 spent · no cap"])
 
-    def test_leak_in_the_alert_color(self):
+    def test_an_older_files_leaked_ids_show_nothing(self):
+        """3.36.14: the leak check is gone; a session file written before still holds `leaked`."""
         self.make_project()
         self.ext(dict(self.EXT, leaked=["a1b2"]))
-        self.assertTrue(self.external()[0].endswith(" · LEAK: a1b2"))
-        colored = statusline.render(self.payload, config.defaults())
-        self.assertIn(statusline.BOLD_RED + "LEAK: a1b2" + statusline.RESET, colored)
+        self.assertEqual(self.external(), ["External · 2.1M tokens · $0.040 spent · $49.97 left"])
 
     def test_line_cap_and_ungoverned(self):
         self.ext(self.EXT)

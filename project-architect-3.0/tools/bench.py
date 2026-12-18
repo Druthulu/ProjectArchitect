@@ -10,7 +10,7 @@
       --external (3.3 T10b): attempts run pa_ext's headless child on the external model (pa_ext.resolve_model; an
       unknown target: 'blocked: <text>', exit 2): run dir <clone>.ext/ (agents.json, settings.json), CLAUDE_CONFIG_DIR
       = the config folder (transcripts there), explicit --allowedTools (BASE_ALLOW + the task settings' allow), no
-      window use; cost_usd from pa.prices over modelUsage; a modelUsage id other than the model is a LEAK note.
+      window use; cost_usd from pa.prices over modelUsage.
       --hooks-on (3.27 T6, I28): hooks fire (no PA_HOOKS_OFF), each clone gets .claude/pa.json {"toast": false}, and
       the child's PA_LEDGER_DIR is <work>/_ledger, whose config.json is the machine config's user layer; --read-guards
       off sets guard.whole_read_chars 10**9 and guard.reread_deny false there (the machine config is never written).
@@ -519,10 +519,12 @@ def _consequence(ctx, task, brief, sfx=""):
 
 def _ext_cmd(ctx, meta, clone, settings, label):
     """3.3 T10b: (argv, env) of an external attempt, pa_ext's headless child: run dir <clone>.ext/ (outside the clone)
-    with agents.json (the ladder-rendered agent) and settings.json (model pins, SCRUB, the four flags; no hooks).
-    No --permission-mode: SCRUB forces the default mode, so allow = BASE_ALLOW + the task settings' allow."""
+    with agents.json (the ladder-rendered agent) and settings.json (model pins, the four flags; no hooks).
+    `--permission-mode default` (3.36.14, as pa_ext's coders), so allow = BASE_ALLOW + the task settings' allow; the
+    config folder reads its key through apiKeyHelper (pa_ext.ensure_key_helper moves an older config's key there)."""
     import pa_ext
     target, folder, model_id = ctx["ext"]
+    pa_ext.ensure_key_helper(folder)
     run_dir = clone.with_name(clone.name + ".ext")
     run_dir.mkdir(parents=True, exist_ok=True)
     name, desc, tools, effort, prompt = pa_ext.parse_agent(str(meta["path"]))
@@ -536,7 +538,8 @@ def _ext_cmd(ctx, meta, clone, settings, label):
     deny = list(dict.fromkeys(["Agent"] + list(perms.get("deny") or [])))
     cmd = [ctx["claude"], "-p", "--agent", name, "--agents", str(agents_json), "--model", model_id,
            "--effort", meta.get("effort") or effort, "--session-id", str(uuid.uuid4()), "--output-format", "json",
-           "--settings", str(settings_json), "--setting-sources", "user", "--permission-prompts", "none",
+           "--settings", str(settings_json), "--setting-sources", "user", "--permission-mode", "default",
+           "--permission-prompts", "none",
            "--strict-mcp-config", "--allowedTools", ",".join(allow), "--disallowedTools", ",".join(deny)]
     if ctx.get("ext_help"):   # the A/B's arm with pa_ext's coder help appended
         help_md = run_dir / "append.md"
@@ -606,10 +609,6 @@ def run_task(ctx, arm, task, meta, attempt=1, repeat=1):
     if ext:   # 3.3 T10b: cash at pa.prices rates (as pa_ext Show.cost); total_cost_usd means nothing for these models
         prices = _pa().prices
         rec["cost_usd"] = sum(prices.cost_of(u or {}, mid, ttl_default="5m", ctx=0)[0] for mid, u in mu.items())
-        leak = sorted(k for k in mu if k != ext[2])
-        if leak:
-            rec["leak"] = leak
-            notes.append(f"LEAK: requests ran on {', '.join(leak)}")
     transcript, turns = _transcript_turns(rec["session_id"], ext[1] if ext else None)
     if turns is not None:
         rec.update(turns=turns, turns_source="transcript")
@@ -924,7 +923,7 @@ def cmd_run(args):
         entry["w5h_after"] = state["pct"]
         entry["tasks"] = [done.get((t["id"], i)) or _unrun(t, i) for t in tasks for i in range(1, k + 1)]
         models = [t.pop("model") for t in entry["tasks"] if t.get("model")]
-        if models and not ext:   # an external arm's model is its model id (a leak is in each record)
+        if models and not ext:   # an external arm's model is its model id
             entry["model"] = max(sorted(set(models)), key=models.count)
     for a in doc["arms"]:
         for t in a["tasks"]:
