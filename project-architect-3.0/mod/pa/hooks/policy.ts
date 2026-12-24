@@ -233,6 +233,49 @@ export function partnerStatus(listed: string | undefined, lastTurnAt: number, tu
   return listed ?? (lastTurnAt > 0 ? 'completed' : undefined)
 }
 
+/** 3.37.3: what a run's status file (`pa_guard.py`, `<log>.guard.json`) says for the handover. 3.37.4: `leastS`, how long the
+ * count at work still needs while the outermost one is 0: no time left is known then, but the run can't end before that. */
+export type GuardRun = { log: string; state: string; etaS: number | null; paced: boolean; leastS: number | null; progress: string }
+
+/** A guard status file's run; null for a missing or broken one, and (3.37.4) for a guard from before 3.37.3: it has no process
+ * of its own (`guard_pid`), so its run can't change hands. Its coder is pinged on, as beside any plain shell. */
+export function guardRunOf(text: string | null): GuardRun | null {
+  try {
+    const d = JSON.parse(text ?? '') as Record<string, unknown> | null
+    if (d === null || typeof d['log'] !== 'string' || d['log'] === '' || typeof d['state'] !== 'string' || typeof d['guard_pid'] !== 'number') return null
+    const p = d['progress'] as { text?: unknown } | null | undefined
+    return {
+      log: d['log'], state: d['state'], etaS: typeof d['eta_s'] === 'number' ? d['eta_s'] : null, paced: d['eta_basis'] === 'progress',
+      leastS: typeof d['least_s'] === 'number' ? d['least_s'] : null,
+      progress: typeof p?.text === 'string' ? p.text : '',
+    }
+  } catch {
+    return null
+  }
+}
+
+/** A coder's pings land this far apart (PING_AFTER_5M_MS and the 30 s tick). */
+export const PING_GAP_MS = 270_000
+/** The pings before a run's own pace decides a handover: about a quarter of an hour of real progress. */
+export const HANDOVER_AFTER = 3
+
+/**
+ * 3.37.3 (developer 2026-12-23: no coder is ever woken cold by a long run): whether a coder due for its next ping hands its
+ * runs over instead. `pace`: after HANDOVER_AFTER pings, a run's own progress says it outlasts the pings left (3.37.4: or the
+ * count at work alone does, `leastS`; when it fits, nothing is decided and the next ping looks again). `last`: this is
+ * the last ping and no pace says the run ends within it. '' : ping on. Only guarded runs change hands: one plain shell among
+ * them (null) would wake the coder all the same. An estimate alone decides nothing (bfm: 4 of 25 runs estimated over 2.6 h ran
+ * over 1.9 h).
+ */
+export function handoverDue(runs: readonly (GuardRun | null)[], pings: number, count: number): '' | 'pace' | 'last' {
+  const live = runs.filter(r => r === null || r.state === 'running')
+  if (live.length === 0 || live.some(r => r === null)) return ''
+  const left = (r: GuardRun | null): number | null => (r !== null && r.paced && r.etaS !== null ? r.etaS * 1000 : null)
+  const warm = (count - pings) * PING_GAP_MS
+  if (pings >= HANDOVER_AFTER && live.some(r => (left(r) ?? (r?.leastS ?? 0) * 1000) > warm)) return 'pace'
+  return pings >= count - 1 && !live.every(r => (left(r) ?? Infinity) <= PING_GAP_MS) ? 'last' : ''
+}
+
 /**
  * Whether to ping now, when the ping is due (`at`), and the rule that decided (`why`): an idle agent is pinged just
  * before its cache lapses while its stretch has pings left (pingCount, by role); never a cold one.

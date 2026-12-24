@@ -181,6 +181,8 @@ class NormalizeModelTest(unittest.TestCase):
         self.assertEqual(prices.model_key("claude-sonnet-4-6"), "sonnet-4-6")
         self.assertEqual(prices.model_key("claude-opus-4-6"), "opus-4-6")
         self.assertEqual(prices.model_key("claude-opus-5-5"), "opus-5-5")
+        self.assertEqual(prices.model_key("claude-opus-5-6[1m]"), "opus-5-6")       # 3.37.0: was "opus-5"
+        self.assertEqual(prices.model_key("claude-sonnet-5-6[1m]"), "sonnet-5-6")   # 3.37.0: was "sonnet-5"
         self.assertEqual(prices.model_key("claude-opus-5[1m]"), "opus-5")
         self.assertEqual(prices.model_key("claude-haiku-4-5-20251001"), "haiku-4-5")
         self.assertIsNone(prices.model_key("llama-3"))
@@ -189,6 +191,8 @@ class NormalizeModelTest(unittest.TestCase):
         want = {
             "claude-opus-4-6": (5, 6.25, 10, 0.50, 25, "old"),
             "claude-opus-5-5": (4, 5.00, 8, 0.20, 20, "new"),
+            "claude-opus-5-6": (4, 5.00, 8, 0.20, 20, "new"),
+            "claude-sonnet-5-6": (2, 2.50, 4, 0.10, 10, "new"),
             "claude-opus-5": (5, 6.25, 10, 0.50, 25, "new"),
             "claude-sonnet-5-5": (2, 2.50, 4, 0.10, 10, "new"),
             "claude-haiku-5-5": (0.10, 0.125, 0.20, 0.01, 0.50, "new"),

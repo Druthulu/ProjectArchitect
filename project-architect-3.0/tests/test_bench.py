@@ -78,7 +78,7 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": bool(os.en
                   "permission_denials": denials,
                   "usage": {"input_tokens": 10, "output_tokens": 20, "cache_read_input_tokens": 30,
                             "cache_creation_input_tokens": 40},
-                  "modelUsage": json.loads(os.environ.get("FAKE_MU") or '{"claude-opus-5-5": {"costUSD": 0.05}}')}))
+                  "modelUsage": json.loads(os.environ.get("FAKE_MU") or '{"claude-opus-5-6": {"costUSD": 0.05}}')}))
 '''
 
 
@@ -157,10 +157,10 @@ class BenchRun(unittest.TestCase):
         self.assertTrue(all(t["passed"] for t in coder["tasks"]), [t["detail"] for t in coder["tasks"]])
         t = coder["tasks"][0]
         self.assertEqual((t["turns"], t["turns_source"], t["cache_write"]), (2, "transcript", 40))
-        self.assertEqual((coder["model"], coder["effort"], coder["w5h_before"]), ("claude-opus-5-5", "medium", 10.0))
+        self.assertEqual((coder["model"], coder["effort"], coder["w5h_before"]), ("claude-opus-5-6", "medium", 10.0))
         self.assertEqual(doc["claude_code"], "2.1.282")
-        self.assertEqual(doc["harness_version"], "3.36.16")        # I11: the package VERSION
-        self.assertIn("coder pa-coder claude-opus-5-5/medium pass 4/4", text)   # 3.25 T6a: was coder-opus55
+        self.assertEqual(doc["harness_version"], "3.37.4")        # I11: the package VERSION
+        self.assertIn("coder pa-coder claude-opus-5-6/medium pass 4/4", text)   # 3.25 T6a: was coder-opus55
         readme = (SCRATCH / "README.md").read_text(encoding="utf-8")
         self.assertIn("| canary | max20 | coder | pa-coder |", readme)   # 3.10.6 T6: preset column
         self.assertEqual(doc["preset"], "max20")
@@ -225,7 +225,7 @@ class BenchRun(unittest.TestCase):
                 self.assertEqual(argv[argv.index("--effort") + 1], pins["effortLevel"])
                 (arm,) = self.doc()["arms"]
                 self.assertEqual(arm["effort"], pins["effortLevel"])
-        self.assertEqual(dict(project.mod_pins("pro"))["model"], "claude-sonnet-5-5[1m]")
+        self.assertEqual(dict(project.mod_pins("pro"))["model"], "claude-sonnet-5-6[1m]")
 
     def test_hooks_on_read_guards_off(self):
         """3.27 T6 (I28): --hooks-on leaves hooks on in governed clones; --read-guards off writes the guard switches
@@ -259,7 +259,7 @@ class BenchRun(unittest.TestCase):
         self.assertEqual((arm["role"], arm["effort"]), ("expert", "low"))    # 3.27 T11: Pro's expert row
         self.assertFalse(any("!= file" in t["detail"] for t in arm["tasks"]), arm["tasks"][0]["detail"])
         copy = next((SCRATCH / "work").glob("*/_agents/pa-expert.md")).read_text(encoding="utf-8")
-        self.assertIn("model: claude-opus-5-5[1m]\n", copy)
+        self.assertIn("model: claude-opus-5-6[1m]\n", copy)
         tid = arm["tasks"][0]["id"]
         clone = next((SCRATCH / "work").glob(f"*/expert/{tid}/.claude/agents/pa-expert.md"))
         self.assertEqual(clone.read_text(encoding="utf-8"), copy)

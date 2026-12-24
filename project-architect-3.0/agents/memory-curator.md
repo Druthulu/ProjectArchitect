@@ -1,9 +1,9 @@
 ---
 name: memory-curator
 role: curator
-version: 3.32.12
+version: 3.37.13
 description: Curates memories, cookbook and rules at every generation start, and runs the PA3 intake once per project: sorts its memories on a first run, writes the card's living docs and the pre-PA3 state page. Demotes generation-state, keeps cross-generation facts. Returns a proposal or a recap.
-model: claude-opus-5-5[1m]
+model: claude-opus-5-6[1m]
 effort: medium
 omitClaudeMd: true
 tools: Read, Write, Grep, Glob, Bash

@@ -32,7 +32,7 @@ function world(on: On, files: Record<string, string>, env: Record<string, string
   mock.env(on, env)
   on('session.root', async () => ({ value: ROOT }))
   on('session.id', async () => ({ value: w.sid.now }))
-  on('session.version', async () => ({ value: { version: '2.1.293', base: '2.1.293' } }))
+  on('session.version', async () => ({ value: { version: '2.1.355', base: '2.1.355' } }))
   on('fs.read', async ($, e) => {
     w.reads.push(norm(e.path))
     const t = w.files.get(norm(e.path))
@@ -517,7 +517,7 @@ describe('router route', () => {
   test('3.33.3: a coder of an expert its task replaced reports to the task\'s current expert, never the old', async ($, on) => {
     const clock = mock.clock(on, { now: 1_000 })
     const prior = JSON.stringify({ v: 1, gen: 1, sid: 'S1', partner: { agentId: 'P1' } })
-    const task = { id: 'T22', title: 'typing', agent: 'pa-expert', coder: 'opus55', effort: 'high', attempt: 5, kind: 'relaunch',
+    const task = { id: 'T22', title: 'typing', agent: 'pa-expert', coder: 'opus55', attempt: 5, kind: 'relaunch',
       agentId: 'E5', formerIds: ['E3'], startSha: 'abc', spawnedAt: 500, lastCompleteAt: 0, contract: null }
     const w = world(on, { [`${ROOT}/.claude/pa.json`]: ON, [`${BASE}/S1/state.json`]: prior,
       [`${BASE}/loop.json`]: JSON.stringify({ v: 1, ownerSid: 'S1', heartbeatAt: 1_000, state: 'running', holds: [], task }) }, {})
@@ -582,7 +582,7 @@ describe('router route', () => {
     expect(await step('T2', pointer)).toBe(SENT)
     const ping = handback('P1', '.')
     await $.prompt.submit({ text: ping, origin: { kind: 'peer' }, wait: false })
-    expect(await step('T3', ping)).toBe(SENT)
+    expect(await step('T3', ping)).toBe(SENT) // a `.` with no ping before it
     await $.turn.complete({ turnId: 'A2', agentId: 'P1', answer: '.', durationMs: 1, isAborted: false, reason: 'answer', usage: USAGE })
     await clock.advance(7_000)
     expect(n.submits).toEqual([])
@@ -1586,7 +1586,7 @@ describe('router journal, rotation, warming, toast', () => {
     const [qp, qt] = entryFile('2026-10-14', '090000-001r-dev-msg.md', '2026-10-14T09:00:00.000Z', 'Live question')
     const [ap, at] = entryFile('2026-10-14', '090010-002r-claude-answer.md', '2026-10-14T09:00:10.000Z', 'Live answer')
     const loop = JSON.stringify({ v: 1, state: 'boundary', holds: ['review'],
-      task: { id: 'T3', title: 'add flag', agent: 'expert-opus55', coder: 'opus55', effort: 'medium', attempt: 2, kind: 'task',
+      task: { id: 'T3', title: 'add flag', agent: 'expert-opus55', coder: 'opus55', attempt: 2, kind: 'task',
         agentId: 'E1', startSha: 'a', spawnedAt: 1, lastCompleteAt: 0, contract: null } })
     world(on, {
       [`${ROOT}/.claude/pa.json`]: ON.replace(/}$/, ',"python":"py"}'), [qp]: qt, [ap]: at, [`${JDIR}/2026-10-13.md`]: rolledDay('2026-10-13', [r1, r2, r3]),
@@ -1996,7 +1996,7 @@ const warmA = (w: World, id: string): WarmA | undefined =>
   (JSON.parse(w.files.get(`${BASE}/S1/state.json`) ?? '{}') as { warmAgents?: Record<string, WarmA> }).warmAgents?.[id]
 const loopFile = (task: Record<string, unknown>, holds: string[] = []): string =>
   JSON.stringify({ v: 1, ownerSid: 'S1', heartbeatAt: OCT, state: 'running', holds, task: {
-    id: 'T1', title: 't', agent: 'expert-opus55', coder: 'opus55', effort: 'medium', attempt: 1, kind: 'task', agentId: 'E1',
+    id: 'T1', title: 't', agent: 'expert-opus55', coder: 'opus55', attempt: 1, kind: 'task', agentId: 'E1',
     startSha: 'abc', spawnedAt: OCT - 60 * 60_000, lastCompleteAt: OCT - 56 * 60_000, contract: null, ...task,
   } })
 const RATES = { input: 5e-6, write_5m: 6.25e-6, write_1h: 10e-6, read: 0.5e-6, output: 25e-6 }
@@ -2196,6 +2196,77 @@ describe('router warms the loop expert\'s coders (3.28.8)', () => {
     expect(toC1(n)).toBe(1) // OCT+4 min: due 4 min after the ping
     await clock.advance(2 * 60_000)
     expect(toC1(n)).toBe(2)
+  })
+
+  const GUARD = { USERPROFILE: 'H' }
+  const guardFile = (x: Record<string, unknown>): string => JSON.stringify({ log: '/p/b194.log', state: 'running', guard_pid: 7, eta_s: null, eta_basis: 'estimate', progress: null, ...x })
+  /** 3.37.3: the coder waits on a guarded run, `pings` already spent. */
+  const handWorld = (on: On, pings: number, guard: Record<string, unknown>, shell: Record<string, unknown> = { guard: '.run/b194.log.guard.json' }): World => world(on, {
+    [`${ROOT}/.claude/pa.json`]: PY,
+    [`${ROOT}/.claude/agents/pa-coder.md`]: '---\nname: pa-coder\nexperimental:\n  cacheTtl: 5m\n---\nbody\n',
+    [`${ROOT}/.run/b194.log.guard.json`]: guardFile(guard),
+    ['/tmp/q1.output']: `pa_guard: status ${ROOT}/.run/b194.log.guard.json\n`,
+    [`${BASE}/S1/state.json`]: JSON.stringify({ v: 1, gen: 1, sid: 'S1', partner: null, warmAgents: { C1: {
+      role: 'pa-coder', lastPingAt: OCT - 4 * 60_000, pingInFlight: false, waitKind: 'shell', waitStart: OCT - pings * 270_000, waitUsd: 0, waitPings: pings,
+      waitCount: 33, pings, pingUsd: 0, avoidedUsd: 0 } } }),
+    [`${BASE}/loop.json`]: loopFile({ childBusy: true, lastCompleteAt: OCT - 60_000 }),
+    [`${BASE}/S1/agents/E1.json`]: JSON.stringify({ model: 'claude-opus-5-5', effort: 'medium', ctx: 80_000, at: OCT - 60_000 }),
+    [`${BASE}/S1/agents/C1.json`]: JSON.stringify({ model: 'claude-opus-5-5', effort: 'medium', ctx: 110_000, at: OCT - 4 * 60_000, type: 'pa-coder' }),
+    [`${BASE}/S1/shells.json`]: JSON.stringify({ C1: [{ id: 'b1', name: 'batch2.sh', at: OCT - 4 * 60_000, type: 'pa-coder', ...shell }] }),
+  }, GUARD)
+  for (const [label, pings, guard, shell, want] of [
+    ['its pace outlasts the pings left', 5, { eta_s: 5 * 3600, eta_basis: 'progress', progress: { text: 'keys 41/566' } }, undefined, 'it needs about 5.0 h more'],
+    ['the status file named by the shell\'s output', 5, { eta_s: 5 * 3600, eta_basis: 'progress' }, { out: '/tmp/q1.output' }, 'it needs about 5.0 h more'],
+    ['3.37.4: the count at work alone outlasts them', 5, { eta_basis: null, least_s: 3 * 3600, progress: { text: 'plans 9/374' } }, undefined, 'it needs at least about 3.0 h more'],
+    ['3.37.4: the count at work fits', 5, { eta_basis: null, least_s: 6741, progress: { text: 'plans 53/374' } }, undefined, '.'],
+    ['3.37.4: a guard from before 3.37.3, its run can\'t change hands', 32, { guard_pid: undefined, eta_s: 5 * 3600, eta_basis: 'progress' }, undefined, '.'],
+    ['the last ping, no progress known', 32, {}, undefined, 'it has run as long as your cache is kept warm'],
+    ['a pace within the pings left', 5, { eta_s: 1800, eta_basis: 'progress' }, undefined, '.'],
+    ['a long estimate alone', 5, { eta_s: 20 * 3600 }, undefined, '.'],
+    ['a plain shell at its last ping', 32, {}, {}, '.'],
+  ] as const) {
+    test(`3.37.3, ${label}: ${want === '.' ? 'a ping' : 'the coder is told to hand its run over'}`, async ($, on) => {
+      const clock = mock.clock(on, { now: OCT })
+      const w = handWorld(on, pings, guard, shell)
+      const n = net(on)
+      n.list = [{ id: 'E1', status: 'waiting' }, { id: 'C1', status: 'waiting', parentId: 'E1' }]
+      n.run = argv => (argv.includes('prices') ? { exitCode: 0, stdout: PRICES, stderr: '' } : { exitCode: 0, stdout: '{}', stderr: '' })
+      await $.session.start(ISTART)
+      await clock.advance(60_000)
+      const got = n.sends.filter(s => s.to === 'C1').map(s => s.text)
+      expect(got.length).toBe(1)
+      if (want === '.') {
+        expect(got[0]).toBe('.')
+        return
+      }
+      expect(got[0]).toContain(want)
+      expect(got[0]).toContain('`py tools/pa_guard.py --release /p/b194.log`')
+      expect(got[0]).toContain('hand back `handoff`')
+      expect(warmA(w, 'C1')?.pingInFlight).toBe(false) // a real turn: its end starts the count over
+      expect(entries(w, 'mod-decision').map(p => w.files.get(p) ?? '').join('')).toContain("T1's coder C1 hands its run over to the expert")
+      await clock.advance(60_000)
+      expect(n.sends.filter(s => s.to === 'C1').length).toBe(1) // told once
+    })
+  }
+
+  test('3.37.3: the turn a ping\'s answer starts says ‹warmer ping›; the same notice long after says ‹sent›', async ($, on) => {
+    const clock = mock.clock(on, { now: OCT })
+    coderWorld(on, { shell: true, type: 'pa-coder' })
+    const n = net(on)
+    n.list = [{ id: 'E1', status: 'waiting' }, { id: 'C1', status: 'waiting', parentId: 'E1' }]
+    n.run = argv => (argv.includes('prices') ? { exitCode: 0, stdout: PRICES, stderr: '' } : { exitCode: 0, stdout: '{}', stderr: '' })
+    await $.session.start(ISTART)
+    await clock.advance(60_000)
+    expect(toC1(n)).toBe(1)
+    await $.turn.complete({ turnId: 'K1', agentId: 'C1', answer: '.', durationMs: 1, isAborted: false, reason: 'answer', usage: USAGE })
+    const note = '<task-notification>\n<task-id>C1</task-id>\n<result>This agent has not reported yet: it is waiting on its own background work</result>\n</task-notification>'
+    const says = async (turnId: string): Promise<string> => {
+      await $.turn.start({ text: note, turnId })
+      return (await drain($.turn.step({ turnId, index: 0, model: 'opus', messageCount: 1 }))).result.answer
+    }
+    expect(await says('T1')).toBe('‹warmer ping›')
+    await clock.advance(3 * 60_000)
+    expect(await says('T2')).toBe(SENT)
   })
 
   for (const [label, shell, type] of [['no live shell', false, 'pa-coder'], ['a 1-hour child', true, 'retriever-code']] as const) {
@@ -3054,7 +3125,7 @@ describe('health records (3.24 T6)', () => {
     const w = world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {})
     await $.session.start(START)
     const hb = rec(w, 'heartbeat.json') ?? {}
-    expect({ ...hb, version: typeof hb['version'] }).toEqual({ sid: 'S1', version: 'string', engine: '2.1.293', at: 3, plugin: 'pa' })
+    expect({ ...hb, version: typeof hb['version'] }).toEqual({ sid: 'S1', version: 'string', engine: '2.1.355', at: 3, plugin: 'pa' })
     expect(rec(w, 'error.json')).toBe(null)
   })
   test('inert: no heartbeat', async ($, on) => {

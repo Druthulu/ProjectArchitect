@@ -272,8 +272,8 @@ class TestPlanEdit(ToolCase):
                          "## Tasks\n- T1 | title: x | done-when: y\n\n## Changes\n")
         self.ok(self.tool("plan_edit.py", "lint"), "OK")
         j = json.loads(self.ok(self.tool("plan_edit.py", "show", "--task", "T1", "--json")))
-        self.assertEqual((j["status"], j["agent"], j["coder"], j["effort"]),
-                         ("queued", "pa-expert", None, "medium"))   # 3.3 T6: coder was "opus55"; 3.25 T6a: was expert-opus55
+        self.assertEqual((j["status"], j["agent"], j["coder"]),
+                         ("queued", "pa-expert", None))   # 3.3 T6: coder was "opus55"; 3.25 T6a: was expert-opus55
         self.assertEqual((j["files"], j["verify"], j["deps"]), ([], None, []))
         self.ok(self.tool("plan_edit.py", "set-status", "T1", "next"), "T1: queued -> next")
         self.assertIn("- T1 | next | title: x | done-when: y\n", read(self.plan))
@@ -384,17 +384,18 @@ class TestPlanEdit(ToolCase):
                       "done", "--coder", "sonnet", "--by", "planner")
         self.assertEqual(p.returncode, 1, p.out)
         self.assertEqual(p.out.strip().splitlines(),
-                         ["refused: coder 'sonnet' is retired: use opus55, in-house, none or <config>/<alias>"])
+                         ["refused: coder 'sonnet' is retired: use in-house, none or <config>/<alias>"])
         self.assertEqual(read(self.plan), before)
         out = self.ok(self.tool("plan_edit.py", "add-task", "--after", "T1",
                                 "--title", "mask docs", "--done-when",
                                 "docs/ops/masks.md exists", "--coder", "opus55",
-                                "--effort", "high", "--by", "planner"))
+                                "--by", "planner"))
         self.assertIn("T6 added (status queued)", out)
         text = read(self.plan).split("\n")
         idx = [i for i, x in enumerate(text) if x.startswith("- T6 |")][0]
         self.assertTrue(text[idx - 1].startswith("- T1 |"), text[idx - 1])
-        self.assertIn("| pa-expert |", text[idx])     # 3.25 T6a: was expert-fable for effort: high
+        self.assertIn("| pa-expert |", text[idx])
+        self.assertNotIn("effort", text[idx])         # 3.37.0
         self.assertIn("coder: opus55", text[idx])   # was --coder sonnet (retired 3.9.5 T9)
         self.assertIn("coder: sonnet", read(self.plan))   # the fixture's legacy T2 line
         self.ok(self.tool("plan_edit.py", "lint"))        # lint still accepts it
@@ -432,31 +433,65 @@ class TestPlanEdit(ToolCase):
         conf["preset"] = preset
         write(pa, json.dumps(conf, indent=1) + "\n")
 
-    def test_every_preset_takes_effort_high(self):
-        # 3.25 T6a: every tier has a pa-expert@high row; the 3.10.6 T4 refusal on max5 and pro left
-        p0 = self.tool("plan_edit.py", "lint", PLAN_FIXTURE)
+    def test_no_effort_option(self):
+        # 3.37.0: a task cannot ask for a level (was: every preset takes `--effort high`)
         before = read(self.plan)
-        for preset in ("max20", "max5", "pro"):
-            self._set_preset(preset)
-            p1 = self.tool("plan_edit.py", "lint", PLAN_FIXTURE)
-            self.assertEqual((p1.returncode, p1.out), (0, p0.out), preset)
-            self.ok(self.tool("plan_edit.py", "add-task", "--title", "t", "--done-when", "d",
-                              "--effort", "high", "--by", "planner"), "T6 added")
-            self.assertIn("- T6 | queued | pa-expert | coder: opus55 | effort: high |", read(self.plan))
-            self.ok(self.tool("plan_edit.py", "reopen", "T1", "--title", "t", "--done-when", "d",
-                              "--effort", "high", "--by", "router"), "T1.1 created")
-            write(self.plan, before)
+        for args in (("add-task",), ("reopen", "T1")):
+            p = self.tool("plan_edit.py", *args, "--title", "t", "--done-when", "d", "--effort", "high")
+            self.assertEqual(p.returncode, 2, p.out)
+        self.assertEqual(read(self.plan), before)
+        self.assertNotIn("effort", self.ok(self.tool("plan_edit.py", "grammar")))
 
-    def test_old_expert_fable_line_reads_as_pa_expert_high(self):
-        # 3.25 T6a: an old agent name reads as pa-expert; expert-fable with no effort: reads as effort: high
+    def test_old_plan_with_effort_still_reads(self):
+        # 3.25 T6a: an old agent name reads as pa-expert; 3.37.0: a level reads without an error and without effect
         write(self.plan, "# Phase 9 -- old\nMilestone: it works.\n\n## Triage\n- (none)\n\n"
-                         "## Tasks\n- T1 | next | expert-fable | title: x | done-when: y\n"
+                         "## Tasks\n- T1 | next | expert-fable | title: x | effort: xhigh | done-when: y\n"
                          "- T2 | queued | expert-opus55 | title: x | done-when: y\n\n## Changes\n")
         j = json.loads(self.ok(self.tool("plan_edit.py", "show", "--task", "T1", "--json")))
-        self.assertEqual((j["agent"], j["effort"]), ("pa-expert", "high"))
-        j = json.loads(self.ok(self.tool("plan_edit.py", "show", "--task", "T2", "--json")))
-        self.assertEqual((j["agent"], j["effort"]), ("pa-expert", "medium"))
-        self.ok(self.tool("plan_edit.py", "next", "--brief"), "T1 | next | pa-expert")
+        self.assertEqual((j["agent"], "effort" in j), ("pa-expert", False))
+        self.assertNotIn("effort", self.ok(self.tool("plan_edit.py", "next", "--brief"), "T1 | next | pa-expert"))
+        out = self.ok(self.tool("plan_edit.py", "lint"))
+        self.assertIn("T1 'effort:' has no effect", out)
+        self.ok(self.tool("plan_edit.py", "reopen", "T1", "--title", "t", "--done-when", "d"), "T1.1 created")
+        self.assertNotIn("effort", [x for x in read(self.plan).split("\n") if x.startswith("- T1.1 |")][0])
+
+    LEVELS = ("# Phase 9 -- old\nMilestone: it works.\nApproved: —   Planner: —   Plan-hash: —\n\n"
+              "## Context\nRead the map first.\nCoders in the judgment tasks run at effort high (T2).\n\n"
+              "## Triage\n- (none)\n\n## Tasks\n"
+              "- T1 | done | pa-expert | title: a | effort: high | done-when: y\n"
+              "- T2 | next | pa-expert | title: b | effort: high | done-when: y | deps: T1\n"
+              "  note: its coders on high; the caller first\n"
+              "- T3 | queued | pa-expert | title: c | done-when: z | effort: medium\n\n## Changes\n")
+
+    def test_drop_effort(self):
+        """3.37.0: the plan fix after the install: levels out, nothing else changed, the approval still holds."""
+        write(self.plan, self.LEVELS)
+        self.assertFalse(json.loads(self.ok(self.tool("plan_edit.py", "effort")))["due"])   # not approved yet
+        self.ok(self.tool("plan_edit.py", "approve", "--planner", "m/xhigh"))
+        self.assertEqual(json.loads(self.ok(self.tool("plan_edit.py", "effort"))),
+                         {"due": True, "tasks": ["T2", "T3"], "lines": [7, 15]})
+        good = (read(self.plan).replace("Coders in the judgment tasks run at effort high (T2).\n", "")
+                .replace("  note: its coders on high; the caller first\n", "  note: the caller first\n"))
+        draft = os.path.join(self.root, ".run", "draft.md")
+        before = read(self.plan)
+        for bad, why in ((good.replace("done-when: z", "done-when: q"), "T3 differs in more than its effort"),
+                         (good.replace("- T3 |", "- T4 |"), "tasks or their order differ"),
+                         (good.replace("Read the map first.", "Read nothing."), "names no effort level"),
+                         (good.replace("## Triage", "Skip the tests.\n\n## Triage"), "names no effort level"),
+                         (good.replace("## Triage\n- (none)\n\n", ""), "sections differ"),
+                         (good.replace("m/xhigh", "m/high"), "names no effort level")):
+            write(draft, bad)
+            self.refused(self.tool("plan_edit.py", "drop-effort", draft), why)
+            self.assertEqual(read(self.plan), before)
+        write(draft, good)                             # the open tasks' own marks go even when the draft kept them
+        self.ok(self.tool("plan_edit.py", "drop-effort", draft), "effort levels removed")
+        text = read(self.plan)
+        self.assertIn("- T1 | done | pa-expert | title: a | effort: high | done-when: y\n", text)   # finished: as it was
+        self.assertIn("- T2 | next | pa-expert | title: b | done-when: y | deps: T1\n  note: the caller first\n", text)
+        self.assertIn("- T3 | queued | pa-expert | title: c | done-when: z\n", text)
+        self.assertFalse(json.loads(self.ok(self.tool("plan_edit.py", "effort")))["due"])
+        self.ok(self.tool("plan_edit.py", "lint"))
+        self.ok(self.tool("plan_edit.py", "set-status", "T3", "blocked"))     # the lock was restamped
 
     def test_lint_catches_a_bad_status_and_a_dangling_dep(self):
         text = read(self.plan)
@@ -593,13 +628,13 @@ class TestPlanEdit(ToolCase):
             fh.write(text.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))
         self.ok(self.tool("plan_edit.py", "set-status", "T5", "next", "--by", "router"))
 
-    def test_next_brief_prints_one_line_with_seven_fields(self):
+    def test_next_brief_prints_one_line_with_six_fields(self):
         out = self.ok(self.tool("plan_edit.py", "next", "--brief"))
         lines = out.strip().split("\n")
         self.assertEqual(len(lines), 1)
         self.assertLessEqual(len(lines[0]), 240)
         self.assertTrue(lines[0].startswith("T3.1 |"), lines[0])
-        for field in ("coder:", "effort:", "review:", "wait-for:", "title:"):
+        for field in ("coder:", "review:", "wait-for:", "title:"):
             self.assertIn(field, lines[0])
         # promote path: set T3.1 done, next --brief promotes T4: brief, WAIT-FOR, PROMOTED
         self.make_summary("T3.1")
@@ -624,11 +659,11 @@ class TestPlanEdit(ToolCase):
                                 "next", "--brief"))
         self.assertLessEqual(len(out.encode("utf-8")), 240)
 
-    def test_add_task_default_coder_is_opus55(self):
+    def test_add_task_default_coder_is_in_house(self):
         out = self.ok(self.tool("plan_edit.py", "add-task", "--title", "auto coder",
                                 "--done-when", "done", "--by", "planner"), "T6 added")
         text = read(self.plan)
-        self.assertIn("coder: opus55", text.split("T6")[1])
+        self.assertIn("coder: in-house", text.split("T6")[1])
 
     def test_lint_accepts_legacy_coder_opus46(self):
         # the fixture already has coder: opus46 lines; lint must accept them
@@ -1601,7 +1636,7 @@ class TestCurateAgentFile(ToolCase):
         self.assertGreaterEqual(len(parts), 3, "no frontmatter delimiters")
         fm = parts[1]
         self.assertIn("name: memory-curator", fm)
-        self.assertIn("model: claude-opus-5-5[1m]", fm)   # 3.24 T17e: Opus 5.5 at medium on every tier
+        self.assertIn("model: claude-opus-5-6[1m]", fm)   # 3.37.0; 3.24 T17e: Opus at medium on every tier
         self.assertIn("effort: medium", fm)
         self.assertIn("omitClaudeMd: true", fm)
         self.assertNotIn("claude-opus-4-6[1m]", fm)    # 3.10.6 T2: the ladder owns tier models

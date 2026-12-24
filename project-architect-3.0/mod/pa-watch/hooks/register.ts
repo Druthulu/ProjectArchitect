@@ -22,6 +22,7 @@
 // to a `spawn` journal entry. A resolver failure leaves the spawn as it is.
 // 3.25 T6b: a spawn description's trailing `[effort <level>]` hint picks the row (`ladder-row --effort`, kept as
 // `<type>@<level>`); that agent's requests keep its own row's effort; the hint is never shown (facts, feed, journal).
+// 3.37.4: the one thing it draws in the transcript is nothing: the row of a copy of the developer's message (copiedAtom).
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
@@ -32,7 +33,7 @@ import type { FeedEdit } from './edit'
 import { feedDirOf, feedName, feedPieces, feedRecord, feeds, lastLine, narrationIndexes, startsLine, startText, workOut } from './feed'
 import type { StepBlock } from './feed'
 import { displayWho, entryPath, entryText, filingOf, noteLines, noteWho, partnerIdOf, stamp, stepFactsText, whoOf } from './journal'
-import { hintOf, keepRow, ladderArgv, PLANNER, rowKey, rowOf, spawnFields, spawnModel, stepEffort, UNSET } from './ladder'
+import { asksOther, effortLine, hintOf, keepRow, ladderArgv, PLANNER, retrieverCap, rowKey, rowOf, spawnFields, spawnModel, stepEffort, UNSET } from './ladder'
 import type { LadderRow } from './ladder'
 import { argLine, depthOf, HANDBACK, isPingStep, planningAfter, ctxOf } from './stream'
 import type { StepUsage } from './stream'
@@ -41,6 +42,11 @@ import { trimCut } from './trim'
 
 const activeAtom = atom({ plugin: 'pa-watch', key: 'active' } as const, false)
 const ladderAtom = atom({ plugin: 'pa-watch', key: 'ladder' } as const, {}) // 3.24 T17b: rows by agent type (3.25 T6b: `<type>@<level>` for a hint)
+
+/** 3.37.4: the copies of the developer's messages left out of agents' requests, newest last: their rows are not drawn. An atom, so a
+ * reload keeps them, and a row that read it is drawn again when a copy joins. */
+const copiedAtom = atom({ plugin: 'pa-watch', key: 'copied' } as const, [] as string[])
+const COPIES_KEPT = 200
 
 // Module variables are lost on a hot reload; the next session.start or re-arm sets them again.
 let debugDir = '' // `<root>/.run/mod/<sid>/debug` under PA_MOD_DEBUG=1 in an active session, else '' (no debug log)
@@ -133,7 +139,7 @@ const shellPaths = (command: string, resultText: string): { cmd: string; out?: s
   const words = command.split(/\s+/).map(ex)
   const g = words.findIndex(w => /(^|[\/\\])pa_guard\.py$/.test(w))
   const rest = g < 0 ? [] : words.slice(g + 1, words.includes('--', g) ? words.indexOf('--', g) : undefined)
-  const li = rest.findIndex(w => w === '--log' || w.startsWith('--log='))
+  const li = rest.findIndex(w => w === '--log' || w.startsWith('--log=') || w === '--wait') // 3.37.3: a run taken over
   const lw = li < 0 ? '' : (rest[li] ?? '')
   const glog = li < 0 ? '' : (lw.startsWith('--log=') ? lw.slice(6) : (rest[li + 1] ?? ''))
   // 3.34.1: the path alone (it has no spaces), its sentence's final dot stripped; the sentences after it are not part
@@ -187,6 +193,33 @@ const shellsEdit = async ($: Pick<EngineInterface, 'fs' | 'session'>, f: (s: Rec
   shellsChain = run.catch(quiet)
   await run.catch(quiet)
 }
+/** 3.37.3 (developer 2026-12-23: his messages go to Claude only, and PA3 brings them there): Claude Code (2.1.347 on, auto and
+ * plan mode; anthropics/claude-code#118256) copies what he types in the main session, and the answers he picks, into every
+ * agent's requests. A copy opens with one of its two headings: "What the user said to the coordinator session that started this
+ * agent, copied in when ..." or "Background recorded in the coordinator session that started this agent, whose author is not
+ * established, copied in when ...". Only the first line counts: a correction or a notice that quotes the words has its own. */
+export const isCopiedMessage = (type: string, text: string): boolean =>
+  type === 'queued_command' && /^\s*[^\n]{0,60}\bthe coordinator session that started this agent\b[^\n]*\bcopied in\b/.test(text)
+/** 3.37.4: a copy's words as its row shows them: without the heading, on one line. */
+export const copiedText = (text: string): string => flatText(text.replace(/^\s*[^\n]*\n/, '')).slice(0, 4000)
+/** 3.37.4: whether a transcript row is such a copy's (developer 2026-12-23: a new coder's view showed his old messages as if he had
+ * typed them there). Claude Code draws the row from its full text before it asks what the agent reads, and never again. Both must
+ * hold: nobody is named as its sender (`unclassified`; what he types to an agent is `composer`), and its words are in a copy that
+ * was left out. */
+export const isCopiedRow = (origin: string, text: string, copies: readonly string[]): boolean => {
+  const row = flatText(text).slice(0, 2000)
+  return origin === 'unclassified' && row !== '' && copies.some(c => c.includes(row))
+}
+const flatText = (text: string): string => text.replace(/\s+/g, ' ').trim()
+/** 3.37.3: a coder's cache life, and the states in which only a message would wake it. */
+const CODER = 'pa-coder'
+const CODER_CACHE_MS = 300_000
+const IDLE: ReadonlySet<string> = new Set(['waiting', 'idle', 'completed'])
+/** What an agent reads when its message would wake a cold coder. `runs`: the logs (or names) of runs that coder still waits on. */
+export const coldCoderRefusal = (id: string, idleMs: number, ctx: number, runs: readonly string[]): string =>
+  `Refused by PA3: coder ${id} is cold. Its last request was ${String(Math.round(idleMs / 60_000))} min ago, so this message would write its whole ` +
+  `context again${ctx > 0 ? ` (${String(Math.round(ctx / 1000))}k tokens)` : ''}. Brief a fresh pa-coder instead, naming this one's commit and log.` +
+  (runs.length === 0 ? '' : ` It still waits on: ${runs.join(', ')}. That goes on; \`PY tools/pa_guard.py --stop <log>\` stops a guarded run when it must not.`)
 /** 3.32.17: the records of agents Claude Code lists as stopped (`killed`, `failed`) are dropped: a stop kills the agent's
  * shells and no completion notice comes for them (bfm, 2026-11-13: a stopped coder's `type_census.py` stayed on the
  * status line 13 hours, under every later task). */
@@ -433,7 +466,7 @@ export const register: Register = on => {
     }
     const type = agentId === undefined ? '' : factsOf(agentId).type
     const own = agentId === undefined ? undefined : ownRows.get(agentId)
-    const want = me === undefined ? null : stepEffort(own ?? (await read($, ladderAtom).catch(() => ({})) as Record<string, LadderRow | undefined>)[type], type)
+    const want = me === undefined ? null : stepEffort(own ?? (await read($, ladderAtom).catch(() => ({})) as Record<string, LadderRow | undefined>)[type], type) ?? retrieverCap(type, e.effort)
     const stream = next(want === null ? e : { ...e, effort: want })
     const effort = String(want ?? e.effort ?? '')
     // 3.33: a journal entry written and read back; one that did not land whole (bfm-decomp 2026-11-23: a full disk left
@@ -791,6 +824,75 @@ export const register: Register = on => {
   // running, Claude Code's auto mode refusing the `kill`). A TaskStop on a shell of this session runs and its record
   // goes at once (no completion notice comes for a stopped shell); on anything else (an agent) it is refused: PA3 never
   // stops an agent, corrections are messages.
+  // 3.37.0: an Agent call asking for another level than medium starts its agent at medium (a managed one at its row,
+  // turn.step above) and the line says so; the planner and the thinkers keep theirs. Never blocks a spawn.
+  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
+    const args = argsOf(e as unknown as Record<string, unknown>)
+    const type = String(args['subagent_type'] ?? '') || 'general-purpose'
+    if (!asksOther(type, args['effort'], String(args['description'] ?? '')) || !(await read($, activeAtom).catch(() => false))) {
+      return next(e)
+    }
+    $.ui.log(effortLine(type), { to: 'transcript' })
+    return next(args['effort'] === undefined ? e : { ...e, effort: 'medium' })
+  }).catch(async ($, e, next) => next(e))
+
+  // 3.37.3: Claude Code's copies of the developer's messages are left out of every agent's requests, Claude's included (it has
+  // each message from PA3). Here, not in pa: a plugin's hooks never see the agents it spawned itself. Tested live 2026-12-23
+  // (docs/pa3-build/3.3/copytest): corrections and shell notices, queued the same way, still arrive.
+  on('prompt.attachment', async ($, e, next) => {
+    if (e.agentId === undefined || !isCopiedMessage(e.type, e.text) || !(await read($, activeAtom).catch(() => false))) {
+      return next(e)
+    }
+    if (debugDir !== '') {
+      await $.fs.write(...ev('copy.out', { agentId: e.agentId, chars: e.text.length })).catch(quiet)
+    }
+    const words = copiedText(e.text)
+    if (words !== '' && !(await read($, copiedAtom).catch(() => [words])).includes(words)) {
+      await update($, copiedAtom, l => (l.includes(words) ? l : [...l, words].slice(-COPIES_KEPT))).catch(quiet)
+    }
+    return { text: null }
+  }).catch(async ($, e, next) => next(e))
+
+  // 3.37.4: the row of such a copy draws nothing. In the terminal only: the app draws a session's rows itself.
+  on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
+    if (e.props.origin.kind !== 'unclassified' || !isCopiedRow(e.props.origin.kind, e.props.text, await read($, copiedAtom))) {
+      return next(e)
+    }
+    const { Box } = $.ui.resolve(e)
+    return Box({})
+  }).catch(async ($, e, next) => next(e))
+
+  // 3.37.3 (developer 2026-12-23: a cold cache is never used): a message to a coder that is not at work and whose 5-minute
+  // cache has lapsed is refused. Claude and the experts have their own check in pa (isCold); a coder had none.
+  on('tool.call', { tool: 'SendMessage' }, async ($, e, next) => {
+    if (e.agentId === undefined || !(await read($, activeAtom).catch(() => false))) {
+      return next(e)
+    }
+    const to = String(argsOf(e as unknown as Record<string, unknown>)['to'] ?? '').trim()
+    const target = (await $.agent.list().catch(() => [])).find(a => a.id === to || (a.name !== undefined && a.name === to))
+    if (target === undefined || target.type !== CODER || !IDLE.has(target.status)) {
+      return next(e)
+    }
+    const dir = `${await $.session.root()}/.run/mod/${await $.session.id()}`
+    const json = async (path: string): Promise<Record<string, unknown>> => {
+      try {
+        const v = JSON.parse((await $.fs.read(path).catch(() => null)) ?? '{}') as unknown
+        return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
+      } catch {
+        return {}
+      }
+    }
+    const f = await json(`${dir}/agents/${target.id}.json`)
+    const at = typeof f['at'] === 'number' ? f['at'] : 0
+    const idle = (await $.clock.now()) - at
+    if (at <= 0 || idle < CODER_CACHE_MS) {
+      return next(e)
+    }
+    const shells = (await json(`${dir}/shells.json`))[target.id]
+    const runs = (Array.isArray(shells) ? shells as ShellRec[] : []).filter(x => x.exit === undefined)
+    return { result: coldCoderRefusal(target.id, idle, typeof f['ctx'] === 'number' ? f['ctx'] : 0, runs.map(x => x.guard?.replace(/\.guard\.json$/, '') ?? x.desc ?? x.name)) } as never
+  }).catch(async ($, e, next) => next(e))
+
   on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
     if (!(await read($, activeAtom).catch(() => false))) {
       return next(e)

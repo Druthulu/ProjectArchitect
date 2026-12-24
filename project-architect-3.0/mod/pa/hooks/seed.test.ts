@@ -148,7 +148,7 @@ describe('seed 3.23 T7', () => {
   const L = {
     v: 1, ownerSid: 'S1', heartbeatAt: 0, state: 'boundary', holds: ['question', 'talk'], queuedEdits: [], chainStep: '', dialog: false,
     waitFor: null, resumeAt: 0, lastDevAt: 0, lastAnswerAt: 0, lastAnswerAsked: false,
-    task: { id: 'T4', title: 'wire it', agent: 'expert-opus55', coder: 'opus55', effort: 'medium', attempt: 1, kind: 'task', agentId: 'E1',
+    task: { id: 'T4', title: 'wire it', agent: 'expert-opus55', coder: 'opus55', attempt: 1, kind: 'task', agentId: 'E1',
       startSha: 'a', spawnedAt: 1, lastCompleteAt: 0, contract: null },
   } as LoopState
 

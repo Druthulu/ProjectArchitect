@@ -281,8 +281,31 @@ def rank_hosts(endpoints):
     return [(g, c, e) for g, c, _n, e in rows]
 
 
+def learn_price(url, model_id, why, data=None, out=None):
+    """3.37.0: a model no price row covers gets one from its recommended OpenRouter host (pa/price_learn.py):
+    at setup (``data``: the endpoints it fetched) and at the model's first run. Never raises; None when skipped."""
+    try:
+        from pa import price_learn, prices
+        if not is_openrouter(url) or prices.issue(model_id) is None:
+            return None
+        if data is None:
+            data, _err = _fetch_endpoints(url, model_id)
+        rows = rank_hosts((data or {}).get("endpoints") or [])
+        if not rows:
+            return None
+        e = next((r for r in rows if r[0] == 1), rows[0])[2]
+        host = str(e.get("provider_name") or "?")
+        row = price_learn.save_openrouter(model_id, host, e.get("pricing"), why)
+        if row and out:
+            out("Priced %s at %s's rates for PA3's costs (%s)." % (model_id, host, why))
+        return row
+    except Exception:
+        return None
+
+
 def host_advice(models, hosts, out):
-    """The per-model host lists, the guardrail line and the one-key-per-model advice (advice only)."""
+    """The per-model host lists, the guardrail line and the one-key-per-model advice (advice only); 3.37.0: a
+    model no price row covers is priced at its recommended host (:func:`learn_price`)."""
     picks = []
     for alias, m in models.items():
         data = hosts.get(m["id"])
@@ -303,6 +326,8 @@ def host_advice(models, hosts, out):
         if any(r[0] == 3 for r in rows):
             out("  Lower precision (fp4) is cheaper but may code worse.")
         picks.append(str(rows[rec][2].get("provider_name") or "?"))
+        learn_price("https://openrouter.ai/api", m["id"], "at setup, the recommended host",
+                    {"endpoints": [rows[rec][2]]}, out)
     if not picks:
         return
     names = list(dict.fromkeys(picks))
@@ -1494,6 +1519,9 @@ class Show:
         """ext.json: runs, tokens and usd (pa.prices rates, never costUSD) by model; the key's usage."""
         from pa import prices
         runs = {}
+        for mid in _dict(res.get("modelUsage")):    # 3.37.0: a model first run with no price row is priced first
+            if self.url and prices.issue(mid) is not None:
+                learn_price(self.url, mid, "at its first run")
         for mid, u in _dict(res.get("modelUsage")).items():
             u = _dict(u)
             tok = sum(v for v in (u.get(k) for k in ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens",

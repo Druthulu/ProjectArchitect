@@ -1299,7 +1299,7 @@ def tally_stamp():
     from . import credit as _credit
     from . import fit as _fit
 
-    h = hashlib.sha1(repr((TALLY_VERSION, SAVINGS_VERSION, prices.PRICES_VERSION, prices.PRICES,
+    h = hashlib.sha1(repr((TALLY_VERSION, SAVINGS_VERSION, prices.PRICES_VERSION, prices.all_rows(),   # 3.37.0: learned rows too
                            _fit.FAMILIES, key)).encode("utf-8"))
     for path in (__file__, _credit.__file__, prices.__file__):
         try:

@@ -8,7 +8,7 @@ import { argSummary, holdsLeft, queuedReply, requestName, validateInput } from '
 
 // The same vectors as mod/pa/hooks/logic.test.ts: the two copies of activation.ts must agree.
 const ON = '{"mod":"on","warmer":"off","upgrade":"ask"}'
-const V = '2.1.293'
+const V = '2.1.355'
 
 describe('activation (copy of the router\'s)', () => {
   test('pa.json mod: on, and nothing else, turns it on', async () => {
@@ -28,8 +28,8 @@ describe('activation (copy of the router\'s)', () => {
   })
 
   test('the version floor compares numerically', async () => {
-    expect(decide(ON, undefined, '2.1.292').active).toBe(true)
-    expect(decide(ON, undefined, '2.1.291').active).toBe(false)
+    expect(decide(ON, undefined, '2.1.354').active).toBe(true)
+    expect(decide(ON, undefined, '2.1.353').active).toBe(false)
     expect(decide(ON, undefined, '2.1.1000').active).toBe(true)
     expect(decide(ON, undefined, '2.2.0').active).toBe(true)
     expect(decide(ON, undefined, '10.0.0').active).toBe(true)
@@ -43,8 +43,8 @@ describe('activation (copy of the router\'s)', () => {
     expect(versionAtLeast('3.30', '3.29.9')).toBe(true)
     expect(versionAtLeast('3.30.1', '3.30')).toBe(true)
     expect(versionAtLeast('3', '3.30')).toBe(null)
-    expect(versionOf({ version: '2.1.293-dev.20261001.t1.sha1', base: '2.1.293-dev' })).toBe('2.1.293-dev')
-    expect(versionOf({ version: '2.1.293' })).toBe('2.1.293')
+    expect(versionOf({ version: '2.1.355-dev.20261001.t1.sha1', base: '2.1.355-dev' })).toBe('2.1.355-dev')
+    expect(versionOf({ version: '2.1.355' })).toBe('2.1.355')
   })
 
   test('pa.json settings', async () => {
@@ -209,7 +209,7 @@ describe('health records (3.24 T6)', () => {
     expect(releaseOf('')).toBe('')
   })
   test('heartbeatText and errorText: the fields pa/health.py reads, at in seconds, the error clipped', async () => {
-    expect(JSON.parse(heartbeatText('S1', '3.24.0', '2.1.293', 1_500, 'pa'))).toEqual({ sid: 'S1', version: '3.24.0', engine: '2.1.293', at: 1.5, plugin: 'pa' })
+    expect(JSON.parse(heartbeatText('S1', '3.24.0', '2.1.355', 1_500, 'pa'))).toEqual({ sid: 'S1', version: '3.24.0', engine: '2.1.355', at: 1.5, plugin: 'pa' })
     const e = JSON.parse(errorText('S1', 'pa-watch', 'session.start', 'x'.repeat(600), 2_000)) as Record<string, unknown>
     expect({ ...e, error: (e['error'] as string).length }).toEqual({ sid: 'S1', plugin: 'pa-watch', hook: 'session.start', error: 500, at: 2 })
   })

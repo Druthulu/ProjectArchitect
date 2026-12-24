@@ -1,12 +1,12 @@
 # Installing Project Architect 3.0
 
-Project Architect 3.0, version 3.36.16: PA 3.3 (the version is the phase that published it).
+Project Architect 3.0, version 3.37.4: PA 3.3 (the version is the phase that published it).
 
 PA 3.2 is one session: you open a bare `claude` and talk with Claude, your partner. When you
 approve a plan, the mod (a Claude Code plugin the installer sets up) runs its tasks inside that
 session, one expert per task. There is no router session and no fallback mode.
 
-**Requirements.** Claude Code **2.1.292 or newer** (the mod's floor; see
+**Requirements.** Claude Code **2.1.354 or newer** (the mod's floor; see
 [If Claude Code is too old](#if-claude-code-is-too-old)), Python 3.12+ (standard library only)
 and git. PA3 follows the latest Claude Code: keep it updated. A version named anywhere else in
 these docs is the one a fact was checked on, not a supported range.
@@ -52,7 +52,7 @@ the report too). Details: the wiki's Security page. Neither script does anything
 installer itself stays plain Python. Already know which interpreter should run the hooks? Call it
 directly instead: `python pa_install.py --root`.
 
-First it checks Claude Code's version against the mod's floor (2.1.292); below it, it stops
+First it checks Claude Code's version against the mod's floor (2.1.354); below it, it stops
 before writing anything. Then it copies `pa/`, the entry scripts, the mod (`mod/`, both plugins
 and their marketplace, without tests), the agents and `CHANGES.md` to `~/.claude/pa3/`, removes
 mod files the package no longer ships, and writes a file manifest (`MANIFEST.json`) and then
@@ -124,8 +124,8 @@ which runs with `--yes`), then:
 - **CLAUDE.md and settings** — a ≤300-token `CLAUDE.md` (an older one is moved to
   `docs/retired/CLAUDE.pre-pa3.md` with `git mv`), `HOW_WE_WORK.md` from the template and the
   interview below, the memory stub, and `settings/project.snippet.json` merged into
-  `.claude/settings.json`: Claude's starting model and effort, `claude-opus-5-5[1m]` at
-  `medium`, `claude-sonnet-5-5[1m]` on Pro (only where the project has none; `/model` and `/effort` still change them in a
+  `.claude/settings.json`: Claude's starting model and effort, `claude-opus-5-6[1m]` at
+  `medium`, `claude-sonnet-5-6[1m]` on Pro (only where the project has none; `/model` and `/effort` still change them in a
   session), permissions (`defaultMode: auto`) and env added, thinking summaries on, auto-compact,
   recaps and the Task tools off — **no hooks**: those are per machine, from step 1. `.claude/pa.json`
   gets `mod: on` (the switch that makes the mod active in this repository) and
@@ -180,7 +180,7 @@ before changing anything. Otherwise it:
   edited is saved as `.claude/pa3-upgrade/<rel>.yours`, with a note in
   `.claude/pa3-upgrade/UPGRADE.md`;
 - replaces the pins PA3 shipped in `.claude/settings.json` (`agent: pa-session`, the
-  `claude-sonnet-5[1m]` and `claude-sonnet-5-5[1m]` models, their `modelSettings` effort
+  `claude-sonnet-5[1m]`, `claude-sonnet-5-5[1m]` and `claude-opus-5-5[1m]` models, their `modelSettings` effort
   entries) with Claude's starting `model` and `effortLevel`; any other value is yours, kept and
   reported, and the run says `restart: needed`;
 - refreshes `CLAUDE.md`'s Roles line and memory clause, and the seed rules P3, P5, P8, P10 and
@@ -197,28 +197,28 @@ PA3 reads your plan from the Claude Code login (`rateLimitTier` and `subscriptio
 credentials file the usage poller already opens) and stamps it on your account in the ledger at
 session start: Ultra (called Max 20x until 2026-10-30) → `max20`, Max (Max 5x) → `max5`, Pro → `pro`; anything else (team, enterprise, an
 unknown value) → the install interview's answer, `.claude/pa.json` `tier`, default `max5`. The tier
-picks a preset for six agents and Claude's starting model (Opus 5.5 at medium; Sonnet 5.5 at medium on Pro);
+picks a preset for six agents and Claude's starting model (Opus 5.6 at medium; Sonnet 5.6 at medium on Pro);
 every other agent is the same on every tier (the retrievers run Haiku 5.5 at medium).
-The task's effort picks the expert's row; the deep row is the thinker spawned with `[effort deep]`.
+Experts and coders run at medium at most, and no task can ask for more ([why](https://github.com/Druthulu/ProjectArchitect/wiki/Effort)).
+The deep row is the thinker spawned with `[effort deep]`.
 
 | row | max20 (Ultra) | max5 (Max) | pro |
 |---|---|---|---|
-| pa-expert | Opus 5.5 medium | Opus 5.5 medium | Opus 5.5 low |
-| pa-expert, `effort: high` | Fable 5.2 medium | Opus 5.5 high | Opus 5.5 high |
-| pa-expert, `effort: xhigh` | Opus 5.5 xhigh | Opus 5.5 xhigh | Opus 5.5 xhigh |
-| pa-coder | Opus 5.5 medium | Opus 5.5 medium | Sonnet 5.5 medium |
-| pa-thinker | Opus 5.5 max | Opus 5.5 max | Opus 5.5 medium |
+| pa-expert | Opus 5.6 medium | Opus 5.6 medium | Opus 5.6 low |
+| pa-coder | Opus 5.6 medium | Opus 5.6 medium | Sonnet 5.6 medium |
+| pa-thinker | Opus 5.6 max | Opus 5.6 max | Opus 5.6 medium |
 | pa-thinker, deep | Fable 5.2 xhigh | Fable 5.2 xhigh | the thinker's row |
-| auditor | Fable 5.2 medium | Opus 5.5 medium | Opus 5.5 medium |
-| memory-curator | Opus 5.5 medium | Opus 5.5 medium | Opus 5.5 medium |
-| pa-planner | Opus 5.5 xhigh | Opus 5.5 xhigh | Opus 5.5 high |
+| auditor | Opus 5.6 medium | Opus 5.6 medium | Opus 5.6 medium |
+| memory-curator | Opus 5.6 medium | Opus 5.6 medium | Opus 5.6 medium |
+| pa-planner | Opus 5.6 xhigh | Opus 5.6 xhigh | Opus 5.6 high |
 
 - **Managed lines.** The `model:` and `effort:` lines of these six agents are written by PA3 (install,
   update and every session start re-render them from the package file plus the preset); do not
   hand-edit them, the next session start puts the preset back.
-- **Your own ladder.** To run one of the six on something else, set it in `.claude/pa.json`:
-  `"ladder": {"auditor": {"model": "claude-opus-5-5", "effort": "medium"}}`. The override wins over
-  the preset and survives updates.
+- **No override.** The `ladder` key of `.claude/pa.json` is no longer read (3.37.0): an update renames it `ladder.old` and
+  keeps what it held.
+- **A plan from before 3.37.0** may still name effort levels. Nothing starts until the planner has taken them out, right
+  after the update: `plan_edit.py drop-effort` installs its copy only when nothing else in the plan changed.
 - **A stale tier.** After an upgrade or a downgrade of your plan, log out and back in to Claude Code
   (`/logout`, `/login`) so the credentials carry the new tier; the next session start re-stamps it.
 - **Setting the tier by hand.** `python ~/.claude/pa3/pa_ledger.py accounts tier <email> max20|max5|pro`
@@ -255,7 +255,7 @@ Open a bare `claude` in the repository. The mod sees `mod: on` and becomes activ
 session-start hook runs its health check (below), and Claude works out with you where the
 project stands: generation planning for a new project, the next phase plan, or the task that was
 running. At a session start the loop picks up where it left off by itself; only a pause you asked
-for holds until you release it. Claude drafts each plan and the mod shows it in the plan-mode
+for holds until you release it. `pa-planner` drafts each plan and the mod shows it in the plan-mode
 view for your approval; then the tasks run in the same session while you keep talking with
 Claude.
 
@@ -352,10 +352,10 @@ the same checks.
 
 ## If Claude Code is too old
 
-PA3 needs Claude Code 2.1.292 or newer. Below it:
+PA3 needs Claude Code 2.1.354 or newer. Below it:
 
 - the machine install and the project install stop before changing anything, with the line
-  `Claude Code <version> is older than 2.1.292, the oldest release PA3 runs on: update Claude
+  `Claude Code <version> is older than 2.1.354, the oldest release PA3 runs on: update Claude
   Code first (claude update), then run this again. Nothing was changed.`;
 - in a project, the mod stays inactive and the session-start hook changes nothing; its line
   says to update Claude Code.

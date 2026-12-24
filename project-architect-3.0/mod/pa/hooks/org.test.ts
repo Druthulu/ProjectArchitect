@@ -31,7 +31,7 @@ function world(on: On, files: Record<string, string>): Map<string, string> {
   mock.env(on, {})
   on('session.root', async () => ({ value: ROOT }))
   on('session.id', async () => ({ value: 'S1' }))
-  on('session.version', async () => ({ value: { version: '2.1.337', base: '2.1.337' } }))
+  on('session.version', async () => ({ value: { version: '2.1.355', base: '2.1.355' } }))
   on('fs.read', async ($, e) => {
     const t = m.get(norm(e.path))
     return t === undefined ? { deny: `ENOENT ${norm(e.path)}` } : { value: t }

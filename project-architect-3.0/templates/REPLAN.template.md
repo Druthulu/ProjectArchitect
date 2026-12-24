@@ -1,7 +1,7 @@
 # REPLAN — Phase <N>
 
 <!-- Written by Claude when an answer changes the milestone or the scope, or the plan is
-     exhausted before the milestone; Claude then drafts the phase plan again. Delete on replan;
+     exhausted before the milestone; `pa-planner` then drafts the phase plan again. Delete on replan;
      the new plan archives the old one as PHASE_PLAN.v<k>.md. -->
 
 Trigger: <what forced the replan — task id, return status, failure>

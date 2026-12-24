@@ -21,7 +21,7 @@ const START = { cwd: ROOT, surface: null, isInteractive: false } as const
 const ISTART = { cwd: ROOT, surface: null, isInteractive: true } as const
 const JDIR = `${ROOT}/.claude-state/journal`
 const T1 = {
-  id: 'T1', status: 'next', agent: 'pa-expert', coder: 'opus55', effort: 'medium', review: false, wait_for: null,
+  id: 'T1', status: 'next', agent: 'pa-expert', coder: 'opus55', review: false, wait_for: null,
   title: 'add function', done_when: 'add(2, 3) == 5', verify: 'PY -m unittest', reads: [], files: ['calc/add.py'], deps: [], est_ctx: '40k',
 }
 
@@ -29,6 +29,7 @@ const norm = (p: string): string => p.replace(/\\/g, '/').replace(/^[A-Za-z]:/, 
 
 type Agent = { id: string; status: 'running' | 'pending' | 'waiting' | 'idle' | 'completed' | 'killed' | 'failed'; parentId?: string; type: string; description?: string }
 type W = {
+  command?: (command: string, args: string) => boolean // 3.37.1: a slash command the mod runs; false refuses it
   files: Map<string, string>
   runs: string[][]
   /** 3.35: the slash commands the mod ran (`$.command.run`): its own /reload-plugins after an install. */
@@ -136,7 +137,7 @@ function world(on: On, files: Record<string, string>, env: Record<string, string
   })
   on('session.root', async () => ({ value: ROOT }))
   on('session.id', async () => ({ value: 'S1' }))
-  on('session.version', async () => ({ value: { version: '2.1.293', base: '2.1.293' } }))
+  on('session.version', async () => ({ value: { version: '2.1.355', base: '2.1.355' } }))
   on('fs.read', async ($, e) => {
     w.reads.push(norm(e.path))
     const t = w.files.get(norm(e.path))
@@ -201,6 +202,9 @@ function world(on: On, files: Record<string, string>, env: Record<string, string
   // fallback after RELOAD_WAIT_MS)
   on('command.run', async ($, e) => {
     w.commands.push(`${e.command} ${e.args}`.trim())
+    if (w.command?.(e.command, e.args) === false) {
+      throw new Error('not now')
+    }
     return { text: 'Reloaded: 2 plugins' }
   })
   on('session.send', async ($, e) => {
@@ -278,7 +282,7 @@ describe('autopilot loop', () => {
     expect(ran(w, 'tools/card.py')[0]).toEqual(['py', 'tools/card.py', 'slice', 'expert'])
     expect(w.spawns[0]?.prompt).toContain('\nCARD (PY tools/card.py slice expert; the card\'s expert sections, already read):\n## Developer <!-- roles: expert -->\n- plain words')
     expect(ran(w, 'tools/status.py set')[0]).toEqual(['py', 'tools/status.py', 'set', '--task', 'T1', '--agent', 'pa-expert',
-      '--coder', 'opus55', '--kind', 'task', '--attempt', '1', '--title', 'add function', '--session', 'S1'])
+      '--coder', 'in-house', '--kind', 'task', '--attempt', '1', '--title', 'add function', '--session', 'S1'])
     expect(w.spawns.length).toBe(1)
     // The kit resolves subagentType against its own agent definitions (none here): the type is checked on loop.json.
     expect(w.spawns[0]?.description).toBe('T1 add function')
@@ -360,19 +364,49 @@ describe('autopilot loop', () => {
     expect(String(bad[0]?.['err'])).toContain('bad who')
   })
 
-  for (const [name, task] of [['a task at high', { ...T1, effort: 'high' }], ['an old expert-fable column with no effort', { ...T1, agent: 'expert-fable', effort: null }]] as const) {
-    test(`3.25 T6b: ${name} spawns pa-expert with \`[effort high]\``, async ($, on) => {
-      const clock = mock.clock(on, { now: 1_000 })
-      const w = world(on, {})
-      w.answer = argv => (argv[1] === 'tools/plan_edit.py' && argv[2] === 'next'
-        ? ok(`${JSON.stringify({ kind: 'task', task, promoted: null })}
-`) : defaultAnswer(argv))
-      await $.session.start(START)
-      await clock.advance(2_000)
-      expect(w.spawns[0]?.description).toBe('T1 add function [effort high]') // the type is checked on loop.json (the kit resolves it)
-      expect([loopOf(w).task?.agent, loopOf(w).task?.effort]).toEqual(['pa-expert', 'high'])
-    })
-  }
+  test('3.37.0: an old plan line at high, or an old expert-fable column, spawns pa-expert with no effort hint', async ($, on) => {
+    const clock = mock.clock(on, { now: 1_000 })
+    const w = world(on, {})
+    w.answer = argv => (argv[1] === 'tools/plan_edit.py' && argv[2] === 'next'
+      ? ok(`${JSON.stringify({ kind: 'task', task: { ...T1, agent: 'expert-fable', effort: 'high' }, promoted: null })}\n`) : defaultAnswer(argv))
+    await $.session.start(START)
+    await clock.advance(2_000)
+    expect(w.spawns[0]?.description).toBe('T1 add function')
+    expect(loopOf(w).task?.agent).toBe('pa-expert')
+    expect(w.spawns[0]?.prompt).not.toContain('EFFORT')
+  })
+
+  test('3.37.0: an approved plan naming effort levels holds everything until they are out, then is committed and goes on', async ($, on) => {
+    const clock = mock.clock(on, { now: 1_000 })
+    const w = world(on, { [`${ROOT}/${PLAN}`]: '# plan\n- T1 | next | title: x | effort: high | done-when: y\n' })
+    w.answer = argv => (argv[1] === 'tools/plan_edit.py' && argv[2] === 'effort'
+      ? ok(`${JSON.stringify({ due: (w.files.get(`${ROOT}/${PLAN}`) ?? '').includes('effort: high'), tasks: ['T1'], lines: [] })}\n`) : defaultAnswer(argv))
+    await $.session.start(START)
+    await clock.advance(2_000)
+    expect(loopOf(w).holds).toEqual(['plan'])
+    const said = (): number => notices(w).filter(n => n.input.text.includes('still names effort levels')).length
+    expect(said()).toBe(1)
+    await clock.advance(20_000)
+    expect([said(), w.spawns.length]).toEqual([1, 0])
+    expect(ran(w, 'tools/plan_edit.py effort').length).toBe(1) // the same plan is not checked again
+    w.files.set(`${ROOT}/${PLAN}`, '# plan\n- T1 | next | title: x | done-when: y\n\n## Changes\n- effort levels removed\n')
+    await clock.advance(6_000)
+    expect(loopOf(w).holds).toEqual([])
+    expect(commits(w)[0]).toEqual([BASH, 'tools/commit_task.sh', 'plan', 'Effort levels removed from the phase plan', PLAN])
+    expect(w.spawns.length).toBe(1)
+  })
+
+  test('3.37.0: a plan that names no level is never checked, and a REPLAN waiting is left to its new plan', async ($, on) => {
+    const clock = mock.clock(on, { now: 1_000 })
+    const w = world(on, { [`${ROOT}/${PLAN}`]: '# plan\n' })
+    await $.session.start(START)
+    await clock.advance(4_000)
+    expect(ran(w, 'tools/plan_edit.py effort')).toEqual([])
+    w.files.set(`${ROOT}/phase-ends/current/REPLAN.md`, '# replan\n')
+    w.files.set(`${ROOT}/${PLAN}`, '# plan\ncoders on high\n')
+    await clock.advance(4_000)
+    expect(ran(w, 'tools/plan_edit.py effort')).toEqual([])
+  })
 
   test('trial knobs reach the brief only for the task they name', async ($, on) => {
     const clock = mock.clock(on, { now: 1_000 })
@@ -873,7 +907,7 @@ const toastCauses = (w: W): string[] => w.runs.filter(r => r[2] === 'toast').map
 const NOW = 10 * 60 * 60_000
 const held = (hold: string, at: number): string => JSON.stringify({
   v: 1, ownerSid: 'S1', heartbeatAt: NOW, state: 'routing', holds: [hold],
-  task: { id: 'T1', title: 'add function', agent: 'pa-expert', coder: 'opus55', effort: 'medium', attempt: 1, kind: 'task',
+  task: { id: 'T1', title: 'add function', agent: 'pa-expert', coder: 'opus55', attempt: 1, kind: 'task',
     agentId: 'E1', startSha: 'abc', spawnedAt: at, lastCompleteAt: at, contract: `STATUS: ${hold}`, routed: hold, plan: T1 },
 })
 const releaseReq = (w: W, ms: number, input: Record<string, string>, caller = 'P1'): string => {
@@ -1182,7 +1216,7 @@ describe('stops and releases (T5b)', () => {
     await clock.advance(2_000)
     await clock.advance(2_000)
     expect(ran(w, 'tools/status.py set').at(-1)).toEqual(['py', 'tools/status.py', 'set', '--task', 'T1', '--agent', 'pa-expert',
-      '--coder', 'opus55', '--kind', 'relaunch', '--attempt', '7', '--title', 'add function', '--session', 'S1'])
+      '--coder', 'in-house', '--kind', 'relaunch', '--attempt', '7', '--title', 'add function', '--session', 'S1'])
     expect(experts(w)[0]?.prompt).toContain('PROGRESS: phase-ends/current/TASK_PROGRESS.md')
     expect([loopOf(w).task?.kind, loopOf(w).task?.attempt, asideOf(w)]).toEqual(['relaunch', 7, {}])
   })
@@ -1251,7 +1285,7 @@ const loopAt = (o: Record<string, unknown>): string =>
   JSON.stringify({ v: 1, ownerSid: 'S1', heartbeatAt: NOW, state: 'boundary', holds: [], task: null, ...o })
 const running = (o: Record<string, unknown> = {}): string => loopAt({
   state: 'running', nextId: 'T2',
-  task: { id: 'T1', title: 'add function', agent: 'pa-expert', coder: 'opus55', effort: 'medium', attempt: 1, kind: 'task',
+  task: { id: 'T1', title: 'add function', agent: 'pa-expert', coder: 'opus55', attempt: 1, kind: 'task',
     agentId: 'E1', startSha: 'abc', spawnedAt: NOW - 60_000, lastCompleteAt: 0, contract: null, plan: T1 },
   ...o,
 })
@@ -1617,7 +1651,7 @@ const PROGRESS_FILE = `${ROOT}/phase-ends/current/TASK_PROGRESS.md`
 /** A task T1 running under S0 (expert E0, dead with its session), heartbeat `beat`. */
 const orphan = (beat: number, spawnedAt = NOW - 120_000): string => JSON.stringify({
   v: 1, ownerSid: 'S0', heartbeatAt: beat, state: 'running', holds: [], nextId: 'T2',
-  task: { id: 'T1', title: 'add function', agent: 'pa-expert', coder: 'opus55', effort: 'medium', attempt: 1, kind: 'task',
+  task: { id: 'T1', title: 'add function', agent: 'pa-expert', coder: 'opus55', attempt: 1, kind: 'task',
     agentId: 'E0', startSha: 'abc', spawnedAt, lastCompleteAt: spawnedAt + 30_000, contract: null, plan: T1 },
 })
 type Loop3 = Loop & { ownerSid: string; heartbeatAt: number; task: (Loop['task'] & { recovery?: { phase: string } | null }) | null }
@@ -2068,7 +2102,7 @@ describe('plan install (T6a1)', () => {
       'Tool candidate: lintfix | does: fixes lint | replaces: hand edits', 'Tool candidate: cache | does: x', 'Tool candidate: old | does: y'])
     expect(ran(w, 'tools/rules_add.py')).toEqual([['py', 'tools/rules_add.py', 'add', '--id', 'M13', '--title', 'never push', '--origin', 'phase 1.1 plan']])
     expect(ran(w, 'tools/plan_edit.py add-task')).toEqual([['py', 'tools/plan_edit.py', 'add-task', '--title', 'tool candidate lintfix: fixes lint',
-      '--done-when', 'hand edits', '--coder', 'opus55', '--by', 'developer']])
+      '--done-when', 'hand edits', '--coder', 'in-house', '--by', 'developer']])
     expect(ran(w, 'tools/plan_edit.py append-change')).toEqual([['py', 'tools/plan_edit.py', 'append-change', 'candidate old dropped: by the developer', '--by', 'developer']])
     expect(toCaller(w)).toEqual(['Plan decision: approved\ninstalled: phase 1.1 plan (PHASE_PLAN.md approved); rule M13 added; rule rejected: keep logs terse; ' +
       'candidate lintfix built as a task; candidate cache deferred; candidate old dropped'])
@@ -2116,8 +2150,8 @@ describe('plan install (T6a1)', () => {
     await clock.advance(2_000)
     expect(ran(w, 'tools/status.py replan-written').length).toBe(1)
     expect(loopOf(w).holds).toEqual(['plan'])
-    expect(toCaller(w)).toEqual(['released: question\n‹pa› the plan needs replanning (REPLAN.md): draft the phase plan with the pa-planning skill ' +
-      'and present it with plan(kind: phase)'])
+    expect(toCaller(w)).toEqual(['released: question\n‹pa› the plan needs replanning (REPLAN.md): brief a fresh pa-planner for the phase plan ' +
+      'and present its draft with plan(kind: phase)'])
     expect(w.sends).not.toContain('NOTE: drop T3')
     await clock.advance(4_000)
     expect(experts(w).length).toBe(0)
@@ -2378,7 +2412,7 @@ describe('generation start (T6a2)', () => {
     expect(gen[0]?.input.text).toBe(['‹pa› Generation start.', 'memory curator recap:\nkept 3, demoted 2',
       'archived memories: .claude-state/memory/gen3.md (tell the developer, in case he wants to keep something)',
       'deferred items:\n- D1: retry the cache\nsettle these with the developer (tools/discussion.py triage) before drafting',
-      'a generation plan is needed: draft it with the pa-planning skill and present it with plan(kind: generation)'].join('\n'))
+      'a generation plan is needed: brief pa-planner for it and present its draft with plan(kind: generation)'].join('\n'))
     expect(loopOf(w).holds).toEqual(['plan'])
     await clock.advance(10_000)
     expect(notices(w).filter(n => n.input.text.startsWith('‹pa› Generation start.')).length).toBe(1)
@@ -3023,6 +3057,47 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     await clock.advance(20_000)
     expect(done()).toBe(1)
   })
+
+  test('3.37.1: a reinstall of the same release waits for the update check; with an update on its way it is not told', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const same = { phase: '3.36.16', git: 'aaaa1111' }
+    const check = (o: Record<string, unknown>): string => JSON.stringify({ session: 'S1', at: NOW / 1000, update: false, state: 'done', ...o })
+    const w = world(on, { [MARKER]: marker({ mode: 'repair', at: NOW / 1000, from: same, to: same }), [`${ROOT}/.run/mod/start-check.json`]: check({ state: 'checking' }) })
+    const done = (): number => notices(w).filter(n => n.input.text.startsWith('‹pa› the PA3 reinstall finished')).length
+    await $.session.start(START)
+    await clock.advance(10_000)
+    expect(done()).toBe(0)
+    w.files.set(`${ROOT}/.run/mod/start-check.json`, check({ update: true }))
+    await clock.advance(10_000)
+    expect(done()).toBe(0)
+  })
+
+  for (const [name, model, refused, commands, sets, line] of [
+    ['the old default is switched with /model, and the default of other projects put back', 'claude-opus-5-5[1m]', false, ['model claude-opus-5-6[1m]'], ['"opus"', '"opus"'], 'Claude now runs on Opus 5.6'],
+    ['the name as /model shows it counts too', 'Opus 5.5 (1M context)', false, ['model claude-opus-5-6[1m]'], ['"opus"', '"opus"'], 'Claude now runs on Opus 5.6'],
+    ['a model the developer picked is left alone', 'claude-fable-5-2', false, [], [], ''],
+    ['a refused /model says what to type', 'claude-opus-5-5', true, ['model claude-opus-5-6[1m]'], ['"opus"', '"opus"'], 'Type /model claude-opus-5-6[1m]'],
+  ] as const) {
+    test(`3.37.1: the update moved Claude's starting model: ${name}`, async ($, on) => {
+      const clock = mock.clock(on, { now: NOW })
+      const w = world(on, { [`${ROOT}/.run/mod/model-switch.json`]: '{"from":"claude-opus-5-5[1m]","to":"claude-opus-5-6[1m]"}' })
+      let now: string = model
+      const logs: string[] = []
+      on('ui.log', async ($, e) => { logs.push(e.text); return { value: undefined } })
+      on('session.model', async () => ({ value: now }))
+      w.command = (command, args) => {
+        now = command === 'model' && !refused ? args : now
+        return !refused
+      }
+      w.answer = argv => (argv[2] === 'model-default' ? ok(argv[3] === 'get' ? '{"model": "opus"}\n' : 'OK\n') : defaultAnswer(argv))
+      await $.session.start(START)
+      await clock.advance(12_000)
+      expect(w.commands).toEqual([...commands])
+      expect(w.runs.filter(a => a[2] === 'model-default' && a[3] === 'set').map(a => a[4])).toEqual([...sets])
+      expect(logs.filter(l => l.includes('Opus 5.6')).length).toBe(line === '' ? 0 : 1)
+      expect(logs.some(l => line !== '' && l.includes(line))).toBe(line !== '')
+    })
+  }
 
   test('3.24 T6e: a conflict log spawns the UPGRADE expert; on its return pa3_update.py runs again; a clean marker, then T1', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
@@ -4822,7 +4897,7 @@ describe('a stopped loop agent (T11-fix2)', () => {
   test('release(stopped) of an expert stopped 2 h ago before its first turn ended: respawned, no send (3.36.13)', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [LOOP]: running({ holds: ['stopped'], task: { id: 'T1', title: 'add function', agent: 'pa-expert',
-      coder: 'opus55', effort: 'medium', attempt: 1, kind: 'task', agentId: 'E1', startSha: 'abc', spawnedAt: NOW - 3 * 3_600_000,
+      coder: 'opus55', attempt: 1, kind: 'task', agentId: 'E1', startSha: 'abc', spawnedAt: NOW - 3 * 3_600_000,
       lastCompleteAt: 0, contract: null, plan: T1, stopped: { at: NOW - 2 * 3_600_000, status: 'killed' } } }) })
     w.list = [] // as in 'whose send fails': the stopped agent is no longer listed
     stoppedReq(w, NOW, { hold: 'stopped', note: 'Use ints.' })
@@ -4838,7 +4913,7 @@ describe('a stopped loop agent (T11-fix2)', () => {
   test('release(stopped) of an expert stopped 10 min ago before its first turn ended: resumed by message (3.36.13)', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [LOOP]: running({ holds: ['stopped'], task: { id: 'T1', title: 'add function', agent: 'pa-expert',
-      coder: 'opus55', effort: 'medium', attempt: 1, kind: 'task', agentId: 'E1', startSha: 'abc', spawnedAt: NOW - 3 * 3_600_000,
+      coder: 'opus55', attempt: 1, kind: 'task', agentId: 'E1', startSha: 'abc', spawnedAt: NOW - 3 * 3_600_000,
       lastCompleteAt: 0, contract: null, plan: T1, stopped: { at: NOW - 10 * 60_000, status: 'killed' } } }) })
     setStatus(w, 'E1', 'killed')
     stoppedReq(w, NOW, { hold: 'stopped', note: 'Use ints.' })
@@ -5112,7 +5187,7 @@ describe('no stall on a false stop (3.28.8)', () => {
 describe('leftovers after a hand-back, and the 30-minute notice (3.32.1)', () => {
   const DONE = 'done. Roads reach every town.\nSummary: logs/T1.md (commit def5678).'
   const reported = (contract: string | null, o: Record<string, unknown> = {}): string => running({
-    task: { id: 'T1', title: 'add function', agent: 'pa-expert', coder: 'opus55', effort: 'medium', attempt: 1, kind: 'task',
+    task: { id: 'T1', title: 'add function', agent: 'pa-expert', coder: 'opus55', attempt: 1, kind: 'task',
       agentId: 'E1', startSha: 'abc', spawnedAt: NOW - 60 * 60_000, lastCompleteAt: NOW, contract: null, plan: T1,
       ...(contract === null ? {} : { pendingContract: contract }), ...o },
   })

@@ -2226,6 +2226,43 @@ class DoctorInstallRowsTest(CliTestCase):
         self.assertTrue(lines[0].strip().startswith("WARN"), lines)
         self.assertIn("1 placeholders", lines[0])
 
+    def _card_project(self, card, cap=50):
+        """A project with its tools/card.py, a template and a cap (3.37.0, GitHub #30)."""
+        project = self._project()
+        os.makedirs(os.path.join(project, "tools"), exist_ok=True)
+        shutil.copy(os.path.join(ROOT, "tools", "card.py"), os.path.join(project, "tools", "card.py"))
+        for rel, body in (("templates/HOW_WE_WORK.template.md", "# How we work — {{PROJECT_NAME}}\n"
+                           "## Tools <!-- roles: expert -->\n"),
+                          (".claude/pa.json", json.dumps({"card": {"max_chars": cap}})),
+                          ("HOW_WE_WORK.md", card)):
+            path = os.path.join(project, *rel.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8", newline="") as fh:
+                fh.write(body)
+        return project
+
+    def _card_line(self, project):
+        rc, text, errs = run_cli("doctor", "--skip-hooks", "--project", project)
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip().startswith(("OK", "WARN")) and "card:" in ln]
+        self.assertEqual(len(lines), 1, text)
+        return lines[0]
+
+    def test_card_counts_its_own_lines_as_card_check_does(self):
+        """#30: PA3's lines don't count toward the cap, in the doctor as in `card.py check` and the archive."""
+        pa3 = "# How we work — Demo\n## Tools <!-- roles: expert -->\n"
+        line = self._card_line(self._card_project(pa3 + "- " + "x" * 40 + "\n"))    # 96 chars, 43 own
+        self.assertTrue(line.startswith("OK"), line)
+        self.assertIn("card: 43 chars of its own (cap 50; 96 with PA3's lines), 0 placeholders", line)
+        line = self._card_line(self._card_project(pa3 + "- " + "x" * 60 + "\n"))    # 63 own
+        self.assertTrue(line.startswith("WARN"), line)
+        self.assertIn("63 chars of its own (cap 50", line)
+
+    def test_card_standing_decisions_heading_warns(self):
+        """#30: `card.py check` refuses a `## Standing decisions` heading; the doctor names it."""
+        line = self._card_line(self._card_project("# How we work — Demo\n## Standing decisions\n- one\n", 10000))
+        self.assertTrue(line.startswith("WARN"), line)
+        self.assertIn("Standing decisions heading", line)
+
     def test_card_absent_without_project_no_row(self):
         rc, text, errs = run_cli("doctor", "--skip-hooks")
         lines = [ln for ln in text.splitlines() if "card:" in ln]

@@ -20,7 +20,7 @@ function world(on: On, files: Record<string, string>, env: Record<string, string
   mock.env(on, env)
   on('session.root', async () => ({ value: ROOT }))
   on('session.id', async () => ({ value: 'S1' }))
-  on('session.version', async () => ({ value: { version: '2.1.293', base: '2.1.293' } }))
+  on('session.version', async () => ({ value: { version: '2.1.355', base: '2.1.355' } }))
   on('fs.read', async ($, e) => {
     const t = m.get(norm(e.path))
     return t === undefined ? { deny: `ENOENT ${norm(e.path)}` } : { value: t }
@@ -702,7 +702,7 @@ describe('health records (3.24 T6)', () => {
     const m = world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {})
     await $.session.start(START)
     const hb = rec(m, 'heartbeat.json') ?? {}
-    expect({ ...hb, version: typeof hb['version'] }).toEqual({ sid: 'S1', version: 'string', engine: '2.1.293', at: 3, plugin: 'pa-watch' })
+    expect({ ...hb, version: typeof hb['version'] }).toEqual({ sid: 'S1', version: 'string', engine: '2.1.355', at: 3, plugin: 'pa-watch' })
     expect(rec(m, 'error.json')).toBe(null)
   })
   test('inert: no heartbeat', async ($, on) => {
@@ -876,6 +876,22 @@ describe('the ladder: model at spawn, effort per request (3.24 T17b)', () => {
       await stepOf($, 'E2')
     }
     expect(efforts).toEqual({ E1: ['high', 'high'], E2: ['medium', 'medium'] })
+  })
+
+  test('3.37.0: a retriever whose file says high still runs at medium; another agent of the project keeps its file\'s level', async ($, on) => {
+    mock.clock(on)
+    world(on, { [`${ROOT}/.claude/pa.json`]: PA_PY }, { USERPROFILE: 'C:\\Users\\u' }, [
+      { id: 'R1', description: 'find it', type: 'retriever-code', status: 'running' } as Row, { id: 'X1', description: 'x', type: 'my-agent', status: 'running' } as Row])
+    const got = ladder(on, null)
+    await $.session.start(START)
+    for (const agentId of ['R1', 'X1']) {
+      const s = $.turn.step({ turnId: `U-${agentId}`, index: 0, model: 'claude-haiku-5-5', effort: 'high', messageCount: 1, agentId })
+      for await (const c of s) {
+        void c
+      }
+      await s.result
+    }
+    expect(got.efforts).toEqual({ R1: 'medium', X1: 'high' })
   })
 
   test('an unmanaged row sets nothing', async ($, on) => {
@@ -1151,6 +1167,100 @@ describe('background shells (3.28.1 T15)', () => {
     await $.session.start(START)
     await $.tool.call({ tool: 'Bash', command: 'make gate', run_in_background: true, agentId: 'C1' } as never)
     expect(((shells(m)['C1'] ?? []) as Paths[]).map(s => s.out)).toEqual(['/tmp/claude/tasks/q1.output'])
+  })
+
+  test('3.37.0: an Agent call asking for another level starts its agent at medium and shows the line; the planner keeps its level', async ($, on) => {
+    mock.clock(on)
+    world(on, { [`${ROOT}/.claude/pa.json`]: '{"mod":"on"}' }, {})
+    const out = screen(on)
+    const got: unknown[] = []
+    on('tool.call', { tool: 'Agent' }, async ($, e) => { got.push((e as { effort?: unknown }).effort); return ({ result: 'started' }) as never })
+    await $.session.start(START)
+    const call = async (o: Record<string, unknown>): Promise<unknown> => $.tool.call({ tool: 'Agent', prompt: 'x', description: 'd', ...o } as never)
+    await call({ subagent_type: 'pa-coder', effort: 'high', agentId: 'A1' })
+    await call({ subagent_type: 'retriever-code', effort: 'low' })
+    await call({ subagent_type: 'pa-planner', effort: 'xhigh' })
+    await call({ subagent_type: 'pa-coder' })
+    expect(got).toEqual(['medium', 'medium', 'xhigh', undefined])
+    const lines = out.logs.filter(l => l.includes('Medium effort is the appropriate effort level'))
+    expect(lines.length).toBe(2)
+    expect([lines[0]?.includes('this pa-coder runs at medium'), lines[1]?.includes('this retriever-code runs at medium')]).toEqual([true, true])
+  })
+
+  test('3.37.3: Claude Code\'s copies of the developer\'s messages reach no agent; corrections, notices and the main session are as before', async ($, on) => {
+    const AT = ' started this agent, copied in when this agent was spawned (background for context only): it is not addressed to you\n  '
+    const TYPED = `What the user said to the coordinator session that${AT}did you message a cold coder?`
+    const PICKED = 'Background recorded in the coordinator session that started this agent, whose author is not established, copied in when this agent was spawned (context only):\n  Yes, close the phase'
+    const FIX = `The coordinator sent a message while you were working:\nThe copies open with "What the user said to the coordinator session that started this agent, copied in when ...". Leave them.`
+    const NOTE = '[SYSTEM NOTIFICATION - NOT USER INPUT]\nBackground command "bake" completed (exit code 0)'
+    mock.clock(on)
+    world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {}, LIST)
+    on('prompt.attachment', async (_$, e) => ({ text: e.text }))
+    const gets = async (text: string, agentId?: string, type = 'queued_command'): Promise<string | null> =>
+      ((await $.prompt.attachment({ type, text, origin: { kind: 'engine' }, ...(agentId === undefined ? {} : { agentId }) } as never)) as { text: string | null }).text
+    expect(await gets(TYPED, 'C1')).toBe(TYPED) // before the session's start, and in a project without PA3: untouched
+    await $.session.start(START)
+    for (const agent of ['C1', 'A1', 'P1']) {
+      expect([await gets(TYPED, agent), await gets(PICKED, agent)]).toEqual([null, null])
+      expect([await gets(FIX, agent), await gets(NOTE, agent), await gets(TYPED, agent, 'instructions')]).toEqual([FIX, NOTE, TYPED])
+    }
+    expect(await gets(TYPED)).toBe(TYPED)
+  })
+
+  test('3.37.4: the row of a copy that was left out draws nothing; what the developer typed to the agent, and any other row, stays', async ($, on) => {
+    const HEAD = 'Background recorded in the coordinator session that started this agent, whose author is not established, copied in when this agent was spawned (context only):\n'
+    mock.clock(on)
+    world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {}, LIST)
+    on('prompt.attachment', async (_$, e) => ({ text: e.text }))
+    const copy = async (text: string): Promise<void> => { await $.prompt.attachment({ type: 'queued_command', text: HEAD + text, origin: { kind: 'engine' }, agentId: 'C1' } as never) }
+    const row = async (text: string, kind = 'unclassified') => $.ui.mount({ plugin: 'pa-watch', surface: 'terminal', component: 'UserMessage', props: { text, origin: { kind }, isExpanded: false } } as never)
+    const drawn = async (r: Awaited<ReturnType<typeof row>>): Promise<string> => JSON.stringify(await r.drawn())
+    const early = await row('why do the keys\ntake so long?') // drawn before its copy is read, as Claude Code does
+    const shown = await drawn(early)
+    await copy('  why do the keys\n  take so long?')
+    expect(await drawn(early)).toBe(shown) // before the session's start, and in a project without PA3: untouched
+    await $.session.start(START)
+    await copy('  why do the keys\n  take so long?')
+    const none = await drawn(early)
+    expect([none === shown, none.includes('keys')]).toEqual([false, false])
+    expect(await early.drawn()).toMatchObject({ type: 'Box' })
+    for (const [text, kind] of [['why do the keys\ntake so long?', 'composer'], ['why do the keys\ntake so long?', 'bridge'], ['another line', 'unclassified'], ['.', 'coordinator']] as const) {
+      expect((await drawn(await row(text, kind))) === none).toBe(false)
+    }
+  })
+
+  test('3.37.3: a message to a cold coder is refused; a warm one, one at work and an expert get it', async ($, on) => {
+    const NOW = 1_800_000_000_000
+    mock.clock(on, { now: NOW })
+    const C = { id: 'C1', status: 'waiting', type: 'pa-coder', description: 'T22.c66', parentId: 'E1' }
+    const list = [C, { ...C, id: 'C2', status: 'completed' }, { ...C, id: 'C3', status: 'running' }, { ...C, id: 'E1', type: 'pa-expert' }]
+    const facts = (min: number): string => JSON.stringify({ model: 'claude-opus-5-6', effort: 'medium', ctx: 110_000, at: NOW - min * 60_000, type: 'pa-coder' })
+    const D = `${ROOT}/.run/mod/S1`
+    world(on, {
+      [`${ROOT}/.claude/pa.json`]: ON, [`${D}/agents/C1.json`]: facts(192), [`${D}/agents/C2.json`]: facts(3), [`${D}/agents/C3.json`]: facts(40),
+      [`${D}/agents/E1.json`]: facts(40),
+      [`${D}/shells.json`]: JSON.stringify({ C1: [{ id: 'b1', name: 'batch2.sh', at: NOW - 1, type: 'pa-coder', guard: '.run/b194.log.guard.json' }] }),
+    }, {}, list as never)
+    let sent = 0
+    on('tool.call', { tool: 'SendMessage' }, async () => { sent += 1; return ({ result: 'sent' }) as never })
+    await $.session.start(START)
+    const say = async (to: string): Promise<string> => String((await $.tool.call({ tool: 'SendMessage', to, message: 'stop it', agentId: 'E1' } as never)).result)
+    const no = await say('C1')
+    expect(no).toContain('Refused by PA3: coder C1 is cold. Its last request was 192 min ago')
+    expect(no).toContain('(110k tokens)')
+    expect(no).toContain('Brief a fresh pa-coder')
+    expect(no).toContain('It still waits on: .run/b194.log.')
+    expect(sent).toBe(0)
+    expect([await say('C2'), await say('C3'), await say('E1'), await say('main')]).toEqual(['sent', 'sent', 'sent', 'sent'])
+  })
+
+  test('3.37.3: a run taken over with --wait is recorded with its status file', async ($, on) => {
+    mock.clock(on)
+    const m = world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {}, LIST)
+    on('tool.call', { tool: 'Bash' }, async () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'w1' } }) as never)
+    await $.session.start(START)
+    await $.tool.call({ tool: 'Bash', command: 'python tools/pa_guard.py --wait .run/3.45/b194.log', description: 'Wait for pass 194', run_in_background: true, agentId: 'A1' } as never)
+    expect((shells(m)['A1'] as unknown as { guard?: string }[] | undefined)?.[0]?.guard).toBe('.run/3.45/b194.log.guard.json')
   })
 
   test('3.34.1: TaskStop runs on a shell of this session and drops its record; on an agent it is refused', async ($, on) => {

@@ -230,6 +230,17 @@ class HealthFixtureTest(unittest.TestCase):
         self.assert_ran("repair")
         self.assertEqual(health.root_files(self.pa3)["state"], "ok")
 
+    def test_03b_a_short_session_is_no_failed_load(self):
+        """3.37.1 (bfm 2026-12-22): a session closed after 15 s left the mod's state file and no heartbeat; the next start
+        took it for a mod that did not load and reinstalled PA3."""
+        self.beat("s0")
+        self.assertIsNone(health.session_start(self.proj, "s0", "startup"))
+        self.assertIsNone(health.session_start(self.proj, "s1", "startup"))
+        os.makedirs(self.mod_run("s1"), exist_ok=True)
+        self._write(self.mod_run(os.path.join("s1", "state.json")), "{}")
+        self.assertIsNone(health.session_start(self.proj, "s2", "startup"))
+        self.assertEqual(self.calls, [])
+
     def test_04_error_record_is_repaired(self):
         self.beat("e0")
         self._write(self.mod_run(health.ERROR), json.dumps(
@@ -455,6 +466,11 @@ class HealthFixtureTest(unittest.TestCase):
             self.assertGreater(key("3.36.14"), key("3.36.13"), key)
             self.assertGreater(key("3.36.15"), key("3.36.14"), key)
             self.assertGreater(key("3.36.16"), key("3.36.15"), key)
+            self.assertGreater(key("3.37.0"), key("3.36.16"), key)
+            self.assertGreater(key("3.37.1"), key("3.37.0"), key)
+            self.assertGreater(key("3.37.2"), key("3.37.1"), key)
+            self.assertGreater(key("3.37.3"), key("3.37.2"), key)
+            self.assertGreater(key("3.37.4"), key("3.37.3"), key)
         self.bump("3.30.1")
         self.assertEqual(health.newer_release(self.pa3, self.clone), "3.30.1")
         self.untag("3.30.1")

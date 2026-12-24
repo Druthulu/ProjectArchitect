@@ -2,7 +2,7 @@
 // copy (mod/pa-watch/hooks/activation.ts); plugins never import across each other.
 
 /** The lowest Claude Code release the mod runs on: P3b, path 0 and the file channel were verified there (3.21). */
-export const VERSION_FLOOR = '2.1.292'
+export const VERSION_FLOOR = '2.1.354'
 
 export type Decision = { active: boolean; reason: string }
 

@@ -2,13 +2,13 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { LoopState, LoopTask } from '../types'
 import {
-  agentFor, effortFor, effortHint, bandLine, closeNotice, plannerIdOf, defaultLoop, keepSummary, summariesOf, editIsDecision, FORWARD_TTL_MS, NO_CONTRACT_QUIET_MS, OWNER_STALE_MS, ownsLoop, parseLoop, popHold, pushHold, queuedTo, releaseHold, routeStatus,
+  agentFor, bandLine, closeNotice, plannerIdOf, defaultLoop, keepSummary, summariesOf, editIsDecision, FORWARD_TTL_MS, NO_CONTRACT_QUIET_MS, OWNER_STALE_MS, ownsLoop, parseLoop, popHold, pushHold, queuedTo, releaseHold, routeStatus,
   desktopText, ownerLive, ownerProcOf, SECOND_WINDOW_TEXT, runEnded, RUN_QUIET_MS, serializeLoop, silenceReleases, takesOver, taskCountIn, topHold, waitSpec, windowResumes, planCounts, projectName, sessionTitle,
   quietReply, nextPhaseOf, recalcSessions, withPhaseSid, archiveOf, bgJobOf, curateQuestion, firstRunLine, intakeCapNotice, intakeDue, intakeOwed, intakeTriesOf,
   markerOf, modFilesKey, shellsOf, externalReminder, setupNotice, runRunning, runToReport, RUN_REPORT_MS, RUN_STALE_MS, updateDoneNotice, updateKind, updateOutcome, UPDATE_LOG, UPGRADE_MD,
   extHealthOf, extHealthNotice, generalizableCount, bankQuestion, bankTask, bankNotice, startCheckOffline, startCheckState,
   batchDoneNotice, batchOf, driveOf, talkLine, withDrive, doneInName, STALL_NOTICE_MS, proposalOf,
-  stopNotice, UNREAD_CHARS, cardMergeOf, openPhaseOf, finishedTaskDirs, catchUpNotice, mergeNotice, mergeText, CATCH_UP_QUESTION, mergeSeenOf, mergeSeenText, unseenMerge,
+  stopNotice, UNREAD_CHARS, cardMergeOf, openPhaseOf, finishedTaskDirs, catchUpNotice, runReviewNotice, mergeNotice, mergeText, CATCH_UP_QUESTION, mergeSeenOf, mergeSeenText, unseenMerge,
   expertsOf, formerIdsOf, MAX_FORMER, redirectOf, taskChild, manualUpdate, UPDATE_ENV, endedWords, runEndedNotice, BLOCK_CHARS,
   offlineNotice, START_NOTICE_MARK, withoutStartNotices,
 } from './loop'
@@ -32,7 +32,10 @@ describe('the one-time cookbook banking (3.30)', () => {
     expect(bankQuestion(1, 0)).toContain('mark 1 lesson for the cookbook (0 in the current phase)')
     expect(bankTask('T11')).toBe('add-task --title "Bank the waiting cookbook lessons (one time, PA3 3.30)" --done-when ' +
       '"every lesson a task summary marks generalizable is banked in the cookbook or ruled out, by the project cookbook ' +
-      'guidelines" --coder none --after T11')
+      'guidelines: PY tools/task_log.py gotchas --kind generalizable --all lists them, each is checked against the cookbook ' +
+      '(its index cites a source phase and task), the ones never banked are banked, and a tool bug or a one-off is ruled out ' +
+      'in one line of the summary" --coder none --after T11')
+    expect(bankTask('T11')).not.toMatch(/[;|`$]|&&/) // what plan_edit refuses
     expect(bankTask('')).not.toContain('--after')
     expect(bankNotice(true, 'T11')).toContain(`command \`${bankTask('T11')}\``)
     expect(bankNotice(false)).toContain('put off the one-time cookbook banking')
@@ -52,7 +55,7 @@ describe('external coder health (3.30)', () => {
 })
 
 const TASK: LoopTask = {
-  id: 'T4', title: 'pure modules', agent: 'expert-opus55', coder: 'opus55', effort: 'medium', attempt: 1, kind: 'task',
+  id: 'T4', title: 'pure modules', agent: 'expert-opus55', coder: 'opus55', attempt: 1, kind: 'task',
   agentId: 'a1', startSha: 'abc1234', spawnedAt: 1_000, lastCompleteAt: 0, contract: null,
 }
 const with_ = (p: Partial<LoopState>): LoopState => ({ ...defaultLoop(), ...p })
@@ -254,22 +257,14 @@ describe('decisions', () => {
   })
 
   test('agent for a column (3.25 T6b): none or an old expert type is pa-expert; another passes through, -5m to 1h', async () => {
-    expect(agentFor('expert-opus55-5m', 'medium')).toBe('pa-expert')
-    expect(agentFor('expert-fable-5m', 'high')).toBe('pa-expert')
-    expect(agentFor('expert-fable', 'medium')).toBe('pa-expert')
-    expect(agentFor(null, 'high')).toBe('pa-expert')
-    expect(agentFor('-', null)).toBe('pa-expert')
-    expect(agentFor('my-agent-5m', null)).toBe('my-agent')
+    expect(agentFor('expert-opus55-5m')).toBe('pa-expert')
+    expect(agentFor('expert-fable-5m')).toBe('pa-expert')
+    expect(agentFor('expert-fable')).toBe('pa-expert')
+    expect(agentFor(null)).toBe('pa-expert')
+    expect(agentFor('-')).toBe('pa-expert')
+    expect(agentFor('my-agent-5m')).toBe('my-agent')
   })
 
-  test('effort for an entry (3.25 T6b): its own, else high for an old expert-fable column, else medium; the hint', async () => {
-    expect(effortFor('expert-fable', null)).toBe('high')
-    expect(effortFor('expert-fable-5m', '')).toBe('high')
-    expect(effortFor('expert-fable', 'medium')).toBe('medium')
-    expect(effortFor(null, 'high')).toBe('high')
-    expect(effortFor('-', null)).toBe('medium')
-    expect(effortHint('high')).toBe('[effort high]')
-  })
 })
 
 describe("the band's loop line (3.23 T13)", () => {
@@ -593,6 +588,14 @@ describe('the start check (3.30.2)', () => {
     expect(startCheckState(t({ state: 'offline' }), 'S1', 100_000, 100_000)).toBe('done')
   })
 
+  test('3.37.1: the check answered before an update run still counts when the mod reloads itself after it', () => {
+    const t = JSON.stringify({ session: 'S1', at: 100, update: true, state: 'done' }) // answered at 100 s, the run ended at 196 s
+    expect(startCheckState(t, 'S1', 197_000, 198_000)).toBe('pending') // too old by itself
+    expect(startCheckState(t, 'S1', 197_000, 198_000, 196_000)).toBe('update')
+    expect(startCheckState(t, 'S1', 900_000, 901_000, 196_000)).toBe('pending') // a later start of the session: its own check
+    expect(startCheckState(t, 'S2', 197_000, 198_000, 196_000)).toBe('pending')
+  })
+
   test('withoutStartNotices (3.36.15): an earlier start\'s own notice goes, every other message stays', () => {
     const start = offlineNotice('py tools/pa3_update.py')
     const check = offlineNotice('py tools/pa3_update.py', 'check')
@@ -681,6 +684,10 @@ describe('3.33', () => {
     const none = { card: [], claudeMd: [] }
     const go = catchUpNotice(true, none)
     expect(go).toContain('run_cleanup.py --cites')
+    for (const job of [go, runReviewNotice(true)]) { // 3.37.2: the steps are packaged, in no agent file
+      expect(job).toContain('by the steps in templates/RUN_CLEANUP.md')
+      expect(job).not.toContain('your instructions')
+    }
     expect(go).toContain('cleanup({summary})')
     expect(go).toContain('call release({hold: "session"})') // 3.35: the chosen catch-up holds the loop until it ends
     expect(go).not.toContain('Merge each')

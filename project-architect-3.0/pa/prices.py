@@ -4,7 +4,9 @@ Public:
     PRICES                       seed rows (model_key, priority, effective_from, ...)
     PRICES_VERSION               stamp stored in meta.prices_version
     normalize_model(model)       strip "[1m]" and a -YYYYMMDD suffix, lowercase
-    model_key(model)             first matching PRICES key by priority, else None
+    model_key(model)             first matching key (shipped or learned) by priority, else None
+    learned_rows() / all_rows()  3.37.0: rows pa/price_learn.py learned (<ledger>/prices-learned.json), PRICES + them
+    issue(model)                 3.37.0: why a model has no row of its own ("no price", "priced as <key>"), else None
     price_for(model, at=None)    price row dict, or None when the model is unknown
     tokenizer_for(model, at=None)
     cost_of(usage, model, ttl_default="1h", at=None, ctx=None) -> (cost_usd, parts)
@@ -37,7 +39,7 @@ its ``PROMPT_TIERS`` rates once that request's own prompt (input + cache write
 
 import re
 
-PRICES_VERSION = "2026-11"     # was "2026-10"; 3.32.16: fable-5-2 (was "2026-09"; 3.22: haiku-5-5, sonnet-5-5 read 0.10)
+PRICES_VERSION = "2026-12"     # was "2026-11"; 3.37.0: opus-5-6, sonnet-5-6 (was "2026-10"; 3.32.16: fable-5-2 (was "2026-09"; 3.22: haiku-5-5, sonnet-5-5 read 0.10)
 
 # (model_key, priority, effective_from, input, write_5m, write_1h, read, output, tokenizer, window)
 # window "1m" marks the 1M-context models (savings reads it as the context size).
@@ -50,9 +52,14 @@ PRICES = [
     ("opus-4-6",   30, "2026-09-01",  5.0,  6.25, 10.0, 0.50, 25.0, "old", "1m"),
     ("opus-4-7",   40, "2026-09-01",  5.0,  6.25, 10.0, 0.50, 25.0, "new", "1m"),
     ("opus-4-8",   41, "2026-09-01",  5.0,  6.25, 10.0, 0.50, 25.0, "new", "1m"),
+    # 3.37.0: Opus 5.6 and Sonnet 5.6 (released 2026-12-21; Claude Code 2.1.354's default Opus and Sonnet): without
+    # their rows they matched "opus-5" ($5/$25, reads $0.50) and "sonnet-5" (reads $0.20). Pricing page: Opus 5.6
+    # $4/$20, 5m writes $5, 1h writes $8, reads $0.20; Sonnet 5.6 $2/$10, $2.50, $4, reads $0.10; no prompt-length tier.
+    ("opus-5-6",   41, "2026-12-21",  4.0,  5.00,  8.0, 0.20, 20.0, "new", "1m"),
     ("opus-5-5",   41, "2026-09-01",  4.0,  5.00,  8.0, 0.20, 20.0, "new", "1m"),
     ("opus-5",     42, "2026-09-01",  5.0,  6.25, 10.0, 0.50, 25.0, "new", "1m"),
     ("opus",       50, "2026-09-01",  5.0,  6.25, 10.0, 0.50, 25.0, "new", None),
+    ("sonnet-5-6", 59, "2026-12-21",  2.0,  2.50,  4.0, 0.10, 10.0, "new", "1m"),
     ("sonnet-5-5", 59, "2026-09-28",  2.0,  2.50,  4.0, 0.20, 10.0, "new", "1m"),
     # 3.22: cache hits 5% of input ("$0.10 USD on Claude Sonnet 5.5", pricing page prompt-caching
     # section; its model table still shows 0.20); earlier turns keep the 2026-09-28 row.
@@ -113,22 +120,109 @@ def normalize_model(model):
     return m
 
 
+# 3.37.0: prices learned at run time (pa/price_learn.py) live beside the ledger, outside the signed package:
+# <ledger>/prices-learned.json {"rows": [{model_key, effective_from, input, write_5m, write_1h, read, output,
+# tokenizer, window, source, learned_at}]}. A shipped row for the same key always wins.
+LEARNED_FILE = "prices-learned.json"
+_LEARNED = {"path": None, "mtime": None, "checked": 0.0, "rows": ()}
+_LEARNED_TTL_S = 5.0
+
+
+def learned_path():
+    from . import paths
+    return __import__("os").path.join(paths.ledger_dir(), LEARNED_FILE)
+
+
+def _shipped_priority(key):
+    """The priority a learned ``key`` takes: just ahead of the shipped key that would otherwise price it."""
+    m = key if key.startswith(("claude-", "deepseek", "glm", "qwen")) else "claude-" + key
+    for tup in sorted(PRICES, key=lambda r: r[1]):
+        if tup[0] in m:
+            return tup[1] - 0.5
+    return 199.5
+
+
+def learned_rows():
+    """The learned rows as ``PRICES``-shaped tuples (shipped keys left out), re-read when the file changes."""
+    import os
+    import time as _time
+    now = _time.monotonic()
+    try:
+        path = learned_path()
+    except Exception:
+        path = ""
+    if path == _LEARNED["path"] and now - _LEARNED["checked"] < _LEARNED_TTL_S:
+        return _LEARNED["rows"]
+    _LEARNED["checked"] = now
+    try:
+        mtime = os.path.getmtime(path) if path and os.path.isfile(path) else None
+    except Exception:
+        mtime = None
+    if path == _LEARNED["path"] and mtime == _LEARNED["mtime"]:
+        return _LEARNED["rows"]
+    rows = []
+    if mtime is not None:
+        try:
+            import json
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            shipped = {t[0] for t in PRICES}
+            for r in (data.get("rows") or []) if isinstance(data, dict) else []:
+                k = str(r.get("model_key") or "").strip().lower()
+                vals = [r.get(f) for f in _RATE_KEYS]
+                if not k or k in shipped or not all(isinstance(v, (int, float)) and v >= 0 for v in vals):
+                    continue
+                rows.append((k, _shipped_priority(k), str(r.get("effective_from") or "2000-01-01")[:10],
+                             *[float(v) for v in vals], r.get("tokenizer"), r.get("window")))
+        except Exception:
+            rows = []
+    _LEARNED.update(path=path, mtime=mtime, rows=tuple(rows))
+    _KEY_CACHE.clear()
+    return _LEARNED["rows"]
+
+
+def all_rows():
+    """``PRICES`` plus the learned rows (:func:`learned_rows`)."""
+    return list(PRICES) + list(learned_rows())
+
+
 def model_key(model):
-    """The first ``PRICES`` key contained in the normalized id, or None."""
+    """The first price key (shipped or learned) contained in the normalized id, or None."""
     m = normalize_model(model)
     if not m:
         return None
+    rows = all_rows()
     hit = _KEY_CACHE.get(m)
     if hit is not None:
         return hit or None
     found = ""
-    for tup in sorted(PRICES, key=lambda r: r[1]):
+    for tup in sorted(rows, key=lambda r: r[1]):
         if tup[0] in m:
             found = tup[0]
             break
     if len(_KEY_CACHE) < 512:
         _KEY_CACHE[m] = found
     return found or None
+
+
+def own_key(model):
+    """The key a Claude model's own row would have (``claude-opus-5-6[1m]`` -> ``opus-5-6``), else None."""
+    m = normalize_model(model)
+    return m[len("claude-"):] if m.startswith("claude-") else None
+
+
+def issue(model):
+    """3.37.0: why ``model`` is not priced by a row of its own, or None when it is.
+
+    ``"no price"`` when no row matches (its cost reads $0); for a Claude model, ``"priced as <key>"`` when a
+    broader row prices it (``claude-opus-5-6`` by ``opus-5`` before 3.37.0)."""
+    key = model_key(model)
+    if not key:
+        return "no price"
+    own = own_key(model)
+    if own and own != key and own.startswith(key + "-") and own[len(key) + 1:][:1].isdigit():
+        return "priced as %s" % key
+    return None
 
 
 def _at_key(at):
@@ -146,7 +240,7 @@ def price_for(model, at=None):
     key = model_key(model)
     if not key:
         return None
-    rows = [_row(t) for t in PRICES if t[0] == key]
+    rows = [_row(t) for t in all_rows() if t[0] == key]
     rows.sort(key=lambda r: r["effective_from"])
     when = _at_key(at)
     chosen = None

@@ -3006,18 +3006,19 @@ _MODEL_NAME_RE = re.compile(r"^(?:claude-)?([a-z]+)-(\d+(?:-\d+)?)(?![0-9])")
 _OVER_TOKENS_RE = re.compile(r"(?i)\bover\s+([0-9][0-9,]*)\s*(k\b)?\s*(?:tokens)?")
 
 
-def _label_model_key(cell):
+def _label_model_key(cell, any_key=False):
     """``Claude Fable 5.1 <tagline>`` / ``claude-fable-5-1`` -> ``(key, named)``.
 
     3.22: the exact ``pa.prices`` key ``<family>-<version>`` or None -- never the
     substring fallback (``Claude Opus 4.5`` must not price as ``opus``); ``named``
-    says the cell looks like a model name, so an unmapped row is reported."""
+    says the cell looks like a model name, so an unmapped row is reported.
+    3.37.0: ``any_key`` returns the ``<family>-<version>`` key of a model the table lacks (pa/price_learn.py)."""
     slug = re.sub(r"[^a-z0-9]+", "-", str(cell or "").lower()).strip("-")
     m = _MODEL_NAME_RE.match(slug)
     if not m:
         return None, slug.startswith("claude-")
     key = "%s-%s" % m.groups()
-    return (key if any(t[0] == key for t in prices.PRICES) else None), True
+    return (key if any_key or any(t[0] == key for t in prices.all_rows()) else None), True
 
 
 def _header_field(cell):
@@ -3038,7 +3039,7 @@ def _header_field(cell):
     return None
 
 
-def parse_price_table(text, skipped=None):
+def parse_price_table(text, skipped=None, any_key=False):
     """Parse a markdown/HTML pricing table into price rows, columns mapped by header text.
 
     3.22: a header row (no ``$`` cells) maps each column by its text (any order,
@@ -3046,7 +3047,7 @@ def parse_price_table(text, skipped=None):
     fields is read.  A row continuing the previous model with "over N tokens"
     (Haiku 5.5's rowspan pair) becomes that row's ``tier`` ``{over, <fields>}``.
     Rows whose model name has no exact ``pa.prices`` key are skipped and, when
-    ``skipped`` is a list, their names appended to it."""
+    ``skipped`` is a list, their names appended to it; ``any_key`` (3.37.0) keeps them under their own key."""
     if "<" in text and ">" in text and "|" not in text:
         text = _strip_html(text)
     elif "<td" in text.lower() or "<tr" in text.lower():
@@ -3076,7 +3077,7 @@ def parse_price_table(text, skipped=None):
         width = max(cols.values()) + 1
         if len(cells) == width - 1 and _money(cells[0]) is not None and model_col == 0:
             cells = [""] + cells                       # HTML rowspan: the model cell is absent
-        key, named = _label_model_key(cells[model_col]) if model_col < len(cells) else (None, False)
+        key, named = _label_model_key(cells[model_col], any_key) if model_col < len(cells) else (None, False)
         vals = {f: _money(cells[i]) if i < len(cells) else None for f, i in cols.items()}
         over = _OVER_TOKENS_RE.search(" ".join(cells))
         if over and prev is not None and (key is None and not named or key == prev["model_key"]):
@@ -3163,7 +3164,7 @@ def _usd(v):
 def _latest_prices():
     """``{model_key: row}`` of each key's latest ``pa.prices.PRICES`` row: the table costs read."""
     latest = {}
-    for tup in sorted(prices.PRICES, key=lambda t: t[2]):
+    for tup in sorted(prices.all_rows(), key=lambda t: t[2]):   # 3.37.0: learned rows too
         latest[tup[0]] = dict(zip(("model_key", "priority", "effective_from", "input", "write_5m",
                                    "write_1h", "read", "output", "tokenizer", "window"), tup))
     return latest
@@ -4527,9 +4528,8 @@ def _doctor_project_mod(doc, project):
         from .install import root as _root
         src = os.path.join(_root.package_root(), "agents")
     preset = pa.get("preset") or "max5"
-    override = pa.get("ladder") if isinstance(pa.get("ladder"), dict) else None
     want = [n[:-3] for n in sorted(os.listdir(src)) if n.endswith(".md")] if os.path.isdir(src) else []
-    want = [a for a in want if a not in ladder.MANAGED or ladder.row(a, preset, override) is not None]
+    want = [a for a in want if a not in ladder.MANAGED or ladder.row(a, preset) is not None]
     agents = os.path.join(project, ".claude", "agents")
     missing = [a for a in want if not os.path.isfile(os.path.join(agents, a + ".md"))]
     if missing:
@@ -4632,8 +4632,78 @@ def _doctor_ladder_spawns(doc, project):
         doc.ok("project: managed spawns match their ladder rows (journal, last 7 days)")
 
 
+def _project_card(project):
+    """The project's ``tools/card.py`` as a module, the copy the archive runs (3.37.0, GitHub #30); None when it is
+    missing or older than 3.33's own-lines count. Loaded, not run: ``check`` would note a savings credit."""
+    path = os.path.join(project, "tools", "card.py")
+    if not os.path.isfile(path):
+        return None
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_pa_project_card", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception:
+        return None
+    if not all(hasattr(mod, n) for n in ("_read_card", "own_chars", "template_text", "_max_chars")):
+        return None
+    return mod
+
+
+def _doctor_rate_periods(doc, conn):
+    """3.37.0: ``doctor`` row: the usage promotion running now, as Claude Code's own usage-bar notice gave it
+    (pa.promo): savings pool its windows apart from full-rate ones. ``conn`` is unused (the record is a file)."""
+    from . import promo
+    try:
+        cur = promo.active()                        # recorded at session start (pa/hooks/session_start.py)
+    except Exception as exc:
+        doc.warn("usage promotion: check failed: %s: %s" % (type(exc).__name__, exc))
+        return
+    if cur:
+        doc.ok("usage promotion: %s (x%g, %s to %s); savings pool its windows apart" % (
+            cur["text"], cur["multiplier"],
+            dt.datetime.fromtimestamp(cur["start"], dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            dt.datetime.fromtimestamp(cur["end"], dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")))
+    else:
+        doc.ok("usage promotion: none running")
+
+
+def _epoch_of(value):
+    """Epoch seconds of ``value`` (epoch number or ISO text), or None."""
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return dt.datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _doctor_prices(doc, conn):
+    """3.37.0: ``doctor`` row: the models seen in 30 days that no row of their own prices, the daily check's
+    Claude Code cross-check findings, and the rows PA3 learned (pa/price_learn.py) for the next release to ship."""
+    from . import price_learn
+    try:
+        found = {f["model"]: f["issue"] for f in price_learn.findings(conn, cross_check=False)}
+        state = price_learn._read_json(price_learn._state_path(), {})
+        for f in (state.get("findings") or []) if isinstance(state, dict) else []:
+            if isinstance(f, dict) and f.get("model") and "Claude Code" in str(f.get("issue")) \
+                    and prices.issue(f["model"]) is None:
+                found.setdefault(f["model"], f["issue"])
+        learned = sorted({r.get("model_key") for r in price_learn.learned() if r.get("model_key")})
+    except Exception as exc:
+        doc.warn("prices: check failed: %s: %s" % (type(exc).__name__, exc))
+        return
+    tail = ("; learned (add to the next release): %s" % ", ".join(learned)) if learned else ""
+    if found:
+        doc.warn("prices: %s%s" % ("; ".join("%s %s" % kv for kv in sorted(found.items())), tail))
+    else:
+        doc.ok("prices: every model seen in %d days has its own row%s" % (price_learn.SEEN_DAYS, tail))
+
+
 def _doctor_card(doc, cfg, project):
-    """``doctor`` row (``--project`` only): HOW_WE_WORK.md vs ``card.max_chars`` (T9).
+    """``doctor`` row (``--project`` only): HOW_WE_WORK.md vs ``card.max_chars`` (T9), counted as ``tools/card.py
+    check`` counts it (3.37.0, GitHub #30): the project's own lines (3.33 C2: PA3's lines don't count), no
+    placeholders, no ``## Standing decisions`` heading.
 
     Doctor only warns -- the archive is what refuses an over-cap or placeholder card.
     """
@@ -4644,11 +4714,24 @@ def _doctor_card(doc, cfg, project):
     if text is None:
         doc.warn("card: HOW_WE_WORK.md not found at %s" % path)
         return
-    chars = len(text)
     cap = int(config.get(cfg, "card.max_chars", 10000) or 10000)
+    card = _project_card(project)
+    if card is not None:
+        try:
+            text = card._read_card(project)
+            own = card.own_chars(text, card.template_text(project))
+            cap = int(card._max_chars(project) or cap)
+        except Exception:
+            card = None
+    if card is None:
+        own = len(text)
     placeholders = len(_CARD_PLACEHOLDER_RE.findall(text))
-    line = "card: %d chars (cap %d), %d placeholders" % (chars, cap, placeholders)
-    if chars > cap or placeholders:
+    standing = bool(re.search(r"^## Standing decisions", text, re.MULTILINE))
+    line = "card: %d chars of its own (cap %d; %d with PA3's lines), %d placeholders" % (
+        own, cap, len(text), placeholders)
+    if standing:
+        line += ", a ## Standing decisions heading (card.py check refuses it)"
+    if own > cap or placeholders or standing:
         doc.warn(line)
     else:
         doc.ok(line)
@@ -4997,6 +5080,8 @@ def cmd_doctor(args):
         turns = int(scalar(conn, "SELECT COUNT(*) FROM turns", (), 0))
         sessions = int(scalar(conn, "SELECT COUNT(*) FROM sessions", (), 0))
         doc.ok("ledger rows: %s turns in %s sessions" % (num(turns), num(sessions)))
+        _doctor_prices(doc, conn)
+        _doctor_rate_periods(doc, conn)
     finally:
         db.close(conn)
 

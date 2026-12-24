@@ -4,14 +4,14 @@ import { auditorBrief, coderLine, curatorBrief, EXPERT_RETURN, expertBrief, fixB
 
 // As `plan_edit.py show --task T1 --json` printed it for templates/PHASE_PLAN.template.md (3.23 T4), plus reads.
 const T1: PlanTask = {
-  id: 'T1', status: 'next', agent: 'expert-opus55', coder: 'opus55', effort: 'medium', review: false, wait_for: null,
+  id: 'T1', status: 'next', agent: 'expert-opus55', coder: 'opus55', review: false, wait_for: null,
   title: 'the parser', done_when: '…', verify: '<cmd>', reads: [], files: ['a.py', 'b.py'], deps: [], est_ctx: '80k',
 }
 
 describe('expert brief', () => {
   test('the fields in order, the plan by commands', async () => {
     const b = expertBrief({ ...T1, reads: ['T2', 'tasks/T3.md'] })
-    expect(b.split('\n').map(l => l.split(':')[0])).toEqual(['TASK', 'PLAN', 'HOW', 'LOGS TO READ', 'CODER', 'EFFORT', 'DONE WHEN', 'RETURN'])
+    expect(b.split('\n').map(l => l.split(':')[0])).toEqual(['TASK', 'PLAN', 'HOW', 'LOGS TO READ', 'CODER', 'DONE WHEN', 'RETURN'])
     expect(b).toContain('TASK: T1 the parser\n')
     expect(b).toContain('PLAN: PY tools/plan_edit.py show --section Context; show --section Interfaces; show --section Cookbook; show --section Research; show --task T1')
     expect(b).toContain('HOW: a.py, b.py\n')
@@ -35,9 +35,9 @@ describe('expert brief', () => {
   })
 
   test('absent fields', async () => {
-    const b = expertBrief({ ...T1, coder: null, effort: null, files: [], verify: null, title: null })
+    const b = expertBrief({ ...T1, coder: null, files: [], verify: null, title: null })
     expect(b).toContain('TASK: T1\n')
-    expect(b).toContain('HOW: none named\nLOGS TO READ: none\nCODER: opus55\nEFFORT: medium\nDONE WHEN: …\n')
+    expect(b).toContain('HOW: none named\nLOGS TO READ: none\nCODER: in-house\nDONE WHEN: …\n')
     expect(readsPath('phase-ends/phase-2.2/tasks/T1.md')).toBe('phase-ends/phase-2.2/tasks/T1.md')
   })
 
@@ -55,18 +55,18 @@ describe('expert brief', () => {
     expect(expertBrief(T1, { card: '## Paths\n', outcomes: ' \n' })).toBe(expertBrief(T1, { card: '## Paths\n' }))
   })
 
-  test('3.3 T7: the CODER line: the task coder, else pa.json external, else opus55; external ones say how they run', async () => {
+  test('3.3 T7: the CODER line: the task coder, else pa.json external, else in-house; external ones say how they run', async () => {
     const EXT = { coder: 'openrouter/deepseek', lanes: { openrouter: 2 }, max_coders: 3, escalate: ['opus55', 'fable'] }
     const run = 'external: brief it in a file and run it with tools/pa_ext.py'
     expect(coderLine('local/qwen', null)).toBe(`local/qwen (${run}; up to 4 at once; on blocked or no report: in-house)`)
     expect(coderLine(null, EXT)).toBe(`openrouter/deepseek (${run}; up to 2 at once; on blocked or no report: opus55 then fable)`)
     expect(coderLine('local/qwen', EXT)).toBe(`local/qwen (${run}; up to 3 at once; on blocked or no report: opus55 then fable)`)
-    expect(coderLine(null, { ...EXT, use: false })).toBe('opus55')
-    expect(coderLine(null, null)).toBe('opus55')
-    expect(coderLine(null, {})).toBe('opus55')
-    expect(coderLine('in-house', EXT)).toBe('opus55')
+    expect(coderLine(null, { ...EXT, use: false })).toBe('in-house')
+    expect(coderLine(null, null)).toBe('in-house')
+    expect(coderLine(null, {})).toBe('in-house')
+    expect(coderLine('in-house', EXT)).toBe('in-house')
     expect(coderLine('none', EXT)).toBe('none')
-    expect(coderLine('opus55', EXT)).toBe('opus55')
+    expect(coderLine('opus55', EXT)).toBe('in-house')
     expect(expertBrief({ ...T1, coder: null }, { external: EXT })).toContain(`\nCODER: openrouter/deepseek (${run}; up to 2 at once;`)
   })
 

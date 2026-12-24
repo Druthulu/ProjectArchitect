@@ -3095,11 +3095,13 @@ class ModHooksTest(LedgerCase):
         self._mod()
         self._stop("Which engine should we pin?")
         self.assertTrue(self._marker())
-        self._stop("‹sent›")
-        self.assertTrue(self._marker())                     # not cleared
+        for stub in ("‹sent›", "‹warmer ping›", "[//]: #"):  # 3.37.3: the last is 3.37.2's
+            self._stop(stub)
+            self.assertTrue(self._marker(), stub)           # not cleared
         hooks.waiting_clear(self.SID)
-        self._stop(" ‹sent›\n")
-        self.assertFalse(self._marker())                    # not set
+        for stub in (" ‹sent›\n", " [//]: #\n"):
+            self._stop(stub)
+            self.assertFalse(self._marker(), stub)          # not set
 
     def test_without_the_mod_key_still_a_mod_session(self):
         """3.24 T3.2: no ``mod`` key in pa.json: no toast, the stub leaves the marker alone."""

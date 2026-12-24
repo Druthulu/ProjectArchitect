@@ -8,7 +8,6 @@ export type PlanTask = {
   status: string
   agent: string
   coder: string | null
-  effort: string | null
   review: boolean
   wait_for: string | null
   title: string | null
@@ -42,11 +41,14 @@ export type ExpertOpts = {
 /** 3.3 T7: pa.json `external` (the external coders' defaults). */
 export type External = { use?: boolean; coder?: string; lanes?: Record<string, number>; max_coders?: number; escalate?: string[] }
 
-/** 3.3 T7: the brief's CODER line: the task's coder, else pa.json's external coder (unless `use: false`), else opus55
- * (`in-house` is opus55); a `<config>/<alias>` coder is external and names how it runs, its lanes and its escalation. */
+/** 3.37.0: a plan entry's coder: none named, or the old name `opus55`, is `in-house` (pa-coder at its ladder row). */
+export const inHouse = (coder: string | null | undefined): string => (coder ?? 'opus55') === 'opus55' ? 'in-house' : coder ?? 'in-house'
+
+/** 3.3 T7: the brief's CODER line: the task's coder, else pa.json's external coder (unless `use: false`), else `in-house`
+ * (3.37.0: was `opus55`, still read); a `<config>/<alias>` coder is external and names how it runs, its lanes and its escalation. */
 export function coderLine(coder: string | null, external: External | null): string {
-  const pick = coder ?? (external !== null && external.use !== false && external.coder !== undefined && external.coder !== '' ? external.coder : 'opus55')
-  const c = pick === 'in-house' ? 'opus55' : pick
+  const pick = coder ?? (external !== null && external.use !== false && external.coder !== undefined && external.coder !== '' ? external.coder : 'in-house')
+  const c = inHouse(pick)
   if (!c.includes('/')) {
     return c
   }
@@ -102,7 +104,6 @@ export function expertBrief(task: PlanTask, opts: ExpertOpts = {}): string {
     ['HOW', task.files.length === 0 ? 'none named' : task.files.join(', ')],
     ['LOGS TO READ', task.reads.length === 0 ? 'none' : task.reads.map(readsPath).join(', ')],
     ['CODER', coderLine(task.coder, opts.external ?? null)],
-    ['EFFORT', task.effort ?? 'medium'],
     ['PROGRESS', opts.progress],
     ['NOTE', notes.join(' · ')],
     ['DONE WHEN', done],

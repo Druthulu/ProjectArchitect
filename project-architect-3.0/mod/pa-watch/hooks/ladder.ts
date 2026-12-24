@@ -23,6 +23,27 @@ export function hintOf(description: string): { level: string; desc: string } {
   return m === null ? { level: '', desc: description } : { level: m[1] ?? '', desc: description.slice(0, m.index) }
 }
 
+/** 3.37.0 (developer 2026-12-22): the agents whose effort may be chosen; every other one started in a PA project runs at medium. */
+const OWN_LEVEL: readonly string[] = [PLANNER, 'pa-thinker']
+const ABOVE_MEDIUM: readonly string[] = ['high', 'xhigh', 'max']
+export const EFFORT_PAGE = 'https://github.com/Druthulu/ProjectArchitect/wiki/Effort'
+
+/** Whether an Agent call asks for a level other than medium (its `effort`, else the description's hint) for an agent
+ * whose level is fixed. A fork runs at its parent's effort whatever it asks. */
+export function asksOther(type: string, effort: unknown, description: string): boolean {
+  const level = typeof effort === 'string' && effort !== '' ? effort : hintOf(description).level
+  return level !== '' && level !== 'medium' && type !== 'fork' && !OWN_LEVEL.includes(type)
+}
+
+/** The line shown for such a call: the agent still starts, at medium. */
+export const effortLine = (type: string): string =>
+  `‹pa› Medium effort is the appropriate effort level for Project Architect's small, well-scoped tasks, so this ${type} runs at medium. ` +
+  `In our tests, higher effort cost more and didn't write better code. Why: ${EFFORT_PAGE}`
+
+/** 3.37.0: a retriever's request never goes above medium, whatever its file or its spawn says (it has no ladder row). */
+export const retrieverCap = (type: string, effort: unknown): 'medium' | null =>
+  type.startsWith('retriever-') && ABOVE_MEDIUM.includes(String(effort ?? '')) ? 'medium' : null
+
 /** The ladder key of a spawn: `<type>@<level>` with a hint (the resolver echoes it as the row's `agent`), else the type. */
 export const rowKey = (type: string, level: string): string => (level === '' ? type : `${type}@${level}`)
 

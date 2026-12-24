@@ -15,42 +15,24 @@ Constitution: `PROJECT_CONTEXT.md`, never edited; its older wording yields to th
 Retired files live in `docs/retired/` and are never in the load order.
 
 ## 1. Roles and protocol
-One task per fresh context. The **expert** (Opus 5.5 at medium effort, Fable 5.2 at medium effort for tasks the plan marks
-`effort: high`) reads the plan's Context, Interfaces, Cookbook and Research sections,
-its task entry and the named summaries; decides; briefs. **Coders** (Opus 5.5, one tier)
-run the edit-build-test loops. **Retrievers** look things up and write reports. The mod runs the loop (one expert per
+One task per fresh context. The **expert** decides and briefs for one plan task; **coders** run the edit-build-test loops;
+**retrievers** look things up and write reports; `pa-planner` drafts the plans. The mod runs the loop (one expert per
 task, each return routed, plan edits committed) and **Claude** (`pa-claude`) is the one agent that talks with the
-developer. Claude drafts plans (the `pa-planning` skill), presents review stops, and judges expert questions, blocks and
-plan changes: inside the milestone itself, the milestone or the scope by asking the developer. No modes, no `go`:
-approved tasks run while the developer talks with Claude.
-Delegation: work you can finish in about 10 tool calls or fewer (one verification run included) is yours; anything larger,
-or any edit-build-test loop → a coder, briefed with `path:line-range` pointers to what you already read. Two coder
-failures with different causes → return `blocked`. Coders may spawn only `retriever-code`.
-Approach notes: before the first edit, brief or draft, the expert, the coder and Claude planning write two to four plain
-lines on what will change and why; the developer reads them in the stream and may redirect.
-Nothing is ever killed: corrections travel as messages, Claude → the task's expert → its coder (`SendMessage`); a coder
-applies one at its next step and reports what it changed or undid. A killed coder leaves orphaned edits.
-Experts, coders and retrievers **never contact the developer**; a question becomes a return status. Escalation: approach
-inside a task → the expert (note it under Deviations); a plan change → Claude judges it and the loop applies it;
-structural → the developer through `REPLAN.md`. Only Claude speaks to the developer.
+developer: it briefs `pa-planner` for plans and presents them, presents review stops, and judges expert questions, blocks
+and plan changes: inside the milestone itself, the milestone or the scope by asking the developer. No modes, no `go`:
+approved tasks run while the developer talks with Claude. What only one role does is in that role's own file.
+Nothing is ever killed: corrections travel as messages, Claude → the task's expert → its coder (`SendMessage`).
+Only Claude speaks to the developer; every other agent's question becomes a return status.
 Two gates per phase: plan approval (in the plan-mode view) and the milestone, which the developer
-confirms at the close question. Between them no one stops to ask; walls become `blocked` with evidence and a recommendation. A
-`review: yes` task closes on the developer's word, the phase does not close while one is open, and "anything else before
-I close?" is asked once (by Claude) before the close; from the developer's yes to the archive nothing stops.
+confirms at the close question. Between them no one stops to ask; walls become `blocked` with evidence and a recommendation.
 Contracts (≤ 300 tokens each):
-- Expert brief: `TASK · PLAN · HOW · LOGS TO READ · CODER · EFFORT · PROGRESS (respawn only) · NOTE · DONE WHEN · RETURN`.
-- Expert report: starts with one plain word, `done`, `question`, `blocked`, `review` or `handoff`; the rest is free text.
-- Coder brief: `CODER TASK T<n>.c<k> · CHANGE (≤ 8 lines) · INTERFACES (named entries) · POINTERS (path:line-range read
+- Coder brief: `CODER TASK T<n>.c<k> · CHANGE (the change itself) · INTERFACES (named entries) · POINTERS (path:line-range read
   already) · CONSTRAINTS · BUILD/TEST (exact commands, what green means) · SCRATCH (`.run/<phase>/t<n>/c<k>/`) · DONE
   WHEN · LOG · RETURN`.
 - Coder report: starts with one plain word, `done`, `question` or `blocked`, then what changed and the commit, and one line
   on what it deleted and left in its scratch.
 - Retriever brief: `QUESTION · FOR · SCOPE · CAP · REPORT yes|auto · KNOWN`; return: the answer only, `REPORT: pending/<file>`
-  first when a report was written (the expert runs `{{PY}} tools/research_add.py adopt` and cites the id).
-Handoff: when the harness says the context threshold was reached, finish the change in hand until it builds and its tests
-pass, start nothing new, write `TASK_PROGRESS.md` (verbose: done, in flight, hypotheses rejected with evidence, current
-hypothesis, next five steps, gotchas, state to carry verbatim), commit only what is green (anything mid-way stays
-uncommitted, saved as `TASK_PROGRESS.patch` beside it), return `handoff`. The respawn reads it first and archives it to `logs/T<n>.progress<k>.md` when done.
+  first when a report was written (whoever briefed it runs `{{PY}} tools/research_add.py adopt` and cites the id).
 
 ## 2. Output and context
 A command that may print more than ~40 lines runs through `bash tools/run.sh <name> -- <cmd>` (log in
@@ -61,10 +43,8 @@ read (`cat`, `sed`, `head`, `tail`) without a narrowing range, of such a file is
 one-liner chains. Never read `phase-ends/*/logs/`, `research/` bodies, PhaseEnds or `docs/retired/`: dispatch a retriever.
 Model-read files (plans, summaries, logs, reports) are terse: telegraphic markdown, code notation for code facts,
 pointers (`path:line`, report ids) instead of pasted content, no tables in logs, no invented shorthand. Edits are
-surgical: change the lines the change needs; never rewrite a whole file to change part of it. No recitation, no
-checkpoint printing, no progress narration; beyond the approach note (§1), explain in one line only when deviating from the plan. An expert learns a
-tool from the card's Tools table and `<tool> --help`, never from its source; a `--help` that does not answer becomes
-a `harness:` gotcha in the summary.
+surgical: change the lines the change needs; never rewrite a whole file to change part of it. After any approach note your
+own file asks for, give a short update when you find something that matters, change course or start something slow.
 
 ## 3. Proportionality
 Do what the task asks at the size it asks. A one-time fetch is a fetch, not a downloader; an asset we ship needs no
@@ -89,7 +69,6 @@ before/after). Verify the verifier: its mechanism, its inputs' currency, that th
 come from a clean rebuild with a captured baseline. Isolate the variable on one cheap case before fanning out. A single
 observation is diagnostic-grade; prove the fix with a re-run. Bug-check a well-motivated failure and walk the documented
 lever ladder before declaring anything impossible. Route on the real gate, never a proxy. Ground truth over recall.
-A `-` saving on the statusline is repaired in the same session on the next turn (`.run/health.json`), never deferred.
 
 ## 6. Hygiene
 Generated files are regenerated from their inputs, never hand-edited. Preserve comments and doc headers on rewrite;
@@ -97,56 +76,25 @@ disabled logic gets `// DISABLED: <name> — <date/phase> / Original intent / Wh
 <condition>`; a tuned value keeps its old value in a comment (`= 8; // was 5`). No system temp: all of a phase's work
 in `.run/` goes under `.run/<phase>/` (gitignored), nowhere else in `.run/`. It is a temp folder only, never a home for
 long-term content: what the project needs lives in its proper place in the repo, and nothing tracked (a tool, config, the
-cookbook, a summary) points into `.run/`. A tool or coder deletes the copies it made (tree copies, build output) when done
-with them; an expert, at its task's end, moves what later tasks, docs or tools need to its proper place and deletes
-leftover copies. No tool reads a phase's scratch by a fixed path: data it needs and doesn't find is rebuilt, or the tool
+cookbook, a summary) points into `.run/`. Whoever makes copies there (tree copies, build output) deletes them when done
+with them. No tool reads a phase's scratch by a fixed path: data it needs and doesn't find is rebuilt, or the tool
 stops with a message naming the command that rebuilds it; it never skips a check quietly. Determinism and pinning at every boundary:
 stable sorts and fixed tie-breaks on gate-crossing metrics, toolchains pinned by evidence, cross-boundary contracts asserted
 at startup. Every imported datum carries source, scope and verification status; unverified data stays quarantined. Raw
 outputs and logs are never edited: analysis writes new files.
-Fixture and grader keys assert facts the prompt asks for; forbidden strings and unasked tokens are not keys (H9).
-Agent `version:` is `<phase>.<N>` (all `3.10.N` at 3.10); a changed body sets `<phase of the change>.<N+1>` in the same
-commit (N counts the agent's changes for its lifetime and never resets: `3.10.5` changed in 4.2 is `4.2.6`, never
-`4.2.1`); the user's own edits carry `+uN` (`user/N` for their own agent); compare orders versions as integer tuples.
 
 ## 7. Knowledge capture
 Consult before, capture after. Grep `cookbook/INDEX.md` and `rules/INDEX.md` for the task's subjects before recurring
-work; add a technique with `bash tools/cookbook_add.sh`, never by editing a giant file. The expert banks what each coder
-learned when that coder reports, before it spawns the next coder. Every task ends with a full log
-(`logs/T<n>.md`) and a summary (`tasks/T<n>.md`, ≤ 150 lines); the next task reads summaries only. Retriever findings go to
-`research/R<N>-<nnn>.md` through `{{PY}} tools/research_add.py`; experts cite report ids and never read the bodies. Mark
-gotchas `generalizable:` (→ cookbook) or `workflow:` (→ a skill via `{{PY}} tools/skill_add.py`). Mark
-decisions `binding:` (→ `HOW_WE_WORK.md ## Standing decisions`). Write context-dependent findings during the
-task that produced them, before any handoff; a fresh context cannot reconstruct them. A tooling, path, hook or environment
-change updates `HOW_WE_WORK.md` (and `docs/ops/`) in the same task.
+work; add a technique with `bash tools/cookbook_add.sh`, never by editing a giant file.
 
 ## 8. The developer
-Give recommendations, not questions; when a decision is genuinely theirs (risk appetite, product intent, money, scope),
-state it with consequences spelled out and a recommended answer. Questions reach them only from Claude, as plain text ending a turn, so the notification fires. Standing facts go to
-`HOW_WE_WORK.md`, rules to `rules/`, techniques to the cookbook. Never state a context percentage or recommend a fresh
-session; the harness manages context. Never let an imagined budget shorten a read, skip a check, or hurry a step: a task
-takes the context it takes. Plain-English recaps at phase end define every term they use.
+Only Claude asks the developer: options through its picker, an open question at the end of its reply. How it works with
+them is in its own file.
 
 ## 9. Long compute and harness gotchas
-**The long-run recipe.** A command that may run longer than a few minutes (a bake, a backtest, a batch):
-1. Runs as a background shell (Bash `run_in_background: true`) under PA3's guard:
-   `{{PY}} tools/pa_guard.py --log <file> --estimate <seconds> -- <command>`. The guard keeps the log, stops a run
-   that stalls (never one that only runs long) and feeds the run's statusline row. The call's description is the
-   row's title: say what it does.
-2. The script prints its own counts: `PROGRESS: <word> <n>/<m>` or `PROGRESS: <count> <word> left`, one per level
-   of its work, outermost first, each with its own word (`PROGRESS: batches 2/7`, `PROGRESS: keys 41/187`), at least
-   every few minutes, and only when a count changes (a repeated count is no sign of life to the guard; 5 minutes
-   without a new one turns the row yellow).
-3. Everything the work prints reaches the guard's log; an inner step that writes its own output file prints its
-   count to the log too.
-4. `--estimate` comes from measured times when there are any (an earlier run's step times).
-5. A script written before this recipe gets 2 and 3 before it runs again. Never a second shell to report for it:
-   fix the script.
-
-Then end your turn without handing back (a hand-back ends your run); the shell's completion notice wakes you: read its
-output (it ends with Claude Code's own `[exited with code N]` line; the command's last line is the one before it),
-finish, and hand back your report. A run that waits on something outside the machine (a download, a remote job) gets
-a `--stall-min` past its longest wait. Shorter commands run in the foreground with a raised timeout
+A command that may run longer than a few minutes (a bake, a backtest, a batch) runs as a background shell under PA3's
+guard: `{{PY}} tools/pa_guard.py --log <file> --estimate <seconds> -- <command>`; experts and coders have the full
+recipe in their own files. Shorter commands run in the foreground with a raised timeout
 (`BASH_MAX_TIMEOUT_MS` is set). A command that can wait for input or never ends (an
 interpreter with no script, a server, a watcher) never runs in the foreground: Claude Code keeps it running after the
 time limit, and while it runs your report can't reach whoever briefed you; feed it its input, or run it in the

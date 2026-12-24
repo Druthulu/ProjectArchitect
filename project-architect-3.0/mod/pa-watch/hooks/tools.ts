@@ -66,7 +66,7 @@ export const TOOL_SPECS: readonly { name: ToolName; description: string; inputSc
   },
   {
     name: 'cleanup',
-    description: `3.29.8: the one-time .run/ cleanup's deletion. First write the exact items to delete as {"paths": [...]} (paths inside .run/) to .run/mod/cleanup.json; this call has the mod check them, ask the developer with its own picker, and on their yes delete exactly those items. \`summary\`: one line for the picker (count and size). ${LATER}`,
+    description: `Deletes what a .run/ cleanup listed. Its steps are in templates/RUN_CLEANUP.md: read them first. Write the exact items to delete as {"paths": [...]} (paths inside .run/) to .run/mod/cleanup.json; this call has the mod check them, ask the developer with its own picker, and on their yes delete exactly those items. \`summary\`: one line for the picker (count and size). ${LATER}`,
     inputSchema: { type: 'object', properties: { summary: { type: 'string' } } },
   },
 ]

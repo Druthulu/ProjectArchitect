@@ -320,6 +320,25 @@ export function switchHeldLines(from: string, to: string, holder: string): strin
   ]
 }
 
+/** 3.37.1: the installer's note that an update moved Claude's starting model (project.py `_note_model_switch`): the mod runs
+ * `/model` once, when the session is still on the old one. */
+export const MODEL_SWITCH = '.run/mod/model-switch.json'
+export function modelSwitchOf(text: string | null): { from: string; to: string } | null {
+  try {
+    const o = JSON.parse(text ?? '') as { from?: unknown; to?: unknown } | null
+    return typeof o?.from === 'string' && typeof o.to === 'string' && o.from !== '' && o.to !== '' ? { from: o.from, to: o.to } : null
+  } catch {
+    return null
+  }
+}
+/** Whether `shown` (an id, or a name as `/model` shows it: `Opus 5.5 (1M context)`) is the model `id`, whatever its tag. */
+export const onModel = (shown: string, id: string): boolean =>
+  shown !== '' && (modelName(shown) === modelName(id) || shown.toLowerCase().startsWith(modelName(id).toLowerCase()))
+export const modelSwitchedLine = (from: string, to: string): string =>
+  `‹pa› Claude now runs on ${modelName(to)}, this version's default (it was ${modelName(from)}). To pick another model, type /model.`
+export const modelSwitchFailedLine = (to: string): string =>
+  `‹pa› Claude is still on its old model. Type /model ${to} to move it to ${modelName(to)}, this version's default.`
+
 /** 3.24 T17b: an agent's model and effort as its first titled run shows them (`Opus 5.5 · max`); '' with no model. */
 export function shownOf(model: string, effort: string): string {
   return model === '' ? '' : effort === '' ? modelName(model) : `${modelName(model)} · ${effort}`

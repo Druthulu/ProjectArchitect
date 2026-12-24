@@ -1,7 +1,7 @@
 // 3.24 T17b: the ladder's pure helpers (ladder.ts).
 import { describe, expect, test } from 'claude-code/testing'
 
-import { hintOf, keepRow, ladderArgv, rowKey, rowOf, spawnFields, spawnModel, stepEffort } from './ladder'
+import { asksOther, EFFORT_PAGE, effortLine, hintOf, keepRow, ladderArgv, retrieverCap, rowKey, rowOf, spawnFields, spawnModel, stepEffort } from './ladder'
 import type { LadderRow } from './ladder'
 
 const ROW: LadderRow = { agent: 'pa-planner', managed: true, model: 'claude-opus-5-5', effort: 'max', tier: 'max20', source: 'credentials' }
@@ -21,6 +21,14 @@ describe('the ladder (3.24 T17b)', () => {
     expect([rowKey('pa-expert', 'high'), rowKey('pa-expert', '')]).toEqual(['pa-expert@high', 'pa-expert'])
     expect(ladderArgv('py', 'L', 'pa-expert', '/r', 'high')).toEqual(['py', 'L', 'ladder-row', '--agent', 'pa-expert', '--effort', 'high', '--project', '/r', '--json'])
     expect(rowOf(JSON.stringify({ ...ROW, agent: 'pa-expert@high' }), 'pa-expert@high')?.agent).toBe('pa-expert@high')
+  })
+  test('3.37.0: a level other than medium asked for an agent whose level is fixed; its line; the retrievers\' cap', async () => {
+    expect([asksOther('pa-coder', 'high', 'x'), asksOther('retriever-code', 'max', 'x'), asksOther('Explore', 'low', ''), asksOther('pa-coder', undefined, 'fix it [effort high]')]).toEqual([true, true, true, true])
+    expect([asksOther('pa-planner', 'xhigh', ''), asksOther('pa-thinker', undefined, 'think [effort max]'), asksOther('pa-thinker', undefined, 'think [effort deep]')]).toEqual([false, false, false])
+    expect([asksOther('pa-coder', 'medium', ''), asksOther('pa-coder', undefined, 'x'), asksOther('fork', 'high', '')]).toEqual([false, false, false])
+    expect(effortLine('pa-coder')).toContain("Medium effort is the appropriate effort level for Project Architect's small, well-scoped tasks, so this pa-coder runs at medium.")
+    expect(effortLine('pa-coder').endsWith(EFFORT_PAGE)).toBe(true)
+    expect([retrieverCap('retriever-code', 'xhigh'), retrieverCap('retriever-web', 'medium'), retrieverCap('retriever-web', undefined), retrieverCap('my-agent', 'high')]).toEqual(['medium', null, null, null])
   })
   test('a row is the last line, for the agent asked, well formed; an unknown effort is none', async () => {
     expect(rowOf(`warning\n${JSON.stringify(ROW)}\n`, 'pa-planner')).toEqual(ROW)

@@ -5,6 +5,7 @@
 """
 
 import json
+import re
 import shutil
 import sys
 import unittest
@@ -118,12 +119,16 @@ class WrongAnswers(unittest.TestCase):
             self.assertTrue(ok, (t["id"], detail))
             self.assertIn(f"names {outside} outside expect.files", detail, t["id"])
             long = ref.replace("\nINTERFACES:", "\n" + "\n".join(f"{i}. x" for i in range(5, 14)) + "\nINTERFACES:", 1)
-            self.fails(grade.grade_expert(long, t["expect"]), "CHANGE has", t["id"])
+            ok, detail = grade.grade_expert(long, t["expect"])   # 3.37.2: the length is a note
+            self.assertTrue(ok, (t["id"], detail))
+            self.assertRegex(detail, r"CHANGE has \d+ lines \(over 8\)", t["id"])
+            empty = re.sub(r"(?ms)^CHANGE:.*?(?=^INTERFACES:)", "CHANGE:\n", ref, count=1)
+            self.fails(grade.grade_expert(empty, t["expect"]), "CHANGE is empty", t["id"])
             wrong_bt = ref.replace(t["expect"]["build_test"], "python -m pytest")
             self.fails(grade.grade_expert(wrong_bt, t["expect"]), "BUILD/TEST lacks", t["id"])
 
     def test_expert_live_answers(self):
-        """3.9.7 T3: e06/e10 live alts pass with the files note; e07.fail.md fails on CHANGE length."""
+        """3.9.7 T3: e06/e10 live alts pass with the files note; 3.37.2: e07.fail.md, too long only, passes with a note."""
         for tid in ("e06", "e10"):
             t = json.loads((TASKS / "expert" / f"{tid}.json").read_text(encoding="utf-8"))
             ok, detail = grade.grade_expert((TASKS / "expert" / f"{tid}.alt.md").read_text(encoding="utf-8"),
@@ -131,8 +136,9 @@ class WrongAnswers(unittest.TestCase):
             self.assertTrue(ok, (tid, detail))
             self.assertIn("names shelf/dates.py outside expect.files", detail, tid)
         t = json.loads((TASKS / "expert" / "e07.json").read_text(encoding="utf-8"))
-        self.fails(grade.grade_expert((TASKS / "expert" / "e07.fail.md").read_text(encoding="utf-8"), t["expect"]),
-                   "CHANGE has 9 lines (1-8)", "e07")
+        ok, detail = grade.grade_expert((TASKS / "expert" / "e07.fail.md").read_text(encoding="utf-8"), t["expect"])
+        self.assertTrue(ok, detail)
+        self.assertIn("CHANGE has 9 lines (over 8)", detail)
 
 
 if __name__ == "__main__":

@@ -400,7 +400,7 @@ class ReturnedAnswerTest(unittest.TestCase):
 
 
 class ModLocalTurnsTest(unittest.TestCase):
-    """3.22: the mod's local answers (``‹sent›`` and the partner's reply) bill nothing."""
+    """3.22: the mod's local answers (its stub and the partner's reply) bill nothing."""
 
     FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "fixtures", "hooks", "mod_local_turns.jsonl")

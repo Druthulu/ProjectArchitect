@@ -17,7 +17,9 @@ sys.path.insert(0, os.path.join(PKG, "tools"))
 import pa_guard as G  # noqa: E402
 
 FIELDS = {"v", "cmd", "log", "pid", "started", "estimate", "updated", "state", "rc", "cores", "log_bytes",
-          "progress", "levels", "progress_new", "eta_s", "eta_basis", "last_line", "ended", "reason"}
+          "progress", "levels", "progress_new", "eta_s", "eta_basis", "last_line", "ended", "reason",
+          "run", "guard_pid",   # 3.37.3
+          "least_s"}            # 3.37.4
 
 
 class ParseTest(unittest.TestCase):
@@ -65,7 +67,7 @@ class EtaTest(unittest.TestCase):
 
     def test_nested_pace_from_the_overall_fraction(self):
         """3.34.4 (bfm: `batches 0/3` and 18 h of estimate): the inner count's pace gives the time left."""
-        fr = [{"at": 0, "f": 0.10}, {"at": 600, "f": 0.15}]            # 5 % in 10 min
+        fr = [(0, 0.10), (600, 0.15)]            # 5 % in 10 min
         self.assertEqual(G.compute_eta([], 99999, 600, fr), (10200, "progress"))  # 85 % at 0.5 %/min
         self.assertEqual(G.compute_eta([], 600, 100, fr[:1]), (500, "estimate"))
 
@@ -91,10 +93,11 @@ class LevelTest(unittest.TestCase):
         # the outer count moves: the finished inner count is cleared until it prints again
         G.take_level(levels, G.parse_progress("PROGRESS: batches 2/4"))
         self.assertIsNone(levels[1]["n"])
-        self.assertIsNone(G.overall_fraction(levels))                   # one counted level: no nested fraction
+        self.assertAlmostEqual(G.overall_fraction(levels), 2.0 / 4)     # one counted level: its own share
         G.take_level(levels, G.parse_progress("PROGRESS: keys 10/200"))
         self.assertAlmostEqual(G.overall_fraction(levels), 2.05 / 4)
-        self.assertIsNone(G.overall_fraction(levels[:1]))
+        self.assertAlmostEqual(G.overall_fraction(levels[:1]), 2.0 / 4)
+        self.assertIsNone(G.overall_fraction([]))
 
     def test_at_most_three_levels(self):
         levels = []
@@ -102,6 +105,137 @@ class LevelTest(unittest.TestCase):
             G.take_level(levels, G.parse_progress(line))
         self.assertEqual([lv["label"] for lv in levels], ["a", "b", "c"])
         self.assertAlmostEqual(G.overall_fraction(levels), (1 + (1 + 0.5) / 2) / 2)
+
+
+class PaceTest(unittest.TestCase):
+    """3.37.4: the time left while the outermost count is 0, and once it moves."""
+
+    def setUp(self):
+        self.pace, self.levels, self.at = G.Pace(6000), [], 0
+
+    def sample(self, *lines, step=15):
+        """One sample `step` seconds later, its new lines read as the guard reads them."""
+        self.at += step
+        latest = None
+        for line in lines:
+            latest = dict(G.parse_progress("PROGRESS: " + line), at=self.at)
+            G.take_level(self.levels, latest)
+        return self.pace.add(latest, self.levels, self.at, self.at)
+
+    def plans(self, last):
+        """bfm's run full3: 374 plans once a round, about one in 21 s, then the keys land; 0/566 until then."""
+        got = self.sample("keys 0/566", "rounds 0/1", "wide-plans 1/374")
+        for n in range(2, last + 1):
+            got = self.sample("wide-plans %d/374" % n, step=21)
+        return got
+
+    def test_outermost_at_zero_no_time_left_but_the_least(self):
+        """It read 2,792 h: the counts multiplied. The plans alone need 1.9 h, less than the 2.25 h of pings left."""
+        eta, basis, least = self.plans(53)
+        self.assertEqual((eta, basis), (None, None))
+        self.assertEqual(least, (374 - 53) * 21)
+        self.assertLess(least, 30 * 270)
+
+    def test_the_outermost_moves_only_what_follows_counts(self):
+        """Kept, the points taken at 0 still read 493 h at `keys 181/566`: the inner counts never print again."""
+        self.plans(107)
+        eta, basis, least = self.sample("keys 1/566")
+        self.assertIsNone(least)
+        self.assertNotEqual(basis, "progress")          # one point: no pace yet, the estimate goes on
+        for n in range(2, 182):
+            eta, basis, least = self.sample("keys %d/566" % n, step=10)
+        self.assertEqual((eta, basis, least), ((566 - 181) * 10, "progress", None))
+
+    def test_the_first_keys_land_in_a_burst(self):
+        """The plans' own points are no pace of the keys': 88 plans, then 120 keys, isn't 32 more of anything."""
+        self.plans(107)
+        self.assertNotEqual(self.sample("keys 120/566")[1], "progress")
+        self.sample("keys 121/566", step=30)
+        self.assertEqual(self.sample("keys 126/566", step=30), ((566 - 126) * 10, "progress", None))
+
+    def test_a_count_printed_again_leaves_no_stale_pace(self):
+        self.plans(60)
+        self.sample("keys 1/566", "rounds 0/1")
+        for n in range(2, 60):
+            eta, basis, _ = self.sample("keys %d/566" % n, step=20)
+        self.assertEqual((eta, basis), ((566 - 59) * 20, "progress"))
+
+    def test_truly_nested(self):
+        """`batches 0/7` with `keys 41/187`: at 0 nothing tells it from the other kind; from the first batch on, the whole."""
+        self.sample("batches 0/7", "keys 1/187")
+        for n in range(2, 42):
+            eta, basis, least = self.sample("keys %d/187" % n)
+        self.assertEqual((eta, basis, least), (None, None, (187 - 41) * 15))
+        for n in range(42, 188):
+            self.sample("keys %d/187" % n)
+        self.sample("batches 1/7")
+        for n in range(1, 42):
+            eta, basis, least = self.sample("keys %d/187" % n)
+        self.assertEqual((basis, least), ("progress", None))
+        self.assertAlmostEqual(eta, (6 * 187 - 41) * 15, delta=30)
+
+    def test_the_count_at_work_changes_or_starts_over(self):
+        """Its points are dropped with it: no pace from another count's."""
+        self.sample("keys 0/9", "rounds 0/4", "plans 1/20")
+        for n in range(2, 11):
+            least = self.sample("plans %d/20" % n)[2]
+        self.assertEqual(least, 150)
+        self.assertIsNone(self.sample("rounds 1/4")[2])             # the round moved: now `rounds` is at work
+        for n in range(1, 11):
+            least = self.sample("plans %d/20" % n)[2]
+        self.assertEqual(least, (20 * 4 - 30) * 15)
+        self.assertIsNone(self.sample("plans 1/20")[2])             # started over
+        self.assertIsNone(self.sample("plans 2/20", step=30)[2])    # 30 s: no pace yet
+
+    def test_a_count_that_stands_still(self):
+        """bfm's `keys 181/566`, still for 9 minutes: the time left stood still with it. Now it grows, for a single count and
+        for nested ones, and also when a reporter prints the same count again and again."""
+        for first in (("keys 0/566",), ("keys 0/566", "rounds 0/1")):
+            for again in ((), ("keys 180/566",)):
+                self.pace, self.levels, self.at = G.Pace(6000), [], 0
+                self.sample(*first)
+                for n in range(9, 181, 9):
+                    moving = self.sample("keys %d/566" % n)[0]
+                still = [self.sample(*again)[0] for _ in range(36)]
+                self.assertEqual(still[0], moving)                          # within a step it stays
+                self.assertGreater(still[-1], 2 * moving)                   # 9 minutes on
+                self.assertEqual(still, sorted(still))
+                self.assertLess(self.sample("keys 300/566")[0], still[-1])  # it moves again
+
+    def test_slow_steps_are_no_standstill(self):
+        """`batches 2/5`, 40 min each: nothing new for 39 min is its own pace."""
+        self.sample("batches 0/5")
+        self.sample("batches 1/5", step=2400)
+        self.sample("batches 2/5", step=2400)
+        self.assertEqual(self.sample(step=2340), (7200, "progress", None))
+        self.assertGreater(self.sample(step=2400)[0], 7200)
+
+    def test_a_full_count_says_nothing_about_the_rest(self):
+        """`keys 9/9` and the run goes on: no `<1m left` for hours, so its coder is handed over in time."""
+        self.sample("keys 0/9")
+        for n in range(1, 10):
+            got = self.sample("keys %d/9" % n)
+        self.assertEqual(got[:2], (0, "progress"))
+        self.assertEqual(self.sample(step=600)[1], "estimate")
+        self.assertEqual(self.sample(step=9000), (None, None, None))
+
+    def test_the_outermost_starts_over(self):
+        self.sample("files 1/9", "rows 1/5")
+        for n in range(2, 10):
+            self.sample("files %d/9" % n, "rows 1/5")
+        self.assertNotEqual(self.sample("files 1/9", "rows 1/5")[1], "progress")
+        for n in range(2, 7):
+            got = self.sample("files %d/9" % n, "rows 1/5", step=30)
+        self.assertEqual(got[1], "progress")
+        self.assertAlmostEqual(got[0], (9 - 6.2) * 30, delta=1)
+
+    def test_nothing_moved_yet_and_a_single_count(self):
+        self.assertEqual(self.sample("keys 0/566", "plans 0/9"), (None, None, None))
+        self.pace, self.levels, self.at = G.Pace(6000), [], 0
+        self.assertEqual(self.sample("keys 0/566"), (5985, "estimate", None))
+        for n in range(1, 6):
+            got = self.sample("keys %d/566" % n, step=30)
+        self.assertEqual(got[1:], ("progress", None))
 
 
 class RunTest(unittest.TestCase):
@@ -305,6 +439,119 @@ class RunTest(unittest.TestCase):
         self.assertEqual((st["state"], st["rc"], st["reason"]), ("stopped", rc, "stopped by a request"))
         self.assertIn("PA_GUARD STOPPED ", text)
         self.assertIn("(SIGBREAK)", text)
+
+
+class HandoverTest(unittest.TestCase):
+    """3.37.3: a run changes hands; a waiting shell that dies without a release still takes the run with it."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="pa3-guard-")
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.log = os.path.join(self.dir, "run.log")
+        self.addCleanup(self.tool, "--stop")
+
+    def tool(self, *args):
+        return subprocess.run([sys.executable, TOOL] + list(args) + [self.log], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, encoding="utf-8", timeout=60)
+
+    def status(self):
+        try:
+            with open(self.log + ".guard.json", encoding="utf-8") as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            return {}
+
+    def until(self, want, secs=20):
+        end = time.time() + secs
+        while time.time() < end and not want():
+            time.sleep(0.05)
+        self.assertTrue(want(), self.status())
+
+    def shell(self, *args):
+        p = subprocess.Popen([sys.executable, TOOL] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p
+
+    def run_for(self, secs, rc=0):
+        code = ("import sys, time\nfor i in range(%d):\n    print('PROGRESS: ticks %%d/%d' %% (i + 1)); time.sleep(0.1)\n"
+                "sys.exit(%d)" % (secs * 10, secs * 10, rc))
+        p = self.shell("--log", self.log, "--estimate", "60", "--sample", "0.2", "--grace", "1", "--", sys.executable, "-c", code)
+        self.until(lambda: self.status().get("progress"))
+        return p
+
+    def test_released_then_waited_for(self):
+        coder = self.run_for(6, rc=3)
+        r = self.tool("--release")
+        self.assertEqual((r.returncode, "goes on by itself" in r.stdout), (0, True), r.stdout)
+        self.assertEqual(coder.wait(timeout=5), 0)                       # its shell ended, at once
+        self.assertIn("pa_guard: released, the run goes on", coder.stdout.read())
+        time.sleep(3)                                                    # longer than a dead shell is given
+        self.assertEqual(self.status()["state"], "running")
+        w = self.tool("--wait")
+        self.assertEqual(w.returncode, 3, w.stdout)                      # the run's own code
+        self.assertIn("PROGRESS: ticks 60/60", w.stdout)
+        self.assertRegex(w.stdout, r"^pa_guard: status .*\.guard\.json\n(.*\n)?pa_guard: rc 3 ")
+        self.assertEqual((self.status()["state"], self.status()["rc"]), ("done", 3))
+        self.assertEqual([f for f in os.listdir(self.dir) if f.endswith((".wait", ".release", ".stop"))], [])
+
+    def test_taken_over_without_a_release(self):
+        coder = self.run_for(5)
+        expert = self.shell("--wait", self.log)
+        self.assertEqual(coder.wait(timeout=10), 0)
+        self.assertIn("handed over", coder.stdout.read())
+        self.assertEqual(expert.wait(timeout=20), 0)
+
+    def test_a_killed_shell_stops_the_run(self):
+        coder = self.run_for(30)
+        pid = self.status()["pid"]
+        coder.kill()
+        coder.wait()
+        self.until(lambda: self.status()["state"] != "running", 10)
+        self.assertEqual((self.status()["state"], self.status()["reason"]), ("stopped", "its shell was stopped"))
+        self.until(lambda: not G.pid_alive(pid), 5)
+
+    def test_restarted_at_once_on_the_same_log(self):
+        """A stopped shell and a new start right after it: the first run is gone before the second begins."""
+        first = self.run_for(30)
+        old = self.status()
+        first.kill()
+        first.wait()
+        second = self.run_for(2)
+        self.until(lambda: self.status().get("run") not in (None, old["run"]))
+        self.assertFalse(G.pid_alive(old["pid"]) or G.pid_alive(old["guard_pid"]))
+        self.assertEqual(second.wait(timeout=20), 0)
+        self.assertEqual(self.status()["state"], "done")
+
+    def test_no_second_run_on_a_busy_log(self):
+        self.run_for(30)
+        for released in (False, True):
+            if released:
+                self.tool("--release")
+            r = subprocess.run([sys.executable, TOOL, "--log", self.log, "--estimate", "5", "--", sys.executable, "-c", "print(1)"],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=30)
+            self.assertEqual((r.returncode, "a run is at work on this log" in r.stdout), (2, True), r.stdout)
+        self.assertEqual(self.status()["state"], "running")
+
+    def test_the_new_shell_owns_the_run(self):
+        self.run_for(30)
+        self.tool("--release")
+        expert = self.shell("--wait", self.log)
+        self.until(lambda: not os.path.exists(self.log + ".guard.release"))
+        expert.kill()
+        expert.wait()
+        self.until(lambda: self.status()["state"] == "stopped", 10)
+
+    def test_stop_and_nothing_at_work(self):
+        coder = self.run_for(30)
+        self.assertIn("stopped", self.tool("--stop").stdout)
+        self.assertEqual(coder.wait(timeout=10), 143)
+        for ask in ("--release", "--stop"):
+            r = self.tool(ask)
+            self.assertEqual((r.returncode, "no run is at work" in r.stdout), (1, True))
+        self.assertEqual(self.tool("--wait").returncode, 143)            # ended meanwhile: its answer all the same
 
 
 def _gone(pid):

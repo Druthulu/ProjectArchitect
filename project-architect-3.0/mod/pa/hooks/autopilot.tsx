@@ -81,7 +81,7 @@ import type { On } from 'claude-code'
 import type { Band, HoldName, LoopState, LoopTask, Shell, ToastOut } from '../types'
 
 import { paSetting, versionAtLeast } from './activation'
-import { auditorBrief, curatorBrief, expertBrief, type ExpertOpts, type External, fixBrief, intakeBrief, type PlanTask, upgradeBrief } from './brief'
+import { auditorBrief, curatorBrief, expertBrief, inHouse, type ExpertOpts, type External, fixBrief, intakeBrief, type PlanTask, upgradeBrief } from './brief'
 import { acceptedCard, type BandAgent, bandIds, bandRows, bandStepOf, intakeCard, intakeDoneCard, proposalCard } from './card'
 import { CHAIN_SCRIPTS, parseAuditorReturn, parseExpertContract, splitCommand } from './contract'
 import { clip, eventFile, isStale } from './debug'
@@ -91,7 +91,7 @@ import { isLoopKind, type Land, noticeRequest, parseRequest, type PendingRequest
 import { ENTRIES_TOOL, entryLinesOf, stamp, type Meta } from './journal'
 import { processLines, PROCESS_MS, PROCESSES_POSIX, PROCESSES_WIN, snapshotText, stallFile, type Tail, transcriptTail } from './stall'
 import {
-  agentFor, candidateOf, doneInName, leftoverNotice, stallNotice, STALL_NOTICE_MS, effortFor, effortHint, CANDIDATE_OPTIONS, CONTINUE_TEXT, editIsDecision, HEARTBEAT_MS, type Install, installOf, lintErrors, LOOP_FILE,
+  agentFor, candidateOf, doneInName, leftoverNotice, stallNotice, STALL_NOTICE_MS, CANDIDATE_OPTIONS, CONTINUE_TEXT, editIsDecision, HEARTBEAT_MS, type Install, installOf, lintErrors, LOOP_FILE,
   nextRuleId, ownerProcOf, ownsLoop, parseLoop, plannerIdOf, popHold, proposalOf, pushHold, queuedTo, releaseHold, routeStatus, ruleArgs, ruleCandidateOf, RULE_OPTIONS, runEnded, nextTaskOf,
   serializeLoop, silenceReleases, steerText, stoppedText, stopNotice, type UnreadReport, UNREAD_CHARS, endedWords, BLOCK_CHARS, runEndedNotice, quietReply, liveness, ABSENT_MS, takesOver, WAIT_MAX_MS, WAIT_POLL_MS, waitSpec, windowResumes,
   LIMIT_SLACK_MS, limitHeldLine, limitKindOf, limitName, limitResumedLine, usageLimit,
@@ -111,7 +111,7 @@ import { APPROVED, changesAsked, DIALOG_FILE, dialogKind, planFilePath } from '.
 import { asksQuestion, classify, handbackChild, isNote, journalOut, noteBody, partnerReport } from './route'
 import { DONE_TTL_MS, feedDirOf } from './state'
 import { cacheTtlOf, isCold } from './policy'
-import { modRecord, nudgeName, startRecord } from './feed'
+import { MODEL_SWITCH, modelName, modelSwitchedLine, modelSwitchFailedLine, modelSwitchOf, modRecord, nudgeName, onModel, startRecord } from './feed'
 import { anchorOf, cutPoint, markOf, tailOf, trimFailure, trimInstructions } from './trim'
 
 /** The router's generation token (register.tsx `genAtom`, the same key): a re-arm moves it on and old ticks stop. */
@@ -142,10 +142,20 @@ const RECALC_WAIT_MS = 10_000
 const RECALC_POLL_MS = 2_000
 /** The detached recalc's done-file (3.24 T10b: `pa_ledger.py recalc --done-file`, removed by its launcher). */
 const RECALC_DONE = '.run/mod/recalc.done'
-const PLAN_NEEDED = '‹pa› a phase plan is needed: draft the next phase plan with the pa-planning skill and present it with plan(kind: phase)'
+/** 3.37.0 (developer 2026-12-22): an approved plan of an earlier version still names effort levels. Nothing starts until the
+ * planner has taken them out; `plan_edit.py drop-effort` refuses a copy in which anything else changed. */
+const EFFORT_COPY = '.run/PHASE_PLAN.effort.md'
+const EFFORT_LEFT = `‹pa› the phase plan still names effort levels, from an earlier version. Every expert and coder now runs at medium ` +
+  `at most, so the levels come out before any work goes on; the developer decides nothing here. Tell them in one line, then: ` +
+  `1. brief pa-planner, in these words: KIND: effort, no plan to draft. Copy ${PLAN} to ${EFFORT_COPY} and in the copy take out only the effort levels that ` +
+  `\`PY tools/plan_edit.py effort\` lists (the open tasks' \`effort:\` fields and the words that name a level in the lines listed); ` +
+  `every task, its order, its done-when and every other line stay as they are; no research; return DRAFT: ${EFFORT_COPY} alone. ` +
+  `2. When it hands back, run \`PY tools/plan_edit.py drop-effort ${EFFORT_COPY}\`. A refusal names the line that differs: send it to ` +
+  `the planner. The hold lifts by itself and the plan is committed.`
+const PLAN_NEEDED = '‹pa› a phase plan is needed: brief pa-planner for the next phase plan and present its draft with plan(kind: phase)'
 /** 3.24 T13A: after a first run's recap notice, PLAN_NEEDED waits for Claude's turn that relayed it, at most this long. */
 const RELAY_WAIT_MS = 5 * 60_000
-const REPLAN_NOTICE = '‹pa› the plan needs replanning (REPLAN.md): draft the phase plan with the pa-planning skill and present it with plan(kind: phase)'
+const REPLAN_NOTICE = '‹pa› the plan needs replanning (REPLAN.md): brief a fresh pa-planner for the phase plan and present its draft with plan(kind: phase)'
 /** Removes a file if present (no `$.fs` remove); no double quote, so Windows argv quoting cannot bend it. */
 const RM_PY = 'import os,sys;p=sys.argv[1];os.path.isfile(p) and os.remove(p)'
 const TICK_MS = 2_000
@@ -215,6 +225,11 @@ let facts: Record<string, Fact> = {}
 let loopAgent = '' // the running task's expert, from loop.json at each tick
 let ticking = false
 let offCheckedAt = 0
+let effortSeen = '' // 3.37.0: the plan text last checked for an earlier version's effort levels, and whether it had some
+let effortDue = false
+const MODEL_KEEP_MS = 5_000
+let modelNoteSeen = false // 3.37.1: the installer's note that Claude's starting model moved, read once a load
+let modelSwitching = '' // the model of the `/model` the mod is running, whose confirmation it answers itself
 let jseq = 500 // the autopilot's journal sequence, apart from the router's
 let nseq = 0 // the notices' sequence in the router's inbox
 let loopPending: PendingRequest[] = [] // 3.33: notices that did not land (a full disk), retried each tick
@@ -756,6 +771,40 @@ export function armAutopilot(on: On): void {
         }
       }
 
+      // 3.37.1 (developer 2026-12-22: "force run the model command on an update such as this"): an open session, and a
+      // resumed one, keep the model they started on, so the mod runs `/model <new>` (queued until the session is idle).
+      // Claude Code saves that name as the default of every project too: the developer's own value is read before and put
+      // back after; unreadable, nothing is switched and the line says what to type. A session on any other model is the
+      // developer's choice. The note goes first, so nothing runs twice.
+      const switchModel = async (note: { from: string; to: string }): Promise<void> => {
+        await run([python, '-c', RM_PY, `${root}/${MODEL_SWITCH}`])
+        const cur = await $.session.model().catch(() => '')
+        const moved = `Claude's starting model moved from ${modelName(note.from)} to ${modelName(note.to)}`
+        if (!onModel(cur, note.from)) {
+          await journal('mod', 'decision', {}, `${moved}; this session runs on ${cur || 'an unknown model'}, which is left as it is.`)
+          return
+        }
+        const got = await run([python, `${pa3}/pa_ledger.py`, 'model-default', 'get'])
+        const had = got.exitCode === 0 ? jsonOf(got.stdout.trim()) : null
+        let why = had === null ? 'the user settings could not be read' : ''
+        if (had !== null) {
+          modelSwitching = note.to
+          await $.command.run({ command: 'model', args: note.to }).catch((err: unknown) => { why = `/model was refused: ${clip(String(err), 160)}` })
+          modelSwitching = ''
+          const keep = async (): Promise<void> => {
+            const back = await run([python, `${pa3}/pa_ledger.py`, 'model-default', 'set', JSON.stringify(had['model'] ?? null)])
+            await log('model.default', { exitCode: back.exitCode, model: had['model'] ?? null })
+          }
+          await keep()
+          $.clock.after(MODEL_KEEP_MS, keep) // once more, should Claude Code save its settings after the command returned
+          if (why === '' && !onModel(await $.session.model().catch(() => ''), note.to)) {
+            why = '/model ran, and the session is still on the old model'
+          }
+        }
+        $.ui.log(why === '' ? modelSwitchedLine(note.from, note.to) : modelSwitchFailedLine(note.to), { to: 'transcript' })
+        await journal('mod', 'decision', {}, `${moved}: ${why === '' ? 'this session was switched with /model; the default for other projects is as it was' : why}.`)
+      }
+
       const step = async (): Promise<void> => {
         const hasPlan = await $.fs.exists(`${root}/${PLAN}`)
         const now = await $.clock.now()
@@ -900,7 +949,7 @@ export function armAutopilot(on: On): void {
           const f = facts[job.agentId]
           const live = liveness(me?.status, now - job.spawnedAt)
           const pseudo: LoopTask = {
-            id: 'job', title: '', agent: '', coder: '', effort: '', attempt: 1, kind: 'gen', agentId: job.agentId, startSha: '', spawnedAt: job.spawnedAt,
+            id: 'job', title: '', agent: '', coder: '', attempt: 1, kind: 'gen', agentId: job.agentId, startSha: '', spawnedAt: job.spawnedAt,
             lastCompleteAt: f?.lastCompleteAt ?? 0, contract: null, pendingContract: (f?.answer ?? '') === '' ? null : f?.answer ?? null,
           }
           if (live === 'stopped' || me?.status === 'completed' || (live === 'idle' && runEnded(pseudo, 0, 0, now, await activityAt(job.agentId), f?.handbackAt ?? 0))) {
@@ -1059,7 +1108,12 @@ export function armAutopilot(on: On): void {
           }
         }
         const um = markerOf(await $.fs.read(`${root}/${UPDATE_MARKER}`).catch(() => null))
-        if (um !== null && runToReport(um, updateSeenOf(s), now)) {
+        // 3.37.1: a reinstall of the same release waits for this start's update check: with an update on its way it is not
+        // told (bfm 2026-12-22: "it put back 3.36.16, nothing changed" while 3.37.0 was installing)
+        const sameRepair = um !== null && um.mode === 'repair' && um.rc === 0 && um.from.git === um.to.git
+        const repairCheck = !sameRepair ? 'done'
+          : startCheckState(await $.fs.read(`${root}/${START_CHECK}`).catch(() => null), sidNow, startAt, now)
+        if (um !== null && repairCheck !== 'pending' && runToReport(um, updateSeenOf(s), now)) {
           const whole = (await $.fs.read(`${root}/${UPDATE_LOG}`).catch(() => null)) ?? ''
           const o = updateOutcome(whole)
           const conflicts = um.rc === 0 && (o.conflicts || (await $.fs.exists(`${root}/${UPGRADE_MD}`)))
@@ -1094,7 +1148,7 @@ export function armAutopilot(on: On): void {
           if (failedUpdate) {
             failToldSid = sidNow
             await notice(updateFailedNotice(failedVersion, manualUpdate(python), um.rc, tail))
-          } else if (!selfReload) {
+          } else if (!selfReload && repairCheck !== 'update') {
             // 3.35.2: an update a restart already loaded carries the `update` toast with Claude's line
             await notice(doneText, loaded && um.mode !== 'repair' && um.from.phase !== um.to.phase ? 'update' : '')
             // 3.32.12: a restart already loaded it, and this notice says so: the next start says it no more. 3.35: what
@@ -1308,15 +1362,14 @@ export function armAutopilot(on: On): void {
         // `pick`: the plan's pick, which tries again on a no-verdict refusal (3.32.1 T5); a relaunch holds at once.
         const spawnTask = async (plan: PlanTask, attempt: number, kind: string, opts: ExpertOpts, pick = false): Promise<void> => {
           const before0 = s
-          const agent = agentFor(plan.agent, plan.effort)
-          const effort = effortFor(plan.agent, plan.effort)
+          const agent = agentFor(plan.agent)
           const title = plan.title ?? ''
           const startSha = (await run(['git', 'rev-parse', 'HEAD'])).stdout.trim()
           const spawnedAt = await $.clock.now()
           // 3.33.3: a respawn of the same task keeps the experts it replaces, whose coders may still work.
           const formerIds = formerIdsOf(s.task, plan.id)
           const task: LoopTask = {
-            id: plan.id, title, agent, coder: plan.coder ?? 'opus55', effort, attempt, kind, agentId: '',
+            id: plan.id, title, agent, coder: inHouse(plan.coder), attempt, kind, agentId: '',
             ...(formerIds.length === 0 ? {} : { formerIds }), startSha, spawnedAt, lastCompleteAt: 0, contract: null,
           }
           // 3.29.9: a task's first spawn marks where it began in the main conversation (the display trim's `trimMark`);
@@ -1340,7 +1393,7 @@ export function armAutopilot(on: On): void {
           }
           const before = new Set((await $.agent.list()).map(a => a.id))
           const r = await $.agent.spawn({ subagentType: agent, prompt: expertBrief(plan, { ...opts, card, external, outcomes }),
-            description: `${`${plan.id} ${title}`.trim()}${effort === 'medium' ? '' : ` ${effortHint(effort)}`}` })
+            description: `${plan.id} ${title}`.trim() })
           const id = r.deny !== undefined
             ? ''
             : r.agentId ?? newAgent((await $.agent.list()).filter(a => !before.has(a.id)), agent)
@@ -2468,7 +2521,7 @@ ${REPLAN_NOTICE}`)
                 const c = candidateOf(item)
                 if (/^build/i.test(a)) {
                   const at = await py('tools/plan_edit.py', 'add-task', '--title', `tool candidate ${c.name}: ${c.does}`, '--done-when', c.replaces,
-                    '--coder', 'opus55', '--by', 'developer')
+                    '--coder', 'in-house', '--by', 'developer')
                   done = at.exitCode === 0 ? `candidate ${c.name} built as a task` : `candidate ${c.name} not added: ${clip((at.stderr || at.stdout).trim(), 120)}`
                 } else if (/^drop/i.test(a)) {
                   await py('tools/plan_edit.py', 'append-change', `candidate ${c.name} dropped: by the developer`, '--by', 'developer')
@@ -2532,7 +2585,7 @@ ${REPLAN_NOTICE}`)
               await put({ ...g, childBusy: busy > 0, ...(busy > 0 ? {} : { childIdleAt: now }) }, busy > 0 ? 'gen.child.busy' : 'gen.child.idle')
             }
             const pseudo: LoopTask = {
-              id: 'gen', title: '', agent: '', coder: '', effort: '', attempt: 1, kind: 'gen', agentId: g.agentId, startSha: '',
+              id: 'gen', title: '', agent: '', coder: '', attempt: 1, kind: 'gen', agentId: g.agentId, startSha: '',
               spawnedAt: g.spawnedAt, lastCompleteAt: g.lastCompleteAt, contract: null, childBusy: g.childBusy, childIdleAt: g.childIdleAt,
               // T11-fix: the auditor's contract is an answer with a STATUS line; the curator's recap (no STATUS) is any answer.
               pendingContract: (f?.answer ?? '') !== '' && (g.step === 'curator' || /^\s*STATUS:/m.test(f?.answer ?? '')) ? f?.answer ?? null : null,
@@ -2580,7 +2633,7 @@ ${REPLAN_NOTICE}`)
               if (g.kind === 'gen') {
                 await put({ ...g, step: 'done' }, 'gen.paused', pushHold(s, 'plan'))
                 await notice('‹pa› The developer paused the memory curator; it is asked again next session.\n' +
-                  'a generation plan is needed: draft it with the pa-planning skill and present it with plan(kind: generation)')
+                  'a generation plan is needed: brief pa-planner for it and present its draft with plan(kind: generation)')
               } else {
                 await put({ ...g, step: 'done' }, 'gen.paused')
                 await notice(`‹pa› The developer paused the memory curator (${g.curate}); it is asked again next session.`)
@@ -2638,7 +2691,7 @@ ${REPLAN_NOTICE}`)
             offCheckedAt = 0
             // 3.24 T13A: a first run's recap is relayed first: PLAN_NEEDED waits for Claude's turn after it (relayAt).
             await put({ ...g, step: 'done' }, 'gen.done', g.kind === 'gen' ? pushHold(s, 'plan') : ({ relayAt: now } as Partial<LoopState>))
-            await journal('mod', 'plan', {}, g.kind === 'gen' ? 'Generation start done; Claude drafts the generation plan.' : `Memory curator ran (${g.curate}).`)
+            await journal('mod', 'plan', {}, g.kind === 'gen' ? 'Generation start done; pa-planner drafts the generation plan.' : `Memory curator ran (${g.curate}).`)
             await notice(text)
           }
         }
@@ -2721,7 +2774,8 @@ ${REPLAN_NOTICE}`)
 
         // 3.29.1 T8: the session start's update gate (used below): this start's check, a running update, the stale mod.
         const checkText = await $.fs.read(`${root}/${START_CHECK}`).catch(() => null)
-        const startState = startCheckState(checkText, sidNow, startAt, now)
+        const lastRun = markerOf(await $.fs.read(`${root}/${UPDATE_MARKER}`).catch(() => null))
+        const startState = startCheckState(checkText, sidNow, startAt, now, lastRun?.state === 'done' ? lastRun.atMs : 0)
         // 3.30.2: a check that got no answer says so, once a session start (bfm: "checking for updates" just went).
         if (offlineToldSid !== sidNow && startCheckOffline(checkText, sidNow, startAt)) {
           offlineToldSid = sidNow
@@ -2906,6 +2960,14 @@ ${REPLAN_NOTICE}`)
         if (gateWhy !== '') {
           return
         }
+        // 3.37.1: the update moved Claude's starting model, and this session still runs on the old one: `/model`, once
+        if (!modelNoteSeen) {
+          modelNoteSeen = true
+          const note = modelSwitchOf(await $.fs.read(`${root}/${MODEL_SWITCH}`).catch(() => null))
+          if (note !== null) {
+            void switchModel(note).catch(async (err: unknown) => { await log('model.error', { err: clip(String(err), 200) }) })
+          }
+        }
         // 3.29.2: the one-time `.run/` cleanup offer (3.29 T6), after the update check and any restart it needed.
         if (runReviewDue) { // 3.29.3: the mod's picker; the answer comes back through `answered`, matched by the marker
           runReviewDue = false // 3.33: the catch-up's picker (CATCH_UP_V); the card's lines ride in its notice
@@ -2953,7 +3015,7 @@ ${REPLAN_NOTICE}`)
         if (firstLine !== '' && bgJobOf(s) !== null) {
           return
         }
-        // No phase plan under a generation plan (T6a1): `held(plan)` once, and Claude drafts one. T6a2: launch.py's
+        // No phase plan under a generation plan (T6a1): `held(plan)` once, and pa-planner drafts one. T6a2: launch.py's
         // planner-gen with no generation start this session opens one. 3.24 T13A: not while a task runs.
         if (!hasPlan && !(s.task !== null && (s.state === 'running' || s.state === 'routing'))) {
           if (s.holds.includes('generation') || s.holds.includes('session') || intakePending) {
@@ -2970,11 +3032,34 @@ ${REPLAN_NOTICE}`)
             return
           }
           if (mode !== 'planner-gen' && !coop && !s.holds.includes('plan') && (await $.fs.exists(`${root}/${GEN_PLAN}`))) {
-            await journal('mod', 'hold', {}, 'A phase plan is needed: no phase plan under the generation plan; Claude drafts one.')
+            await journal('mod', 'hold', {}, 'A phase plan is needed: no phase plan under the generation plan; pa-planner drafts one.')
             await save(pushHold(s, 'plan'), 'plan needed')
             await notice(PLAN_NEEDED)
           }
           return
+        }
+        // 3.37.0: the effort levels an earlier version left in the approved plan come out before anything starts or resumes:
+        // the `plan` hold and Claude's notice, once a session; `drop-effort` done, the plan is committed and the hold lifts.
+        // Not while a REPLAN waits (its new plan replaces this one).
+        if (hasPlan && !(await $.fs.exists(`${root}/${REPLAN}`))) {
+          const planNow = (await $.fs.read(`${root}/${PLAN}`).catch(() => null)) ?? ''
+          if (planNow !== effortSeen) {
+            const r = /\beffort\b|\bhigh\b|\bmax\b/i.test(planNow) ? await py('tools/plan_edit.py', 'effort') : null
+            effortDue = r !== null && r.exitCode === 0 && jsonOf(r.stdout)?.['due'] === true
+            effortSeen = r === null || r.exitCode === 0 ? planNow : ''
+          }
+          const fixing = (s as LoopState & { effortFix?: string }).effortFix ?? ''
+          if (effortDue && (fixing !== sidNow || !s.holds.includes('plan'))) {
+            if (fixing === '') {
+              await journal('mod', 'hold', {}, 'The phase plan names effort levels from an earlier version: the loop holds until the planner has taken them out.')
+            }
+            await save({ ...pushHold(s, 'plan'), effortFix: sidNow } as LoopState, 'effort.fix')
+            await notice(EFFORT_LEFT)
+          } else if (!effortDue && fixing !== '') {
+            const why = await commit('Effort levels removed from the phase plan', [PLAN], 'plan')
+            await save({ ...popHold(s, 'plan'), effortFix: '' } as LoopState, 'effort.done')
+            await journal('mod', 'plan', {}, `The phase plan names no effort level any more; the loop goes on.${why === '' ? '' : ` (${why})`}`)
+          }
         }
         // T6b: in `held(close)` alone, a queued plan_edit or a changed INBOX.md runs the close's boundary; a task named by
         // `next` pops `close` and runs.
@@ -3267,7 +3352,7 @@ ${REPLAN_NOTICE}`)
           if (await planViewOpen()) {
             return // the plan view is open (3.32.22: an ask picker holds nothing): the pick runs again after it
           }
-          const agent = agentFor(plan.agent, plan.effort)
+          const agent = agentFor(plan.agent)
           const opts: ExpertOpts = {}
           // 3.30.1: a task set aside with its progress comes back as a relaunch: its parked progress file back in place
           // (task_log.py aside --restore; the parked path itself while another task's is there), its attempts counted on.
@@ -3288,7 +3373,7 @@ ${REPLAN_NOTICE}`)
             await journal('mod', 'hold', { task: plan.id }, `${plan.id} comes back from the plan with its progress ` +
               `(${opts.progress ?? 'none found'}), attempt ${String(attempt)}.`)
           }
-          await py('tools/status.py', 'set', '--task', plan.id, '--agent', agent, '--coder', plan.coder ?? 'opus55', '--kind', kind,
+          await py('tools/status.py', 'set', '--task', plan.id, '--agent', agent, '--coder', inHouse(plan.coder), '--kind', kind,
             '--attempt', String(attempt), '--title', plan.title ?? '', '--session', sidNow)
           if (knob((await $.env.get('PA_MOD_TRIAL_HANDOFF')) ?? '', plan.id) !== null) {
             opts.trialHandoff = true
@@ -3834,6 +3919,12 @@ ${REPLAN_NOTICE}`)
     }
     return out
   })
+
+  // 3.37.1: Claude Code asks before a `/model` while the cache is warm; the mod's own needs no answer from the developer.
+  on('classic.PreModelSwitch', async ($, e, next) => {
+    const r = await next(e)
+    return modelSwitching !== '' && onModel(e.to_model, modelSwitching) && r.permissionDecision === undefined ? { ...r, permissionDecision: 'allow' as const } : r
+  }).catch(async ($, e, next) => next(e))
 
   // The session's transcript (its project folder holds the subagents' transcripts); a resume or /clear re-arms after
   // the router's own re-arm moved the generation on.

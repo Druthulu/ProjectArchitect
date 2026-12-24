@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img alt="version 3.36.16" src="https://img.shields.io/badge/version-3.36.16-3b82f6">
+  <img alt="version 3.37.4" src="https://img.shields.io/badge/version-3.37.4-3b82f6">
   <img alt="for Claude Code" src="https://img.shields.io/badge/for-Claude%20Code-d97757">
   <img alt="Windows, WSL, Linux, macOS" src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20WSL%20%7C%20Linux%20%7C%20macOS-64748b">
   <br>
@@ -171,7 +171,7 @@ and not a measured bill. [Every number, line by line](https://github.com/Druthul
 ## Install
 
 You need:
-- Claude Code 2.1.292 or newer, in a terminal (not the Claude desktop app);
+- Claude Code 2.1.354 or newer, in a terminal (not the Claude desktop app);
 - a Claude subscription (Ultra, Max or Pro);
 - Python 3.12 or newer;
 - git.

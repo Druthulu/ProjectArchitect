@@ -362,28 +362,26 @@ class LadderPinTest(unittest.TestCase):
     def test_max20_equals_defaults(self):
         config._set_ladder_tier("max20")
         for agent in ("pa-expert", "pa-coder", "pa-thinker"):   # 3.25 T6a: the role agents' base rows
-            self.assertEqual(config.pinned_model_for(agent, self.cfg, tagged=True), "claude-opus-5-5[1m]")
+            self.assertEqual(config.pinned_model_for(agent, self.cfg, tagged=True), "claude-opus-5-6[1m]")
         for agent in ("auditor",):   # 3.24 T3.1: was critic, review, plain; T17e: the curator left
-            self.assertEqual(config.pinned_model_for(agent, self.cfg, tagged=True), "claude-fable-5-2[1m]")  # 3.32.16
-        self.assertEqual(config.pinned_model_for("memory-curator", self.cfg, tagged=True), "claude-opus-5-5[1m]")
+            self.assertEqual(config.pinned_model_for(agent, self.cfg, tagged=True), "claude-opus-5-6[1m]")  # 3.37.0: was Fable
+        self.assertEqual(config.pinned_model_for("memory-curator", self.cfg, tagged=True), "claude-opus-5-6[1m]")
 
     def test_pro_and_max5(self):
         config._set_ladder_tier("pro")
-        self.assertEqual(config.pinned_model_for("memory-curator", self.cfg), "claude-opus-5-5")
-        self.assertEqual(config.pinned_model_for("Auditor", self.cfg), "claude-opus-5-5")
-        self.assertEqual(config.pinned_model_for("pa-expert", self.cfg), "claude-opus-5-5")
+        self.assertEqual(config.pinned_model_for("memory-curator", self.cfg), "claude-opus-5-6")
+        self.assertEqual(config.pinned_model_for("Auditor", self.cfg), "claude-opus-5-6")
+        self.assertEqual(config.pinned_model_for("pa-expert", self.cfg), "claude-opus-5-6")
         self.assertEqual(config.pinned_model_for("retriever-code", self.cfg), "claude-haiku-5-5")
         config._set_ladder_tier("max5")
-        self.assertEqual(config.pinned_model_for("memory-curator", self.cfg), "claude-opus-5-5")  # 3.24 T17e
-        self.assertEqual(config.pinned_model_for("auditor", self.cfg), "claude-opus-5-5")   # 3.32: no Fable on Max 5x
+        self.assertEqual(config.pinned_model_for("memory-curator", self.cfg), "claude-opus-5-6")  # 3.24 T17e
+        self.assertEqual(config.pinned_model_for("auditor", self.cfg), "claude-opus-5-6")   # 3.32: no Fable on Max 5x
 
-    def test_user_pin_and_override(self):
+    def test_user_pin(self):
         config._set_ladder_tier("pro")
         cfg = config.defaults()
         cfg["pinned_models"] = dict(cfg["pinned_models"], Auditor="claude-sonnet-5")
         self.assertEqual(config.pinned_model_for("auditor", cfg), "claude-sonnet-5")
-        config._set_ladder_tier("max5", {"auditor": {"model": "claude-opus-5-5[1m]"}})
-        self.assertEqual(config.pinned_model_for("auditor", self.cfg), "claude-opus-5-5")
 
     def test_resolved_from_pa_json(self):
         tmp = tempfile.mkdtemp(prefix="pa3-ladpin-")
@@ -396,8 +394,8 @@ class LadderPinTest(unittest.TestCase):
         os.chdir(tmp)
         try:
             config._set_ladder_tier(None)
-            self.assertEqual(config.pinned_model_for("auditor", self.cfg), "claude-opus-5-5")
-            self.assertEqual(config._LADDER_TIER, ("pro", None))
+            self.assertEqual(config.pinned_model_for("auditor", self.cfg), "claude-opus-5-6")
+            self.assertEqual(config._LADDER_TIER, "pro")
         finally:
             os.chdir(old_cwd)
             if old_ledger is None:
@@ -600,7 +598,7 @@ class AuditTest(unittest.TestCase):
 
     def test_clean_slim_config(self):
         raw = {"renewal_day": 3, "accounts": {"x@y": {"label": "l"}},
-               "pinned_models": {"my-agent": "claude-opus-5-5[1m]"},
+               "pinned_models": {"my-agent": "claude-opus-5-6[1m]"},
                "roles": {"prefix_map": {"mine-": "coder"}}, "statusline": {"max_width": 120}}
         self.assertEqual(config.audit(raw), [])
 

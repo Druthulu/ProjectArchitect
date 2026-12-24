@@ -32,6 +32,9 @@ def main(argv=None):
     if args[:1] == ["ladder-row"]:      # 3.24 T17: the spawn-time resolver, without ledger_cli's imports
         from pa.ladder_row import main as row_main
         return row_main(args[1:])
+    if args[:1] == ["model-default"]:   # 3.37.1: the user settings' model, kept through the mod's own /model
+        from pa.model_default import main as model_main
+        return model_main(args[1:])
     if args[:1] == ["release"]:         # 3.36: the signed-release check (pa3_update.py step 1)
         from pa.release import main as release_main
         return release_main(args[1:])

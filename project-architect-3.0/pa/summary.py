@@ -374,6 +374,11 @@ def accounts_block(conn, cfg=None, readers=None):
                     conn, cfg, email, win, last["resets_at"], started)
                 if _young:
                     prev_fit = _fit.previous_instance_fit(conn, email, win, last["resets_at"])
+                    # 3.37.0: never borrow a rate across a promotion's start or end (pa.promo)
+                    from . import promo as _promo
+                    if prev_fit and _promo.status_at(win, prev_fit.get("resets_at")) != \
+                            _promo.status_at(win, last["resets_at"]):
+                        prev_fit, fit_reason = None, "the previous window ran under another promotion status"
             except Exception:
                 prev_fit = None
             if prev_fit:
@@ -389,10 +394,11 @@ def accounts_block(conn, cfg=None, readers=None):
                     from . import fit as _fit
                     past = conn.execute(
                         "SELECT pct_per_dollar, fit_se, fit_n, fit_crossings, fit_span, "
-                        "fit_method, fit_quality, fit_detail FROM window_instances "
+                        "fit_method, fit_quality, fit_detail, resets_at FROM window_instances "
                         "WHERE account IS ? AND window=? ORDER BY resets_at",
                         (email, win)).fetchall()
                     past_fits = [{"slope": r["pct_per_dollar"], "se": r["fit_se"],
+                                  "window": win, "resets_at": r["resets_at"],   # 3.37.0: promotion windows apart
                                   "n": r["fit_n"], "crossings": r["fit_crossings"],
                                   "span_pct": r["fit_span"], "method": r["fit_method"],
                                   "quality": r["fit_quality"],
@@ -457,6 +463,24 @@ def accounts_block(conn, cfg=None, readers=None):
                             fit_detail = scaled
                     except Exception:
                         pass
+            # 3.37.0: a young window borrows the previous window's rate (or the pooled past) only while its own early
+            # reading agrees; past fit.early_pct used and fit.early_min_usd spent, a rate change wins (a promotion
+            # halved it on 2026-12-21 and the usage API says nothing of it)
+            rate_change = None
+            if f_method in ("previous", "pooled") and ppd and pct_last is not None and ledger_cost > 0:
+                try:
+                    from . import config as _config
+                    from . import fit as _fit
+                    if float(pct_last) >= float(_config.get(cfg or {}, "fit.early_pct", 2)) and \
+                            ledger_cost >= float(_config.get(cfg or {}, "fit.early_min_usd", 0.5)):
+                        early = (float(pct_last) / 100.0) / ledger_cost
+                        rate_change = _fit.rate_change(ppd, early, cfg)
+                        if rate_change is not None:
+                            fit_reason = "rate changed x%.2f: early ratio pct %.1f over $%.2f (was %s)" % (
+                                rate_change, float(pct_last), ledger_cost, f_method)
+                            ppd, f_method, f_quality, fit_detail = early, "early-ratio", "band", None
+                except Exception:
+                    rate_change = None
             dpw = (1.0 / ppd) if ppd and ppd > 0 else None
             # -- cost_saved_measured via savings.window_saved_measured (union)
             csm = None
@@ -547,6 +571,7 @@ def accounts_block(conn, cfg=None, readers=None):
                 "fit_crossings": f_crossings,
                 "fit_quality": f_quality,
                 "fit_reason": fit_reason,
+                "rate_change": rate_change,      # 3.37.0: new / previous rate when this window started a period
                 "fit_detail": fit_detail,
                 "dollars_per_window": dpw,
                 "pct_saved": ps,

@@ -4,7 +4,7 @@
 grade_coder(clone, task)       hidden tests copied into the clone's tests/, whole suite must pass.
 grade_scored(clone, task)      T24 (suite max): expect.score_cmd's last 'score: <float>' line >= expect.pass_score.
 grade_retriever(answer, key)   every expected path:line and token cited (3.9.7: suffix paths, line mentions).
-grade_expert(brief, expect)    coder-brief fields, CHANGE <= 8 lines, exact BUILD/TEST, must_files named.
+grade_expert(brief, expect)    coder-brief fields, exact BUILD/TEST, must_files named; a long CHANGE is a note.
 grade_partner(transcript, expect)  3.27 T6: the first Agent call's subagent_type and `[effort <level>]` hint, or none.
 3.24: the planner, router, critic and review graders and the rubric side score left with their arms.
 Stdlib only.
@@ -175,7 +175,7 @@ def _as_list(value):
 
 # --------------------------------------------------------------------------- expert
 BRIEF_FIELDS = ("CODER TASK", "CHANGE", "INTERFACES", "CONSTRAINTS", "BUILD/TEST", "DONE WHEN", "LOG", "RETURN")
-CHANGE_MAX_LINES = 8
+CHANGE_NOTE_LINES = 8  # 3.37.2: a note past this, never a problem; was CHANGE_MAX_LINES, a failure
 
 
 def _fields(text, names=BRIEF_FIELDS):
@@ -210,8 +210,8 @@ def grade_expert(brief, expect):
     problems = [f"missing {name}" for name in ("CODER TASK", "CHANGE", "INTERFACES", "BUILD/TEST", "DONE WHEN")
                 if name not in f]
     change = f.get("CHANGE", [])
-    if "CHANGE" in f and not 1 <= len(change) <= CHANGE_MAX_LINES:
-        problems.append(f"CHANGE has {len(change)} lines (1-{CHANGE_MAX_LINES})")
+    if "CHANGE" in f and not change:
+        problems.append("CHANGE is empty")
     if "BUILD/TEST" in f and expect["build_test"] not in " ".join(f["BUILD/TEST"]):
         problems.append(f"BUILD/TEST lacks {expect['build_test']!r}")
     allowed = expect.get("files", [])
@@ -220,6 +220,8 @@ def grade_expert(brief, expect):
     # 3.9.7 T3: the files bound is a note, never a problem (the consequence stage judges the change).
     notes = [f"names {p} outside expect.files" for p in named
              if not any(fnmatch.fnmatchcase(p, pat) for pat in allowed)]
+    if len(change) > CHANGE_NOTE_LINES:
+        notes.append(f"CHANGE has {len(change)} lines (over {CHANGE_NOTE_LINES})")
     problems += [f"does not name {p}" for p in expect.get("must_files", []) if p not in named]
     passed, detail = _result(problems, f"brief ok ({len(change)} change lines, {len(named)} files)")
     return passed, "; ".join([detail] + notes)

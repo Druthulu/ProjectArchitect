@@ -91,6 +91,9 @@ DEFAULTS = {
         "instance_min_span_pct": 10, "ratio_min_pct": 5,  # T32.1: maturity span; meter/cost ratio past 5%
         # T32.1: ISO UTC; samples before it are another usage-limit regime (accounts.<email> wins)
         "regime_since": None, "pool_min_instance_samples": 8,
+        # 3.37.0: a rate period starts by itself when the measured rate steps 1.5x beyond 3 se (a promotion, a plan or
+        # limit change); a young window's own rate wins over the previous window's from 2% used and $0.50 spent
+        "period_ratio": 1.5, "period_sigma": 3, "early_pct": 2, "early_min_usd": 0.5,
         "borrow_rates": True,  # fix-20: 7d rate borrowed from 5h for families the 7d fit cannot separate
         "window_durations_s": {"five_hour": 18000, "default": 604800},
     },
@@ -694,18 +697,18 @@ def role_from_agent_type(agent_type, cfg=None):
     return "other"
 
 
-_LADDER_TIER = None     # (tier, pa.json ladder override) for this process (3.10.6 T3); tests set it
+_LADDER_TIER = None     # the tier for this process (3.10.6 T3; 3.37.0: no override beside it); tests set it
 
 
-def _set_ladder_tier(tier, override=None):
+def _set_ladder_tier(tier):
     """Force the process's ladder tier (tests); ``tier=None`` resets to resolve on next use."""
     global _LADDER_TIER
-    _LADDER_TIER = (tier, override) if tier else None
+    _LADDER_TIER = tier or None
 
 
 def _ladder_tier():
-    """``(tier, override)``: the cached auth email's db row via ``accounts.tier_for``, the
-    project's raw pa.json (tier fallback, ``ladder`` override); computed once per process."""
+    """The cached auth email's db row via ``accounts.tier_for``, with the project's raw pa.json as the
+    tier fallback; computed once per process."""
     global _LADDER_TIER
     if _LADDER_TIER is not None:
         return _LADDER_TIER
@@ -735,8 +738,7 @@ def _ladder_tier():
                 conn.close()
             except Exception:
                 pass
-    override = pa.get("ladder") if isinstance(pa.get("ladder"), dict) else None
-    _LADDER_TIER = (tier, override)
+    _LADDER_TIER = tier
     return _LADDER_TIER
 
 
@@ -765,8 +767,7 @@ def pinned_model_for(agent_name, cfg=None, tagged=False):
     if low in ladder.MANAGED:
         default = next((v for k, v in DEFAULTS["pinned_models"].items() if k.lower() == low), None)
         if not found or model == default:
-            tier, override = _ladder_tier()
-            row = ladder.row(low, tier, override)
+            row = ladder.row(low, _ladder_tier())
             if row and row.get("model"):
                 return _tag(str(row["model"]), tagged)
     return _tag(model, tagged) if found else None

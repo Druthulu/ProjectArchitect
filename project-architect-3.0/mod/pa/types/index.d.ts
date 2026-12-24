@@ -111,7 +111,7 @@ export type Awaiting = { agentId: string; text: string; at: number }
  * T13d, hooks/feed.ts), or the stub. */
 export type TurnKind =
   | { kind: 'marker'; n: number } | { kind: 'reply'; text: string } | { kind: 'attach' } | { kind: 'card'; text: string } | { kind: 'feed' }
-  | { kind: 'stub' }
+  | { kind: 'stub' } | { kind: 'ping' }
 
 /** 3.23 T13d: one numbered utterance of the live feed, as the feed script prints and logs it. 3.24 T13B: `reply`, a reply
  * of Claude's the router wrote (its marker number): drawn as a Claude card. */
@@ -231,7 +231,6 @@ export type LoopTask = {
   title: string
   agent: string
   coder: string
-  effort: string
   attempt: number
   /** `task`, `handoff` or `relaunch` (status.py set --kind). */
   kind: string
@@ -329,7 +328,8 @@ export type LoopState = {
  * Code's task id, its command's script or first word, its start (ms), the agent's type, and its exit code once it ended
  * badly (it stays listed, shown dead, until the agent reports).
  * 3.34.1: `desc`, the Bash call's description (the run's title), when it had one. */
-export type Shell = { id: string; name: string; at: number; type: string; exit?: number; moved?: boolean; desc?: string }
+/** 3.37.3: `guard`, a `pa_guard.py` run's status file as the command names it; `out`, the shell's output file. */
+export type Shell = { id: string; name: string; at: number; type: string; exit?: number; moved?: boolean; desc?: string; guard?: string; out?: string }
 
 /** The watcher's facts of one agent (`.run/mod/<sid>/agents/<id>.json`, 3.22 T8f), extended in 3.23 T5c with its type,
  * spawn description, parent, latest approach note (≤ 2 lines), its last three steps (`Tool short-arg`, oldest first)

@@ -354,7 +354,7 @@ class TestLadderRefresh(ProjectCase):
 
     # 3.25 T6a: no base row is absent at any tier now; pa-thinker plays the old expert-fable (absent on max5, pro)
     FABLE = ".claude/agents/pa-thinker.md"
-    JUDGE = ".claude/agents/auditor.md"     # 3.24 T3.1: was CRITIC critic.md; PLAIN plain.md left
+    CODER = ".claude/agents/pa-coder.md"    # 3.37.0: Sonnet on pro; was JUDGE auditor.md, now one row on every tier
     STAGED = ".claude/pa3-upgrade/.claude/agents/pa-thinker.md.upstream"
 
     def setUp(self):
@@ -377,7 +377,7 @@ class TestLadderRefresh(ProjectCase):
     def test_max20_to_max5(self):
         self.set_tier("max5")
         out = self.install()
-        self.assertIn(self.JUDGE, out)                  # 3.32: max5's auditor runs Opus, max20's Fable
+        self.assertNotIn("auditor", out)                # 3.37.0: Opus on both (max20's was Fable)
         self.assertNotIn("pa-expert", out)              # the expert's base row stays
         self.assertIn("  removed %s (not in this plan tier)\n" % self.FABLE, out)
         self.assertIn("restart: needed\n", out)
@@ -428,26 +428,28 @@ class TestLadderRefresh(ProjectCase):
             self.install()
         self.assertIn(self.FABLE, made[-1].removed)
 
-    def test_max20_to_pro_updates_the_judges(self):
+    def test_max20_to_pro_updates_the_coder(self):
+        from pa.install import ladder
+        front = lambda agent: ("\nmodel: %(model)s\neffort: %(effort)s\n" % ladder.row(agent, "pro")).encode()  # noqa: E731
         self.set_tier("pro")
         out = self.install()
-        rel = ".claude/agents/auditor.md"    # 3.24 T3.1: was critic, review, auditor, memory-curator, plain
-        self.assertIn("  upstream-changed %s\n" % rel, out)
-        self.assertIn(b"\nmodel: claude-opus-5-5[1m]\neffort: medium\n", self.repo_bytes(rel))
-        # 3.24 T17e: the curator runs Opus 5.5 at medium on every tier, so a tier change leaves it as it is
-        cur = ".claude/agents/memory-curator.md"
-        self.assertNotIn("  upstream-changed %s\n" % cur, out)
-        self.assertIn(b"\nmodel: claude-opus-5-5[1m]\neffort: medium\n", self.repo_bytes(cur))
+        self.assertIn("  upstream-changed %s\n" % self.CODER, out)
+        self.assertIn(front("pa-coder"), self.repo_bytes(self.CODER))
+        # 3.24 T17e: the curator runs one row on every tier, 3.37.0: so does the auditor: a tier change leaves them
+        for agent in ("memory-curator", "auditor"):
+            cur = ".claude/agents/%s.md" % agent
+            self.assertNotIn("  upstream-changed %s\n" % cur, out)
+            self.assertIn(front(agent), self.repo_bytes(cur))
         self.assertFalse(self.exists_rel(self.FABLE))
 
-    def test_hand_edited_judge_is_a_conflict(self):
-        path = self.path(*self.JUDGE.split("/"))
+    def test_hand_edited_agent_is_a_conflict(self):
+        path = self.path(*self.CODER.split("/"))
         TestUpgradeRefresh.append(path, b"\nmy line\n")
-        mine = self.repo_bytes(self.JUDGE)
+        mine = self.repo_bytes(self.CODER)
         self.set_tier("pro")
         out = self.install()
-        self.assertIn("  conflict %s\n" % self.JUDGE, out)
-        self.assertEqual(self.repo_bytes(self.JUDGE), mine)
+        self.assertIn("  conflict %s\n" % self.CODER, out)
+        self.assertEqual(self.repo_bytes(self.CODER), mine)
 
     def test_hand_edited_expert_fable_kept_and_staged(self):
         path = self.path(*self.FABLE.split("/"))
@@ -549,7 +551,8 @@ class TestGen3Upgrade(FakeHome, ProjectCase):
         mod/upgrade/bash (or ``pa_keys``), the old CLAUDE.md lines, an old P3, a memory file, an edited
         ``edited_tool`` and an edited Gen 3 command."""
         p3 = git(_top(), "log", "--format=%H", "--", "project-architect-3.0/rules-seed/P3.md").stdout.split()
-        if len(p3) < 3 or any(git(_top(), "cat-file", "-e", rev + ":project-architect-3.0").returncode
+        # 3.37.2: ancestors of this checkout, not just objects in reach (a `--shared` clone of the public build has those)
+        if len(p3) < 3 or any(git(_top(), "merge-base", "--is-ancestor", rev, "HEAD").returncode
                               for rev in (GEN3_REV, "733c89af", "b4cba465")):
             self.skipTest("needs ProjectArchitect's history (the Gen 3 package); not in a public checkout")
         self.install()
@@ -618,7 +621,7 @@ class TestGen3Upgrade(FakeHome, ProjectCase):
         self.assertEqual(ledger_cli._gen3_pins(st), [])
         self.assertNotIn("agent", st)
         self.assertNotIn("modelSettings", st)
-        self.assertEqual((st["model"], st["effortLevel"]), ("claude-opus-5-5[1m]", "medium"))
+        self.assertEqual((st["model"], st["effortLevel"]), ("claude-opus-5-6[1m]", "medium"))
         for src in GEN3_SRC:
             rel = _gen3_rel(src)
             self.assertFalse(os.path.isfile(self.path(*rel.split("/"))), rel)

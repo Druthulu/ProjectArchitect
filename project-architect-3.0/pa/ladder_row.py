@@ -6,9 +6,9 @@ Read-only and fast: ``pa_ledger.py`` imports this module directly, never ``ledge
 
 The tier comes from the active config dir's credentials (``source: credentials``), else the
 project's installed ``pa.json`` ``preset`` (``preset``), else none; the row is the ladder's at that
-tier with the ``pa.json`` ``ladder`` override on top.  An agent outside the ladder, one absent at
-the tier, or no tier at all, falls back to the installed agent file's frontmatter (``default``),
-the override still on top for a managed agent.  Never raises; unknown values are null.
+tier (3.37.0: the ``pa.json`` ``ladder`` override left).  An agent outside the ladder, one absent at
+the tier, or no tier at all, falls back to the installed agent file's frontmatter (``default``).
+Never raises; unknown values are null.
 
 For ``pa-planner`` (3.25 T5): the first ``status: open`` phase line of the project's
 ``GENERATION_PLAN.md`` may carry ``planner-effort: <level>``; the effort becomes the lower of that
@@ -16,7 +16,8 @@ level and the resolved row's.  No open phase, no field or a bad value leaves the
 
 ``--effort <level>`` (3.25 T6a: a spawn's ``[effort <level>]`` hint; an effort or ``deep``): ``agent`` echoes
 ``<type>@<level>``; the row is the tier's variant ``<type>@<level>`` when it has one that is not None, else the
-type's row with its effort lowered to the level (never raised; ``deep`` with no variant leaves it).
+type's row with its effort lowered to the level (never raised; ``deep`` with no variant leaves it).  3.37.0:
+an expert or a coder asked for above medium therefore gets its own row.
 
 Public:
     resolve(agent, project, config_dir=None, effort=None) -> dict
@@ -97,7 +98,6 @@ def resolve(agent, project, config_dir=None, effort=None):
         except Exception:
             pa = None
         pa = pa if isinstance(pa, dict) else {}
-    override = pa.get("ladder") if isinstance(pa.get("ladder"), dict) else None
     tier, source = None, None
     try:
         cred = usage_api.read_credentials(cdir) if cdir else {}
@@ -109,21 +109,16 @@ def resolve(agent, project, config_dir=None, effort=None):
         tier = pa.get("preset") if pa.get("preset") in ladder.PRESETS else None
         source = "preset" if tier else None
     out["tier"] = tier
-    row = ladder.row(rkey, tier, override) if tier and out["managed"] and effort else None
+    row = ladder.row(rkey, tier) if tier and out["managed"] and effort else None
     if row is not None:                                     # the tier's variant row: as it is
         out.update(model=row["model"], effort=row["effort"], source=source)
         return _capped(out, project, agent)
-    row = ladder.row(agent, tier, override) if tier and out["managed"] else None
+    row = ladder.row(agent, tier) if tier and out["managed"] else None
     if row is not None:
         out.update(model=row["model"], effort=row["effort"], source=source)
         return _capped(_lowered(out, effort), project, agent)
     got = _frontmatter(project, cdir, agent)
-    ov = override.get(agent) if out["managed"] and override else None
-    for key in ("model", "effort"):
-        val = got.get(key)
-        if isinstance(ov, dict) and isinstance(ov.get(key), str) and ov[key].strip():
-            val = ov[key].strip()
-        out[key] = val
+    out.update(model=got.get("model"), effort=got.get("effort"))
     return _capped(_lowered(out, effort), project, agent)
 
 

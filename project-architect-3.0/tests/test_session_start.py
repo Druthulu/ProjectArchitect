@@ -458,14 +458,14 @@ class LadderReconcileTest(unittest.TestCase):
         self._reconcile()
         with open(os.path.join(self.agents, "pa-thinker.md"), "r", encoding="utf-8") as fh:
             text = fh.read()
-        self.assertIn("\nmodel: claude-opus-5-5[1m]\neffort: max\n", text)
+        self.assertIn("\nmodel: claude-opus-5-6[1m]\neffort: max\n", text)
         ent = self._record()["files"][".claude/agents/pa-thinker.md"]
         self.assertEqual(ent["sha"], self.managed.sha(text.encode("utf-8")))
         self.assertEqual(self.ladder.mismatches(self.agents, "max5"), [])
 
     def test_user_edited_body_kept_model_rewritten(self):
         self._install("max20", pa_preset="max20")
-        rel = ".claude/agents/auditor.md"
+        rel = ".claude/agents/pa-thinker.md"
         path = os.path.join(self.root, rel)
         with open(path, "a", encoding="utf-8", newline="") as fh:
             fh.write("\nuser line\n")
@@ -477,13 +477,14 @@ class LadderReconcileTest(unittest.TestCase):
         self._reconcile()
         with open(path, "r", encoding="utf-8", newline="") as fh:
             text = fh.read()
-        self.assertIn("model: claude-opus-5-5[1m]\n", text)
+        self.assertIn("effort: medium\n", text)   # 3.37.0: was the auditor, now one row on every tier
         self.assertTrue(text.endswith("\nuser line\n"))
         ent = self._record()["files"][rel]
         self.assertEqual((ent["base"], ent["sha"]), (old["base"], old["sha"]))
         self.assertEqual(ent["user"]["sha"], self.managed.sha(text.encode("utf-8")))
 
-    def test_override_and_subagent(self):
+    def test_override_ignored(self):
+        """3.37.0: a pa.json ``ladder`` left from an earlier version changes nothing."""
         self._install("max20", pa_preset="max20")
         self._stamp("max20")
         pa = self._pa()
@@ -491,11 +492,17 @@ class LadderReconcileTest(unittest.TestCase):
         with open(os.path.join(self.root, ".claude", "pa.json"), "w") as fh:
             json.dump(pa, fh)
         before = self._snapshot()
+        self._reconcile()
+        self.assertEqual(self._snapshot(), before)
+        with open(os.path.join(self.agents, "auditor.md"), encoding="utf-8") as fh:
+            self.assertIn("effort: medium\n", fh.read())
+
+    def test_subagent_writes_nothing(self):
+        self._install("max20", pa_preset="max20")
+        self._stamp("pro")
+        before = self._snapshot()
         self._reconcile({"session_id": "s", "cwd": self.root, "agent_id": "a1"})
         self.assertEqual(self._snapshot(), before)
-        self._reconcile()
-        with open(os.path.join(self.agents, "auditor.md"), encoding="utf-8") as fh:
-            self.assertIn("effort: high\n", fh.read())
 
     def test_probe_payload_writes_nothing(self):
         """T8.c1: doctor's latency probe (``pa_probe``) never mutates the project."""

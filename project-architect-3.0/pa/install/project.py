@@ -435,7 +435,7 @@ def copy_agents(env, up):
             continue
         rel = ".claude/agents/" + name
         with open(src, "r", encoding="utf-8", newline="") as fh:
-            text = ladder.render(name[:-3], fh.read(), env.ladder_preset, env.ladder_override)
+            text = ladder.render(name[:-3], fh.read(), env.ladder_preset)
         if text is None:
             _absent_agent(env, up, rel)
             continue
@@ -873,6 +873,12 @@ def pa_json_mod(env):
             new = _put_json_key(new, "drive", "autopilot")
         changed.append(("rhythm", existing["rhythm"], None))
         new = _drop_json_key(new, "rhythm")
+    # 3.37.0 (developer 2026-12-22): the ``ladder`` override is archived as ``ladder.old``, which nothing reads: experts and
+    # coders run at medium at most; kept should a later version bring it back
+    if "ladder" in existing:
+        changed.append(("ladder", existing["ladder"], "archived as ladder.old"))
+        data = json.loads(new)
+        new = json.dumps({LADDER_OLD if k == "ladder" else k: v for k, v in data.items() if k != LADDER_OLD}, indent=2) + "\n"
     # 3.36: the update source is PA3's constant (pa.release); pa.json's ``install.source`` goes
     inst = existing.get("install")
     if isinstance(inst, dict) and "source" in inst:
@@ -933,6 +939,9 @@ def _pa_json_version(env):
         env.man.updated.append(rel)
 
 
+LADDER_OLD = "ladder.old"     # 3.37.0: pa.json's archived ``ladder`` override; nothing reads it
+
+
 def pa_json_text(env):
     """``pa.json.template`` with the project name, the interpreter, the version and
     ``installed_at`` (T10.1): stamped once, carried forward unchanged from an existing
@@ -953,9 +962,9 @@ def pa_json_text(env):
         tier = "max5"
     text = re.sub(r'("tier"\s*:\s*)"[^"]*"',
                   lambda m: m.group(1) + json.dumps(tier), text, count=1)
-    # 3.10.6 T3: the reconciled ``preset`` and the user's ``ladder`` survive a forced rewrite
-    # (place keeps a differing pa.json unless --force); 3.3 T6: and the project's ``external`` block
-    for key in ("ladder", "preset", "external"):
+    # 3.10.6 T3: the reconciled ``preset`` survives a forced rewrite (place keeps a differing pa.json
+    # unless --force); 3.3 T6: and the project's ``external`` block; 3.37.0: and the archived ``ladder.old``
+    for key in (LADDER_OLD, "preset", "external"):
         if key in existing and ('"%s"' % key) not in text:
             text = re.sub(r'("tier"\s*:\s*"[^"]*")',
                           lambda m, k=key: m.group(1) + ',\n  "%s": %s' % (k, json.dumps(existing[k])),
@@ -1181,7 +1190,6 @@ def copy_files(env):
     up = managed.Refresh(env)               # the prior record, loaded once (T8)
     up.rules = rules                        # past skill versions are filled with it (T15)
     env.ladder_preset = _preset(env)        # the model ladder, resolved once (3.10.6 T2)
-    env.ladder_override = _raw_pa_json(env).get("ladder")
     _pa_json_preset(env)                    # 3.24 T12e: pa.json agrees with the rendered agents
 
     pairs = copy_agents(env, up)
@@ -1540,6 +1548,7 @@ def migrate_pa3_settings(env):
     except ValueError as exc:                                    # pragma: no cover
         raise sm.MergeError("migrated settings do not parse: %s" % exc)
     write_changed(env, rel, text)
+    _note_model_switch(env, current.get("model"), migrated.get("model"))
     return moved
 
 
@@ -1547,11 +1556,14 @@ MOD_ADD = (("showThinkingSummaries", True), ("precomputeCompactionEnabled", Fals
            ("autoContinueAtUsageLimit", True))                  # 3.23 T2
 # 3.23 T13d.c8: the partner's (pa-claude, model: inherit) starting model and effort; added only
 # where absent; /model and /effort in a session still change it for that session
-MOD_PINS = (("model", "claude-opus-5-5[1m]"), ("effortLevel", "medium"))
-# 3.27 T11 (developer 2026-10-13, the 3.27 benches): Pro's partner starts on Sonnet 5.5 at medium;
+# 3.37.0 (developer 2026-12-22, the 3.37 benches): 5.6; an earlier version's own pin (PAST_PINS) moves with the update
+MOD_PINS = (("model", "claude-opus-5-6[1m]"), ("effortLevel", "medium"))
+PAST_PINS = {"model": ("claude-opus-5-5[1m]", "claude-sonnet-5-5[1m]")}
+# 3.27 T11 (developer 2026-10-13, the 3.27 benches): Pro's partner starts on Sonnet at medium;
 # every other tier takes MOD_PINS
-TIER_MOD_PINS = {"pro": (("model", "claude-sonnet-5-5[1m]"), ("effortLevel", "medium"))}
-_MOD_PIN_VALUES = {k: tuple(sorted({dict(p)[k] for p in (MOD_PINS,) + tuple(TIER_MOD_PINS.values())}))
+TIER_MOD_PINS = {"pro": (("model", "claude-sonnet-5-6[1m]"), ("effortLevel", "medium"))}
+_MOD_PIN_VALUES = {k: tuple(sorted({dict(p)[k] for p in (MOD_PINS,) + tuple(TIER_MOD_PINS.values())}
+                                    | set(PAST_PINS.get(k, ()))))
                    for k, _v in MOD_PINS}                        # every tier's shipped value per key
 
 
@@ -1566,7 +1578,7 @@ def _tier(env):
 
 
 def retier_mod_pins(settings, pins):
-    """3.27 T11: a pin exactly another tier's shipped value takes ``pins``' value (in place); any other
+    """3.27 T11: a pin exactly another tier's shipped value (3.37.0: or an earlier version's) takes ``pins``' value (in place); any other
     value is the developer's and stays. Returns ``[(key, old, new), ...]``."""
     changed = []
     for key, value in pins:
@@ -1608,6 +1620,19 @@ def merge_project_settings(env):
         return "same", report, None
     result, backup = write_changed(env, rel, sm.render(merged))
     return result, report, backup
+
+
+MODEL_SWITCH = ".run/mod/model-switch.json"      # read by the mod (loop.ts MODEL_SWITCH)
+
+
+def _note_model_switch(env, old, new):
+    """3.37.1 (developer 2026-12-22: "force run the model command on an update such as this"): PA3's own earlier starting
+    model moved: an open session, and one resumed later, keeps the old one, so the mod runs ``/model`` once."""
+    if env.dry_run or old not in PAST_PINS["model"] or not new or new == old:
+        return
+    path = env.path(MODEL_SWITCH)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fsutil.atomic_write_text(path, json.dumps({"from": old, "to": new}) + "\n")
 
 
 def _absent(env, rel, make):

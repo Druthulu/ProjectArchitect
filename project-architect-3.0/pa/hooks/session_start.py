@@ -78,6 +78,18 @@ def run(inp, cfg):
                 repairs.request(cfg)
         except Exception as exc:       # fail soft: a repair waits for the next start
             log.log("repairs_request_failed", session_id=sid, error=str(exc)[:200])
+        try:
+            # 3.37.0: a usage promotion Claude Code shows on its usage bar is recorded once (pa.promo)
+            from .. import promo
+            promo.observe()
+        except Exception as exc:
+            log.log("promo_observe_failed", session_id=sid, error=str(exc)[:200])
+        try:
+            # 3.37.0: once a day, the models priced by no row of their own get one (detached, single flight)
+            from .. import price_learn
+            price_learn.request(cfg)
+        except Exception as exc:
+            log.log("prices_check_request_failed", session_id=sid, error=str(exc)[:200])
     finally:
         close_db(conn)
 
@@ -185,6 +197,11 @@ def run(inp, cfg):
             user_lines.extend(repairs.pop_notice())
         except Exception as exc:
             log.log("repairs_notice_failed", session_id=sid, error=str(exc)[:200])
+        try:
+            from .. import price_learn       # 3.37.0: a learned price, or a model still without one
+            user_lines.extend(price_learn.pop_notice())
+        except Exception as exc:
+            log.log("prices_notice_failed", session_id=sid, error=str(exc)[:200])
 
     out = {}
     if lines:
@@ -318,11 +335,10 @@ def _reconcile_ladder(inp, conn, email):
     if not isinstance(pa, dict):
         return
     preset = accounts.tier_for(conn, email, pa)
-    override = pa.get("ladder") if isinstance(pa.get("ladder"), dict) else None
     agents_dir = os.path.join(root, ".claude", "agents")
-    todo = ladder.mismatches(agents_dir, preset, override)   # 3.24 T3.1: mod= arg left; T17d gates above
+    todo = ladder.mismatches(agents_dir, preset)   # 3.24 T3.1: mod= arg left; T17d gates above
     if todo:
-        _ladder_apply(root, agents_dir, todo, preset, override)
+        _ladder_apply(root, agents_dir, todo, preset)
     if pa.get("preset") != preset:
         _write_preset(pa_path, pa_text, pa, preset)
 
@@ -338,7 +354,7 @@ def _pkg_agent(agent):
         return None
 
 
-def _ladder_apply(root, agents_dir, todo, preset, override):
+def _ladder_apply(root, agents_dir, todo, preset):
     """Re-render, install or remove each mismatched agent; read-modify-write the record's ``files``."""
     from ..install import ladder, managed
 
@@ -352,7 +368,7 @@ def _ladder_apply(root, agents_dir, todo, preset, override):
         if os.path.isfile(dst):
             with open(dst, "rb") as fh:
                 cur = fh.read()
-        if ladder.row(agent, preset, override) is None:          # absent at this tier
+        if ladder.row(agent, preset) is None:          # absent at this tier
             if cur is None:
                 if files.get(rel) != _ABSENT:
                     files[rel] = dict(_ABSENT)
@@ -381,7 +397,7 @@ def _ladder_apply(root, agents_dir, todo, preset, override):
                 log.log("ladder_reconcile_no_package", agent=agent, preset=preset)
                 continue
             src = src.replace("\r\n", "\n")                      # agents install LF-only (fix-1)
-        text = ladder.render(agent, src, preset, override)
+        text = ladder.render(agent, src, preset)
         with open(dst, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
         new_sha = managed.sha(text.encode("utf-8"))

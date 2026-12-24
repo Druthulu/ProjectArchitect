@@ -45,12 +45,12 @@ import {
   modelName, switchHeldLines,
 } from './feed'
 import { driveOf, EXT_SEEN, EXT_STATUS, extAt, externalReminder, INTAKE_WAITS, intakeDue, LOOP_FILE, loopAgentIds, nextIdOf, ownsLoop, parseLoop, planPhase, projectName, queuedTo, RESTART_LINE, sessionTitle, setupNotice, SHELLS_FILE, shellsOf, shellsOut, statusWord, talkLine } from './loop'
-import { desktopText, expertsOf, GUARD_TEXT, HOOKS_ONLY_TEXT, JOURNAL_ROLLUP_MS, ownerLive, ownerProcOf, PARENTS_FILE, parentsOf, redirectOf, SECOND_WINDOW_TEXT, taskChild, withParents, withoutStartNotices } from './loop'
+import { desktopText, expertsOf, GUARD_TEXT, handoverText, HOOKS_ONLY_TEXT, JOURNAL_ROLLUP_MS, ownerLive, ownerProcOf, PARENTS_FILE, parentsOf, redirectOf, SECOND_WINDOW_TEXT, taskChild, withParents, withoutStartNotices } from './loop'
 import {
   answerLine, APPROVED, askBody, decisionLine, dialogCopy, DIALOG_FILE, dialogJson, FALLBACK_OPTIONS, FALLBACK_QUESTION, fallbackLine, installs, isReplan,
   dialogKey, dropAgentDialogs, holdingAgent, learnedFile, PLAN_PANE, planBody, planFilePath, planLogLines, presentHold, slugArgv, slugFile, trialLine,
 } from './planview'
-import { cacheTtlOf, expertStatus, fileDecision, isCold, journalSettings, partnerStatus, pingCount, pingDecision, pingUsd, type Rates, ratesFrom, tierRates } from './policy'
+import { cacheTtlOf, expertStatus, fileDecision, guardRunOf, handoverDue, isCold, journalSettings, partnerStatus, pingCount, pingDecision, pingUsd, type Rates, ratesFrom, tierRates } from './policy'
 import {
   addAttach, addReply, applyReply, bangOf, bangText, childOut, classify, clearTurn, drawReply, dueMarkers, emptyTurns, enqueue, entryUsage, fileEntry,
   framedOther, handbackChild, hideAssistant, hideSpinner, hideUser, isBusy, isLive, isSeedName, journalOut, localAnswer, markerReply, SEED_MATCH,
@@ -59,7 +59,7 @@ import {
   handbackReport, isNote, noteBody, isFeedText, armYourTurn, yourTurnStep, loopPending, STUB, dueToast, heardDeveloper,
   isPointer, lateReport, markerFacts, workingIds, noReportHandback, NO_REPORT_REASON, imageSourceLines, imagesPending, newHandback,
   withImageSources, withSourceLines, dropFiling, endFiling, filingRequest, filingTurnEnded, markOwed, recordBody, startFiling, todoBlock,
-  heldBy, switchPending,
+  heldBy, switchPending, isPingNotice,
 } from './route'
 import { buildSeed, charTokens, type Child as SeedChild, GENERATION_TOKENS, localStamp, RECORDS_TOKENS, SEED_BUDGET_TOKENS, STATE_TOKENS, tokenChars } from './seed'
 import {
@@ -1634,6 +1634,35 @@ export const register: Register = (on, options) => {
           if (!d.ping) {
             continue
           }
+          // 3.37.3: a run that outlasts the coder's cache changes hands while the coder is warm, in place of this ping.
+          const runs = await Promise.all(shellsOut(shells, [a.id]).map(async s => {
+            const abs = (p: string): string => (/^([\/\\~]|[A-Za-z]:[\/\\])/.test(p) ? p : `${root}/${p}`)
+            const path = s.guard ?? /^pa_guard: status (.+?)\s*$/m.exec(
+              (s.out === undefined ? null : await $.fs.read(abs(s.out)).catch(() => null))?.slice(0, 16_384) ?? '')?.[1]
+            return path === undefined ? null : guardRunOf(await $.fs.read(abs(path)).catch(() => null))
+          }))
+          const over = handoverDue(runs, w.waitPings, w.waitCount)
+          if (over !== '') {
+            const live = runs.flatMap(r => (r !== null && r.state === 'running' ? [r] : []))
+            const paced = Math.max(...live.map(r => (r.paced ? r.etaS ?? 0 : 0)))
+            const longest = Math.max(paced, ...live.map(r => r.leastS ?? 0))
+            const hours = `${longest > paced ? 'at least ' : ''}about ${(longest / 3600).toFixed(1)} h`
+            const why = over === 'pace' ? `at its pace it needs ${hours} more, longer than your cache is kept warm`
+              : 'it has run as long as your cache is kept warm'
+            const sent = await $.session.send({ to: { agentId: a.id }, text: handoverText(live.map(r => r.log), python === '' ? 'PY' : python, why) })
+            await log('warm.handover', { agentId: a.id, task: t.id, why: over, pings: w.waitPings, etaS: longest, logs: live.map(r => r.log), delivered: sent.isDelivered })
+            if (sent.isDelivered) {
+              await saveWarm(a.id, x => ({ ...x, lastPingAt: now }), blank)
+              jseq += 1
+              const out = journalOut(now, jseq, 'mod', 'decision', { session: sidNow, task: t.id }, `${t.id}'s coder ${a.id} hands its run over to the expert: ` +
+                `${why}${live[0]?.progress ? ` (${live[0].progress})` : ''}. The run goes on: ${live.map(r => r.log).join(', ')}.`)
+              const filed = await update($, stateAtom, x => (x === null ? x : fileEntry(x, out)))
+              if (filed !== null) {
+                await $.fs.write(statePath(base, sidNow), serializeState(filed))
+              }
+            }
+            continue
+          }
           const pc = await priceOf(step.model)
           const rates0 = pc === null ? null : ratesFrom(pc.table, pc.lookup, step.ctx)
           const rates = rates0 === null ? null : tierRates(rates0, ttl)
@@ -2420,6 +2449,12 @@ export const register: Register = (on, options) => {
         }
       }
       await update($, turnsAtom, r => registerTurn(r, turnId, text))
+      // 3.37.3: a turn only a warmer ping's `.` started says so (its row reaches the phone; the terminal hides it).
+      const pingedAt = child === null || st === null ? 0
+        : st.partner?.agentId === child ? st.warm.lastPingAt : st.warmAgents[child]?.lastPingAt ?? 0
+      if (card === null && pingedAt > 0 && isPingNotice(text, pingedAt, await $.clock.now())) {
+        await update($, turnsAtom, r => (r.kinds[turnId]?.kind === 'stub' ? { ...r, kinds: { ...r.kinds, [turnId]: { kind: 'ping' } } } : r))
+      }
       if (card !== null) {
         const c = card
         await update($, cardsAtom, cs => [...cs, c].slice(-MAX_CARDS))

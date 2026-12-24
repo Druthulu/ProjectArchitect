@@ -2,22 +2,23 @@
 
 The installer writes ``.claude/agents/*.md`` only through :func:`render`, so a max5 or pro
 account never carries rows its plan cannot serve.  ``max20`` is the shipped frontmatter
-byte for byte, except ``pa-planner`` (3.24 T17), whose file carries the safe default (Opus 5.5 at
-high) that every resolver fallback lands on.  Hot path (T3's SessionStart reconcile calls :func:`mismatches`): module-level
+byte for byte, except ``pa-planner`` (3.24 T17), whose file carries the safe default (Opus 5.6 at
+high) that every resolver fallback lands on.  3.37.0: experts and coders run at medium at most (Pro's expert
+at low), with no per-task level and no pa.json ``ladder`` override.  Hot path (T3's SessionStart reconcile calls :func:`mismatches`): module-level
 imports stay json, os, sys, time.
 
 Public:
     PRESETS                             ``{tier: {agent: {"model", "effort"} | None}}``; None = not installed;
-                                        3.25 T6a: a ``<type>@<level>`` key is a variant row (a hinted spawn)
+                                        3.25 T6a: a ``<type>@<level>`` key is a variant row (a hinted spawn);
+                                        3.37.0: only ``pa-thinker@deep`` is left
     MANAGED                             the agents the ladder owns; every other agent passes through
                                         (3.24 T3.1: MOD_MANAGED folded in, MOD_AGENTS and ``mod=`` gone)
-    row(agent, preset, override=None)
-                                        the agent's row (override merged), None when absent or unmanaged;
+    row(agent, preset)                  the agent's row, None when absent or unmanaged;
                                         ``agent`` may be ``<type>@<level>`` (managed when its type is)
-    render(agent, pkg_text, preset, override=None)
+    render(agent, pkg_text, preset)
                                         the packaged text with its frontmatter ``model:``/``effort:``
                                         lines rewritten; None = absent at this tier
-    mismatches(agents_dir, preset, override=None)
+    mismatches(agents_dir, preset)
                                         managed agents whose installed copy differs from the row
 """
 
@@ -37,8 +38,9 @@ _JUDGES = ("auditor",)  # was ("auditor", "memory-curator"); before 3.24, + "cri
 # 3.32.16 (developer 2026-11-12): Fable 5.2 (was claude-fable-5-1[1m]); the deep-thinker at xhigh (was max:
 # Anthropic keeps max for measuring the ceiling, xhigh for the hardest work)
 _FABLE = "claude-fable-5-2[1m]"
-_OPUS = "claude-opus-5-5[1m]"
-_SONNET = "claude-sonnet-5-5[1m]"  # 3.27 T11: Pro's coder
+# 3.37.0 (developer 2026-12-22, the 3.37 benches): Opus 5.6 and Sonnet 5.6; were claude-opus-5-5[1m], claude-sonnet-5-5[1m]
+_OPUS = "claude-opus-5-6[1m]"
+_SONNET = "claude-sonnet-5-6[1m]"  # 3.27 T11: Pro's coder
 
 
 def _r(model, effort):
@@ -47,30 +49,30 @@ def _r(model, effort):
 
 # 3.24 T17f: the planner's effort per tier (developer 2026-10-12): Max 20x max, Max 5x high, Pro medium;
 # 3.32.11 (developer 2026-11-08): Max 5x plans at max too
-# 3.33.2 (developer 2026-11-28): planners xhigh on Ultra and Max (were max), high on Pro (was medium);
-# pa-expert@xhigh on every tier (an `effort: xhigh` task raised nothing before: no variant row)
-# 3.25 T6a: the role rows carry the old agents' values: pa-expert@high was expert-fable (Fable medium on max20,
-# None on max5/pro, now Opus high there), pa-thinker was thinker, pa-thinker@deep was deep-thinker
-def _roles(expert_high, thinker_deep):
-    return [("pa-expert", _r(_OPUS, "medium")), ("pa-expert@high", expert_high),
-            ("pa-expert@xhigh", _r(_OPUS, "xhigh")),
+# 3.33.2 (developer 2026-11-28): planners xhigh on Ultra and Max (were max), high on Pro (was medium)
+# 3.25 T6a: the role rows carry the old agents' values: pa-thinker was thinker, pa-thinker@deep was deep-thinker
+# 3.37.0 (developer 2026-12-22): pa-expert@high (Fable medium on Ultra, Opus high elsewhere) and @xhigh left:
+# medium for every expert and coder, no Fable among them (wiki Effort)
+def _roles(thinker_deep):
+    return [("pa-expert", _r(_OPUS, "medium")),
             ("pa-coder", _r(_OPUS, "medium")),
             ("pa-thinker", _r(_OPUS, "max")), ("pa-thinker@deep", thinker_deep)]
 
 
 PRESETS = {
-    "max20": dict(_roles(_r(_FABLE, "medium"), _r(_FABLE, "xhigh"))
-                  + [(a, _r(_FABLE, "medium")) for a in _JUDGES]
+    # 3.37.0 (developer 2026-12-22): Ultra's auditor runs Opus at medium too (was Fable 5.2 medium)
+    "max20": dict(_roles(_r(_FABLE, "xhigh"))
+                  + [(a, _r(_OPUS, "medium")) for a in _JUDGES]
                   + [("memory-curator", _r(_OPUS, "medium"))]
                   + [("pa-planner", _r(_OPUS, "xhigh"))]),
     # 3.32 (developer 2026-10-30): no Fable on Max 5x: the auditor runs Opus 5.5 medium; the deep-thinker stays, asked for by name only
-    "max5": dict(_roles(_r(_OPUS, "high"), _r(_FABLE, "xhigh"))
+    "max5": dict(_roles(_r(_FABLE, "xhigh"))
                  + [(a, _r(_OPUS, "medium")) for a in _JUDGES]
                  + [("memory-curator", _r(_OPUS, "medium"))]
                  + [("pa-planner", _r(_OPUS, "xhigh"))]),
     # 3.27 T11 (developer 2026-10-13, the 3.27 benches): Pro runs pa-expert Opus low, pa-coder Sonnet medium,
     # pa-thinker Opus medium; were Opus medium, Opus medium, Opus max (the base rows)
-    "pro": dict(_roles(_r(_OPUS, "high"), None)
+    "pro": dict(_roles(None)
                 + [("pa-expert", _r(_OPUS, "low")), ("pa-coder", _r(_SONNET, "medium")),
                    ("pa-thinker", _r(_OPUS, "medium"))]
                 + [(a, _r(_OPUS, "medium")) for a in _JUDGES]
@@ -79,26 +81,15 @@ PRESETS = {
 }
 
 
-def row(agent, preset, override=None):
+def row(agent, preset):
     """``{"model", "effort"}`` for ``agent`` at ``preset``; None when absent or not managed.
 
-    ``override`` is the raw pa.json ``ladder`` value ``{agent: {model?, effort?}}``: merged onto
-    the preset row, or onto the max20 row when the preset row is None (an override installs it).
     3.25 T6a: ``agent`` may be a variant ``<type>@<level>``, managed when ``<type>`` is; a variant the
-    table lacks is None unless the override names it (then merged onto the type's row)."""
+    table lacks is None. 3.37.0: the pa.json ``ladder`` override left (developer 2026-12-22)."""
     if agent.split("@", 1)[0] not in MANAGED:
         return None
     base = PRESETS.get(preset, PRESETS["max5"]).get(agent)
-    ov = override.get(agent) if isinstance(override, dict) else None
-    if not isinstance(ov, dict):
-        return dict(base) if base else None
-    out = dict(base or PRESETS["max20"].get(agent) or row(agent.split("@", 1)[0], preset) or {})
-    if not out:
-        return None
-    for key in ("model", "effort"):
-        if isinstance(ov.get(key), str) and ov[key].strip():
-            out[key] = ov[key].strip()
-    return out
+    return dict(base) if base else None
 
 
 def _front(lines):
@@ -111,12 +102,12 @@ def _front(lines):
     return None
 
 
-def render(agent, pkg_text, preset, override=None):
+def render(agent, pkg_text, preset):
     """``pkg_text`` with only the frontmatter ``model:``/``effort:`` lines set from the row;
     unmanaged agents unchanged; None = the agent is absent at this tier."""
     if agent not in MANAGED:
         return pkg_text
-    r = row(agent, preset, override)
+    r = row(agent, preset)
     if r is None:
         return None
     lines = pkg_text.splitlines(True)
@@ -147,12 +138,12 @@ def _installed(path):
     return out
 
 
-def mismatches(agents_dir, preset, override=None):
+def mismatches(agents_dir, preset):
     """Managed agents whose installed ``model``/``effort`` differ from the row, or that are
     present at a tier where they are absent, or absent where they are present."""
     out = []
     for agent in MANAGED:
-        want = row(agent, preset, override)
+        want = row(agent, preset)
         have = _installed(os.path.join(agents_dir, agent + ".md"))
         if (want is None) != (have is None) or (want is not None and have != want):
             out.append(agent)

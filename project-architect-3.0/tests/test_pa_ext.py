@@ -345,6 +345,51 @@ class HostAdviceTest(_Base):
         self.assertEqual(models["glm"]["name"], "GLM 5.3 Flash")
         self.assertNotIn(GOOD, out)
 
+    def test_a_model_no_row_prices_is_priced_at_its_recommended_host(self):
+        """3.37.0: setup prices a model the price table lacks at the host it recommends (pa/price_learn.py)."""
+        from pa import prices
+        kimi = "moonshot/kimi-k3"
+        old = os.environ.get("PA_LEDGER_DIR")
+        os.environ["PA_LEDGER_DIR"] = os.path.join(self.home, "ledger")
+        try:
+            self.srv.models = {DS, kimi}
+            self.srv.endpoints[kimi] = {"name": "Kimi K3", "endpoints": [
+                _ep("Moon", "moon", "fp8", "0.0000006", "0.0000025")]}
+            self.assertEqual(prices.issue(kimi), "no price")
+            code, out = self.new_config(ids=DS + ", " + kimi)
+            self.assertEqual(code, 0)
+            self.assertIn("Priced %s at Moon's rates for PA3's costs (at setup, the recommended host)." % kimi, out)
+            self.assertIsNone(prices.issue(kimi))
+            self.assertAlmostEqual(prices.price_for(kimi)["output"], 2.5)
+            self.assertNotIn("Priced %s" % DS, out)                    # a shipped row: nothing learned
+        finally:
+            if old is None:
+                os.environ.pop("PA_LEDGER_DIR", None)
+            else:
+                os.environ["PA_LEDGER_DIR"] = old
+
+    def test_a_first_run_prices_a_model_set_up_before_3_36_17(self):
+        """3.37.0: learn_price fetches the host list itself at a model's first run; a priced model is left alone."""
+        from pa import prices
+        kimi = "moonshot/kimi-k3"
+        old = os.environ.get("PA_LEDGER_DIR")
+        os.environ["PA_LEDGER_DIR"] = os.path.join(self.home, "ledger")
+        try:
+            self.srv.endpoints[kimi] = {"name": "Kimi K3", "endpoints": [
+                _ep("Cheap4", "c4", "fp4", "0.0000001", "0.0000002"),
+                _ep("Moon", "moon", "fp8", "0.0000006", "0.0000025")]}
+            row = pa_ext.learn_price(self.url, kimi, "at its first run")
+            self.assertEqual((row["model_key"], row["output"]), ("kimi-k3", 2.5))   # fp8 before a cheaper fp4
+            self.assertIn("openrouter Moon (at its first run)", row["source"])
+            self.assertIsNone(pa_ext.learn_price(self.url, kimi, "again"))
+            self.assertIsNone(pa_ext.learn_price(self.url, DS, "shipped"))
+            self.assertIsNone(prices.issue(kimi))
+        finally:
+            if old is None:
+                os.environ.pop("PA_LEDGER_DIR", None)
+            else:
+                os.environ["PA_LEDGER_DIR"] = old
+
     def test_different_hosts_advise_one_key_per_model(self):
         self.srv.endpoints[GLM]["endpoints"] = [_ep("Other", "other", "fp16", "0.0000004", "0.000001")]
         code, out = self.new_config()

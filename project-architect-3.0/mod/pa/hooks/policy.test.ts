@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import {
-  cacheTtlOf, decideRoute, expertStatus, fileDecision, type FilingFacts, isCold, journalSettings, partnerStatus, PING_AFTER_5M_MS, pingCount, pingDecision, pingUsd, ratesFrom, type Rates, tierRates,
+  cacheTtlOf, decideRoute, expertStatus, fileDecision, type FilingFacts, type GuardRun, guardRunOf, handoverDue, isCold, journalSettings, partnerStatus, PING_AFTER_5M_MS, pingCount, pingDecision, pingUsd, ratesFrom, type Rates, tierRates,
 } from './policy'
 
 // Sample `pa_ledger.py prices --json` output ($/MTok).
@@ -235,5 +235,50 @@ describe('3.31 T2: the filing decision', () => {
     expect(journalSettings('{"journal": {"file_quiet_min": 2, "show_filed": false}}')).toEqual({ quietMs: 2 * M, showFiled: false })
     expect(journalSettings('{"journal": {"file_quiet_min": "x"}}')).toEqual({ quietMs: 15 * M, showFiled: true })
     expect(journalSettings('not json')).toEqual({ quietMs: 15 * M, showFiled: true })
+  })
+})
+
+describe('the handover of a long run (3.37.3)', () => {
+  const run = (x: Partial<GuardRun> = {}): GuardRun => ({ log: '/p/b.log', state: 'running', etaS: null, paced: false, leastS: null, progress: '', ...x })
+  const H = 3600
+
+  test('guardRunOf reads the guard\'s status file; a missing or broken one is no run', () => {
+    expect(guardRunOf(JSON.stringify({ log: '/p/b.log', state: 'running', guard_pid: 7, eta_s: 90, eta_basis: 'progress', progress: { text: 'keys 3/9' } }))).toEqual(
+      { log: '/p/b.log', state: 'running', etaS: 90, paced: true, leastS: null, progress: 'keys 3/9' })
+    expect(guardRunOf(JSON.stringify({ log: '/p/b.log', state: 'running', guard_pid: 7, eta_s: null, eta_basis: null, least_s: 6741, progress: null }))).toEqual(run({ leastS: 6741 }))
+    expect(guardRunOf(JSON.stringify({ log: '/p/b.log', state: 'done', guard_pid: 7, eta_s: null, eta_basis: 'estimate', progress: null }))).toEqual(run({ state: 'done' }))
+    // 3.37.4: a guard from before 3.37.3 can't hand its run over
+    expect(guardRunOf(JSON.stringify({ log: '/p/b.log', state: 'running', eta_s: 90, eta_basis: 'progress', progress: null }))).toBe(null)
+    expect([guardRunOf(null), guardRunOf('{'), guardRunOf('{}'), guardRunOf('null')]).toEqual([null, null, null, null])
+  })
+
+  test('its pace says it outlasts the pings left: from the third ping on; an estimate alone decides nothing', () => {
+    const slow = run({ paced: true, etaS: 5 * H })
+    expect([0, 2, 3, 20].map(p => handoverDue([slow], p, 33))).toEqual(['', '', 'pace', 'pace'])
+    expect(handoverDue([run({ paced: false, etaS: 5 * H })], 10, 33)).toBe('')
+    // 30 pings left at 4.5 min: 2 h 15 min
+    expect(handoverDue([run({ paced: true, etaS: 2 * H })], 3, 33)).toBe('')
+    expect(handoverDue([run({ paced: true, etaS: 2.5 * H })], 3, 33)).toBe('pace')
+  })
+
+  test('3.37.4, the outermost count still 0: only the count at work can say it outlasts them; when it fits, ping on', () => {
+    // bfm's full3: 53 of 374 plans after 19 min, 3 pings done: 1.9 h against 2 h 15 min
+    expect(handoverDue([run({ leastS: 6741 })], 3, 33)).toBe('')
+    expect([2, 3].map(p => handoverDue([run({ leastS: 2.5 * H })], p, 33))).toEqual(['', 'pace'])
+    expect(handoverDue([run({ leastS: 100 })], 32, 33)).toBe('last') // that count ends in time, the run may not
+  })
+
+  test('the last ping hands over whatever is known, unless the run ends within it', () => {
+    expect([31, 32].map(p => handoverDue([run()], p, 33))).toEqual(['', 'last'])
+    expect(handoverDue([run({ paced: true, etaS: 200 })], 32, 33)).toBe('')
+    expect(handoverDue([run({ paced: true, etaS: 600 })], 32, 33)).toBe('pace')
+  })
+
+  test('only guarded runs at work change hands; a plain shell among them would wake the coder all the same', () => {
+    const slow = run({ paced: true, etaS: 5 * H })
+    expect(handoverDue([slow, null], 32, 33)).toBe('')
+    expect(handoverDue([], 32, 33)).toBe('')
+    expect(handoverDue([run({ state: 'done' })], 32, 33)).toBe('')
+    expect(handoverDue([slow, run({ state: 'done' })], 5, 33)).toBe('pace')
   })
 })

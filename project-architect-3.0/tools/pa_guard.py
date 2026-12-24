@@ -3,6 +3,14 @@
 
     PY tools/pa_guard.py --log <file> --estimate <seconds> [--stall-min 10] [--cpu-pct 5] [--sample 15]
                          [--grace 10] [--tail 30] -- <cmd> [args...]
+    PY tools/pa_guard.py --release <file>    the run goes on without the shell that started it, which ends at once
+    PY tools/pa_guard.py --wait <file>       takes a run over: ends when it ends, as the shell that started it would
+    PY tools/pa_guard.py --stop <file>       stops a run
+
+3.37.3, the handover: the guard and its run live in a process of their own; the shell the agent started only waits for
+them. So a run can change hands: the coder releases it (its shell ends while its cache is warm, so the run's end never
+wakes it), the expert waits for it with a shell of its own. Without a release nothing changed: a waiting shell that is
+stopped or killed stops the run (`<file>.guard.wait`, the waiting process's id; `.release` and `.stop`, the requests).
 
 Starts <cmd> in a new process group (POSIX: a new session; Windows: CREATE_NEW_PROCESS_GROUP and a job object with
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, the child assigned at once), stdin closed, stdout and stderr appended to --log
@@ -14,7 +22,8 @@ session or group included (3.34.2; Linux/WSL: /proc, utime+stime and the reaped 
 size; new log text read for `PROGRESS:` lines (`n/m`, commas allowed; `<count> <word> left`), one pace point per
 sample, the last 20 kept.
 ETA: from progress when two points span 60 s or more, else estimate - elapsed while the estimate lasts (then none);
-`eta_basis` says which.
+`eta_basis` says which. 3.37.4: the pace runs up to now, so the time left grows while a count stands still; none while the outermost of nested counts is still 0 (the inner one says nothing yet about
+the whole run); `least_s` then says how long the count at work needs by its own pace: the run can't end before that.
 Stall: cores under --cpu-pct/100 and nothing new in the log, both for --stall-min minutes (3.36.11: a `PROGRESS:` line
 repeating its count's last text is nothing new, so a reporter printing the same count on a timer hides no stall):
 `PA_GUARD STALL ...` appended
@@ -23,8 +32,8 @@ CTRL_BREAK, then TerminateJobObject), exit 124. The stall is the only stop: 3.34
 the estimate, exit 125); a long run is never cut off for its time. Else the command's own exit code.
 Status file `<log>.guard.json` (atomic, each sample and the end): v, cmd, log, pid, started, estimate, updated, state
 (running|done|stalled|stopped), rc, cores, log_bytes, progress {text, n, m, left, unit, label, at} | null,
-levels [{label, text, n, m, at}] (3.34.4: nested counts, outermost first), progress_new (3.36.11: when a count
-last changed, else null; the statusline's "no progress" mark), eta_s, eta_basis, last_line, ended, reason. Prints at the end `pa_guard: rc <n> · <elapsed> · <state>` and the log's last --tail lines.
+run (3.37.3: this start's id) and guard_pid, levels [{label, text, n, m, at}] (3.34.4: nested counts, outermost first), progress_new (3.36.11: when a count
+last changed, else null; the statusline's "no progress" mark), eta_s, eta_basis, least_s (3.37.4), last_line, ended, reason. Prints at the end `pa_guard: rc <n> · <elapsed> · <state>` and the log's last --tail lines.
 Contract: docs/pa3-build/3.3/3.34-shell-status-and-titles.md C1. Stdlib only.
 """
 
@@ -37,6 +46,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 
 try:                          # UTF-8 output even when not started with -X utf8; LF on Windows too
     sys.stdout.reconfigure(encoding="utf-8", errors="replace", newline="\n")
@@ -99,38 +109,99 @@ def take_level(levels, p):
         levels.append(dict(p))
 
 
+def _counted(levels):
+    return [lv for lv in levels if lv.get("n") is not None and lv.get("m")]
+
+
 def overall_fraction(levels):
-    """3.34.4: the run's done fraction from two or more nested `n/m` levels (an outer step plus the inner share of it),
-    else None."""
-    counted = [lv for lv in levels if lv.get("n") is not None and lv.get("m")]
-    if len(counted) < 2:
-        return None
+    """3.34.4: the done fraction of nested `n/m` levels (an outer step plus the inner share of it); None without a count."""
+    counted = _counted(levels)
     f = 0.0
     for lv in reversed(counted):
         f = (lv["n"] + min(1.0, max(0.0, f))) / float(lv["m"])
-    return min(1.0, max(0.0, f))
+    return min(1.0, max(0.0, f)) if counted else None
 
 
-def compute_eta(points, estimate, elapsed, fractions=()):
+def _pace_left(points, goal, now=None):
+    """Seconds left to `goal` by the pace of (at, value) points, one per change; None when they span under PACE_SPAN_S
+    or don't rise. 3.37.4 (bfm: `keys 181/566` stood still for 9 minutes, the time left with it): a count that takes
+    longer than its steps did so far is slower by that much, so the time left grows while nothing moves; one that is
+    full and stands says nothing about what the run still does."""
+    if len(points) < 2:
+        return None
+    span = float(points[-1][0] - points[0][0])
+    late = max(0.0, (now or points[-1][0]) - points[-1][0] - span / (len(points) - 1))
+    done, left = points[-1][1] - points[0][1], goal - points[-1][1]
+    if span + late < PACE_SPAN_S or done <= 0 or (left <= 0 and late >= PACE_SPAN_S):
+        return None
+    return max(0, int(round(left * (span + late) / done)))
+
+
+def compute_eta(points, estimate, elapsed, fractions=(), now=None):
     """(eta_s, basis): from the pace when two points span PACE_SPAN_S or more, else from the estimate. 3.34.4: with
-    nested counts, from the pace of the overall fraction (`fractions`: {at, f} points), which the inner count moves."""
-    if len(fractions) >= 2 and fractions[-1]["at"] - fractions[0]["at"] >= PACE_SPAN_S:
-        rate = (fractions[-1]["f"] - fractions[0]["f"]) / float(fractions[-1]["at"] - fractions[0]["at"])
-        if rate > 0:
-            return max(0, int(round((1.0 - fractions[-1]["f"]) / rate))), "progress"
+    nested counts, from the pace of the overall fraction (`fractions`: (at, fraction) points), which the inner count moves."""
     nm = [p for p in points if p.get("n") is not None and p.get("m") is not None]
-    if len(nm) >= 2 and nm[-1]["at"] - nm[0]["at"] >= PACE_SPAN_S:
-        rate = (nm[-1]["n"] - nm[0]["n"]) / float(nm[-1]["at"] - nm[0]["at"])
-        if rate > 0:
-            return max(0, int(round((nm[-1]["m"] - nm[-1]["n"]) / rate))), "progress"
     lf = [p for p in points if p.get("left") is not None]
-    if len(lf) >= 2 and lf[-1]["at"] - lf[0]["at"] >= PACE_SPAN_S:
-        rate = (lf[0]["left"] - lf[-1]["left"]) / float(lf[-1]["at"] - lf[0]["at"])
-        if rate > 0:
-            return max(0, int(round(lf[-1]["left"] / rate))), "progress"
+    for pts, goal in ((fractions, 1.0), ([(p["at"], p["n"]) for p in nm], nm[-1]["m"] if nm else 0),
+                      ([(p["at"], -p["left"]) for p in lf], 0)):
+        left = _pace_left(pts, goal, now)
+        if left is not None:
+            return left, "progress"
     if elapsed >= estimate:       # 3.34.2: past its estimate a run goes on; no countdown it no longer has
         return None, None
     return int(round(estimate - elapsed)), "estimate"
+
+
+class Pace(object):
+    """The time left by a run's counts, one `add` per sample.
+    3.37.4 (bfm: `keys 0/566`, `rounds 0/1`, `wide-plans 53/374` printed one after another, not nested: 2,792 h left, and its
+    coder was told to hand over on that): whether an inner count is a share of the outermost one shows only when the outermost
+    moves. While it is 0 there is no time left, only `least_s`; when it first moves, the points taken before it are dropped
+    (kept, they still said 493 h at `keys 181/566`)."""
+
+    def __init__(self, estimate):
+        self.estimate = estimate
+        self.points = []          # the last KEEP_POINTS counts, one per change
+        self.fractions = []       # 3.34.4: (at, f) points of the overall fraction, one per change
+        self.stage = []           # 3.37.4: the same for the count at work while the outermost is 0
+        self.stage_of = None      # its label
+        self.nested = False       # two counted levels were seen
+        self.outer = 0            # the outermost of them at the last sample
+
+    def add(self, latest, levels, now, elapsed):
+        """`latest`: this sample's newest count or None. Returns (eta_s, eta_basis, least_s)."""
+        if latest and not (self.points and all(latest.get(k) == self.points[-1].get(k) for k in ("label", "n", "m", "left"))):
+            self.points.append(latest)
+            del self.points[:-KEEP_POINTS]
+        counted = _counted(levels)
+        self.nested = self.nested or len(counted) >= 2
+        if self.nested and counted:
+            outer, self.outer = self.outer, counted[0]["n"]
+            if self.outer == 0:
+                return None, None, self._least(counted, now)
+            if outer == 0 or self.outer < outer:            # it moved for the first time, or started over
+                self.fractions, self.stage = [], []
+            # one level is left when the outermost moves, until an inner one prints again: its own share goes on
+            f = overall_fraction(counted)
+            if not self.fractions or f > self.fractions[-1][1]:             # never backwards (an inner count printed first)
+                self.fractions.append((now, f))
+                del self.fractions[:-KEEP_POINTS]
+            return compute_eta((), self.estimate, elapsed, self.fractions, now) + (None,)
+        return compute_eta(self.points, self.estimate, elapsed, now=now) + (None,)
+
+    def _least(self, counted, now):
+        """Seconds left of the levels from the first one that has moved, by their own pace; None while that isn't known."""
+        while counted and counted[0]["n"] == 0:
+            counted = counted[1:]
+        if not counted:
+            return None
+        f = overall_fraction(counted)
+        if counted[0]["label"] != self.stage_of or (self.stage and f < self.stage[-1][1]):
+            self.stage, self.stage_of = [], counted[0]["label"]
+        if not self.stage or f > self.stage[-1][1]:
+            self.stage.append((now, f))
+            del self.stage[:-KEEP_POINTS]
+        return _pace_left(self.stage, 1.0, now)
 
 
 def fmt_elapsed(s):
@@ -514,7 +585,8 @@ def _arm_stop_signals(caught):
 
 def parse_args(argv):
     if "--" not in argv:
-        sys.stderr.write("pa_guard: usage: pa_guard.py --log <file> --estimate <s> [options] -- <cmd> [args...]\n")
+        sys.stderr.write("pa_guard: usage: pa_guard.py --log <file> --estimate <s> [options] -- <cmd> [args...]\n"
+                         "       or: pa_guard.py --release|--wait|--stop <the run's log>\n")
         sys.exit(2)
     i = argv.index("--")
     ap = argparse.ArgumentParser(prog="pa_guard.py", description="Run one command under PA3's guard.")
@@ -525,6 +597,7 @@ def parse_args(argv):
     ap.add_argument("--sample", type=float, default=15.0)
     ap.add_argument("--grace", type=float, default=10.0)
     ap.add_argument("--tail", type=int, default=30)
+    ap.add_argument("--run-id", default="", help=argparse.SUPPRESS)      # the guard's own second process
     a = ap.parse_args(argv[:i])
     a.cmd = argv[i + 1:]
     if not a.cmd:
@@ -532,23 +605,260 @@ def parse_args(argv):
     return a
 
 
+# --- 3.37.3: the run's own process, and the shells that wait for it ---------------------------------------------
+
+TICK_S = 1.0                  # how often the guard looks for a request and at its waiting shell
+START_S = 30.0                # how long a start waits for the guard's own process
+WAIT_EXT, RELEASE_EXT, STOP_EXT = ".guard.wait", ".guard.release", ".guard.stop"
+
+
+def _read(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def _write(path, text):
+    tmp = "%s.tmp%d" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text + "\n")
+    os.replace(tmp, path)
+
+
+def _drop(*paths):
+    for path in paths:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def read_status(log):
+    """The run's status file, {} when missing or mid-replace."""
+    try:
+        d = json.loads(_read(log + ".guard.json") or "{}")
+        return d if isinstance(d, dict) else {}
+    except ValueError:
+        return {}
+
+
+def pid_alive(pid):
+    """Whether process `pid` runs (a POSIX zombie, ended and not yet collected, does not)."""
+    if not pid or pid <= 0:
+        return False
+    if WINDOWS:
+        import ctypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.OpenProcess.restype = ctypes.c_void_p
+        k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        k.CloseHandle.argtypes = [ctypes.c_void_p]
+        h = k.OpenProcess(0x00100000, False, int(pid))       # SYNCHRONIZE
+        if not h:
+            return ctypes.get_last_error() == 5              # access denied: it is there
+        try:
+            return k.WaitForSingleObject(h, 0) == 0x102      # WAIT_TIMEOUT: still running
+        finally:
+            k.CloseHandle(h)
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    try:
+        with open("/proc/%d/stat" % int(pid), encoding="utf-8", errors="replace") as fh:
+            return fh.read().rpartition(")")[2].split()[0] not in ("Z", "X")
+    except (OSError, IndexError):
+        pass
+    if sys.platform == "darwin":
+        r = subprocess.run(["ps", "-o", "stat=", "-p", str(int(pid))], capture_output=True, text=True)
+        return bool(r.stdout.strip()) and not r.stdout.strip().startswith("Z")
+    return True
+
+
+def _int_or_0(text):
+    try:
+        return int(text)
+    except ValueError:
+        return 0
+
+
+class Requests(object):
+    """The guard's side: a stop asked for (`--stop`, or a waiting shell told to stop), or its waiting shell gone without a
+    release, seen twice in a row."""
+
+    def __init__(self, log):
+        self.log, self.gone = log, 0
+
+    def stop(self):
+        """(exit code, reason, the log's words) when the run must stop, else None."""
+        asked = _read(self.log + STOP_EXT)
+        if asked:
+            n = _int_or_0(asked) or 15
+            return 128 + n, "stopped by a request", "stopped by a signal (%s)" % signal.Signals(n).name
+        if os.path.exists(self.log + RELEASE_EXT):
+            self.gone = 0
+            return None
+        pid = _int_or_0(_read(self.log + WAIT_EXT))
+        self.gone = self.gone + 1 if pid and not pid_alive(pid) else 0
+        return (143, "its shell was stopped", "its shell was stopped") if self.gone >= 2 else None
+
+
+def listen(log):
+    """A waiting shell told to stop passes it on to the guard: as ever, stopping the shell stops the run. Returns the list
+    the signal is kept in."""
+    caught = []
+
+    def on_signal(signum, frame):
+        if not caught:
+            caught.append(signum)
+            _write(log + STOP_EXT, str(int(signum)))
+    for name in STOP_SIGNALS:
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, on_signal)
+            except (OSError, ValueError):
+                pass
+    return caught
+
+
+def free(log):
+    """Whether a new run may start on `log`. A run whose shell was just stopped is stopped first and waited out: seeing the
+    new shell, it would go on beside the new run. One still waited for, or released, is at work: no second run."""
+    s = read_status(log)
+    if s.get("state") != "running" or not pid_alive(s.get("guard_pid")):
+        return True
+    if os.path.exists(log + RELEASE_EXT) or pid_alive(_int_or_0(_read(log + WAIT_EXT))):
+        return False
+    _write(log + STOP_EXT, "15")
+    end = time.time() + 60
+    while time.time() < end:
+        if read_status(log).get("state") != "running" or not pid_alive(s.get("guard_pid")):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def start(argv, log):
+    """Starts the guard's own process for this run; returns the run's id, or None when it did not come up."""
+    run = uuid.uuid4().hex[:12]
+    _write(log + WAIT_EXT, str(os.getpid()))
+    args = [sys.executable, "-X", "utf8", os.path.abspath(__file__), "--run-id", run] + argv
+    with open(log, "ab") as err:                             # an error of the guard's own goes into the log
+        kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, close_fds=True)
+        if WINDOWS:   # a hidden console (none at all would open a window per command), outside the shell's job object
+            flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+            try:
+                p = subprocess.Popen(args, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **kw)
+            except OSError:                                  # a job that lets nothing out: as the guard always was
+                p = subprocess.Popen(args, creationflags=flags, **kw)
+        else:
+            p = subprocess.Popen(args, start_new_session=True, **kw)
+    end = time.time() + START_S
+    while time.time() < end:
+        if read_status(log).get("run") == run:
+            return run
+        if p.poll() is not None and read_status(log).get("run") != run:
+            return None
+        time.sleep(0.05)
+    return None
+
+
+def wait_run(log, own, run, tail, caught):
+    """A waiting shell (`caught`: listen()'s): until the run ends (its exit code), is released or taken over by another (0)."""
+    began, lost = time.time(), 0
+    while True:
+        s = read_status(log)
+        if s and s.get("run") != run:
+            _say(log, own, ["pa_guard: another run writes this log now"])
+            return 1
+        if s and s.get("state") != "running":
+            end_line = "pa_guard: rc %d · %s · %s" % (s.get("rc") or 0, fmt_elapsed((s.get("ended") or time.time()) - s["started"]),
+                                                      s["state"])
+            _say(log, own, [end_line] if own else [end_line] + read_tail(log, tail))    # own: the tail is the log already
+            return int(s.get("rc") or 0)
+        if not caught:
+            if _int_or_0(_read(log + WAIT_EXT)) not in (0, os.getpid()):
+                _say(log, own, ["pa_guard: handed over, the run goes on: %s" % log])
+                return 0
+            if os.path.exists(log + RELEASE_EXT):
+                _say(log, own, ["pa_guard: released, the run goes on: %s" % log])
+                return 0
+        lost = lost + 1 if s and not pid_alive(s.get("guard_pid")) else 0
+        if lost >= 5:
+            _say(log, own, ["pa_guard: the guard of this run is gone; the log's last lines:"] + ([] if own else read_tail(log, tail)))
+            return 1
+        time.sleep(0.1 if time.time() - began < 5 else 0.5)
+
+
+def request(kind, log, tail=30):
+    """`--release`, `--wait`, `--stop`: 0 done, 1 when no run of this log is at work."""
+    s = read_status(log)
+    if s.get("state") != "running" or not pid_alive(s.get("guard_pid")):
+        if kind == "--wait" and s.get("ended"):              # it ended meanwhile: the answer it would have given
+            return wait_run(log, False, s.get("run"), tail, [])
+        print("pa_guard: no run is at work on %s (%s)" % (log, s.get("state") or "no status file"))
+        return 1
+    if kind == "--wait":
+        _say(log, False, ["pa_guard: status %s" % (log + ".guard.json")])
+        _write(log + WAIT_EXT, str(os.getpid()))             # first the new shell, then the release goes: never neither
+        _drop(log + RELEASE_EXT)
+        return wait_run(log, False, s.get("run"), tail, listen(log))
+    if kind == "--stop":
+        _write(log + STOP_EXT, "15")
+        end = time.time() + 60
+        while time.time() < end and read_status(log).get("state") == "running":
+            time.sleep(0.2)
+        print("pa_guard: %s: %s" % (read_status(log).get("state"), log))
+        return 0
+    _write(log + RELEASE_EXT, str(int(time.time())))
+    old, end = _int_or_0(_read(log + WAIT_EXT)), time.time() + 15
+    while time.time() < end and pid_alive(old):              # its shell ends now, not when its agent has gone cold
+        time.sleep(0.1)
+    print("pa_guard: released: the run goes on by itself, no shell waits for it. Take it over with: --wait %s" % log)
+    return 0
+
+
 def main(argv=None):
-    a = parse_args(sys.argv[1:] if argv is None else argv)
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) == 2 and argv[0] in ("--release", "--wait", "--stop"):
+        return request(argv[0], os.path.abspath(argv[1]))
+    a = parse_args(argv)
     log = os.path.abspath(a.log)
+    if a.run_id:
+        return guard(a, log)
     if os.path.dirname(log):
         os.makedirs(os.path.dirname(log), exist_ok=True)
-    spath = log + ".guard.json"
-    cmd_text = subprocess.list2cmdline(a.cmd) if WINDOWS else shlex.join(a.cmd)
-    env = dict(os.environ, PYTHONUNBUFFERED="1")
     # 3.34.2: the status line, read back from the shell's output file; 3.34.3: before the work starts, so it is the
     # first line (the work printed first when it came after), and appended when the output is the log itself.
     own = _stdout_is(log)
-    _say(log, own, ["pa_guard: status %s" % spath])
+    _say(log, own, ["pa_guard: status %s" % (log + ".guard.json")])
+    if not free(log):
+        _say(log, own, ["pa_guard: not started: a run is at work on this log (`--wait` takes it over, `--stop` ends it)"])
+        return 2
+    _drop(log + RELEASE_EXT, log + STOP_EXT)
+    caught = listen(log)
+    run = start(argv, log)
+    if run is None:
+        _say(log, own, ["pa_guard: the guard did not start"])
+        return 127
+    return wait_run(log, own, run, a.tail, caught)
+
+
+def guard(a, log):
+    """The run and its guard, in their own process: starts the command, follows it, writes the status file."""
+    spath = log + ".guard.json"
+    cmd_text = subprocess.list2cmdline(a.cmd) if WINDOWS else shlex.join(a.cmd)
+    env = dict(os.environ, PYTHONUNBUFFERED="1")
     reader = LogReader(log)
     started = time.time()
-    status = {"v": 1, "cmd": cmd_text[:300], "log": log, "pid": None, "started": started, "estimate": a.estimate,
+    status = {"v": 1, "run": a.run_id, "guard_pid": os.getpid(), "cmd": cmd_text[:300], "log": log, "pid": None,
+              "started": started, "estimate": a.estimate,
               "updated": started, "state": "running", "rc": None, "cores": None, "log_bytes": _size(log),
-              "progress": None, "levels": [], "progress_new": None, "eta_s": None, "eta_basis": None,
+              "progress": None, "levels": [], "progress_new": None, "eta_s": None, "eta_basis": None, "least_s": None,
               "last_line": None, "ended": None, "reason": None}
 
     job = None
@@ -578,9 +888,8 @@ def main(argv=None):
     else:
         status["pid"] = proc.pid
         rc, state, reason = None, "running", None
-    points = []
+    pace = Pace(a.estimate)
     levels = []                   # 3.34.4: nested PROGRESS counts, outermost first
-    fractions = []                # 3.34.4: {at, f} points of the overall fraction
     seen = {}                     # 3.36.11: each count's last text, by label
     cpu_prev, t_prev = run_cpu(proc.pid, job) if proc else None, started
     last_active = started
@@ -606,33 +915,37 @@ def main(argv=None):
                 fresh = True
         if latest:
             status["progress"] = latest
-            points.append(latest)
-            del points[:-KEEP_POINTS]
-        # 3.34.4: the levels (outermost first) for the row, and the overall fraction's pace for the time left
+        # 3.34.4: the levels (outermost first) for the row; their pace gives the time left
         status["levels"] = [{k: lv.get(k) for k in ("label", "text", "n", "m", "at")} for lv in levels
                             if lv.get("text")]
-        f = overall_fraction(levels)
-        if f is not None:
-            f = max(f, fractions[-1]["f"]) if fractions else f      # never backwards (an inner count printed first)
-            fractions.append({"at": now, "f": f})
-            del fractions[:-KEEP_POINTS]
-        status["eta_s"], status["eta_basis"] = compute_eta(points, a.estimate, now - started, fractions)
+        status["eta_s"], status["eta_basis"], status["least_s"] = pace.add(latest, levels, now, now - started)
         status["log_bytes"] = _size(log)
         status["last_line"] = last_line(log)
         status["updated"] = now
         return fresh
 
     caught = []
+    asked = Requests(log)
+    next_sample = time.time() + a.sample
     if proc is not None:
         _arm_stop_signals(caught)
     try:
         while proc is not None:
             try:
-                rc = proc.wait(timeout=a.sample)
+                rc = proc.wait(timeout=max(0.01, min(TICK_S, next_sample - time.time())))
                 break
             except subprocess.TimeoutExpired:
                 pass
+            stop = asked.stop()
+            if stop:
+                state, (rc, reason, said) = "stopped", stop
+                append_log(log, "PA_GUARD STOPPED %ds: %s" % (time.time() - started, said))
+                stop_group(proc, job, a.grace)
+                break
             now = time.time()
+            if now < next_sample:
+                continue
+            next_sample = now + a.sample
             cpu = run_cpu(proc.pid, job)
             cores = None
             if cpu is not None and cpu_prev is not None:
@@ -668,9 +981,8 @@ def main(argv=None):
         state = "done"
     take_sample(ended, final=True)
     status.update(state=state, rc=rc, ended=ended, reason=reason)
+    _drop(log + RELEASE_EXT, log + STOP_EXT, log + WAIT_EXT)      # before the end shows: the next run writes its own
     write_status(spath, status)
-    end_line = "pa_guard: rc %d · %s · %s" % (rc, fmt_elapsed(ended - started), state)
-    _say(log, own, [end_line] if own else [end_line] + read_tail(log, a.tail))    # own: the tail is the log already
     return rc
 
 

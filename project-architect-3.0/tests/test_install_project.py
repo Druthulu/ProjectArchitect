@@ -325,7 +325,7 @@ class TestFreshInstall(ProjectCase):
         self.assertNotIn("statusLine", settings)
         for key in ("agent", "modelSettings"):                                 # 3.24 T3.1: the pa-session
             self.assertNotIn(key, settings)                                     # pins left
-        self.assertEqual(settings["model"], "claude-opus-5-5[1m]")              # was sonnet-5-5 (3.12 T1)
+        self.assertEqual(settings["model"], "claude-opus-5-6[1m]")              # was sonnet-5-5 (3.12 T1)
         self.assertEqual(settings["effortLevel"], "medium")
         allow = settings["permissions"]["allow"]
         self.assertIn("Bash(%s tools/*)" % PY.replace("\\", "/"), allow)      # 3.11 T15: was tools/*:*,
@@ -364,7 +364,7 @@ class TestFreshInstall(ProjectCase):
                                "claude-fable-5-1": {"effortLevel": "high"}}}, indent=2) + "\n")
         self.install()
         settings = json.loads(read(self.path(".claude", "settings.json")))
-        self.assertEqual(settings["model"], "claude-opus-5-5[1m]")            # was sonnet-5-5[1m]
+        self.assertEqual(settings["model"], "claude-opus-5-6[1m]")            # was sonnet-5-5[1m]
         self.assertEqual(settings["modelSettings"],                            # hand-set high: kept
                          {"claude-fable-5-1": {"effortLevel": "high"}})
 
@@ -380,7 +380,7 @@ class TestFreshInstall(ProjectCase):
         write(rel, json.dumps(settings, indent=2) + "\n")
         out = self.install()
         after = json.loads(read(rel))
-        self.assertEqual(after["model"], "claude-opus-5-5[1m]", out)          # was sonnet-5-5[1m]
+        self.assertEqual(after["model"], "claude-opus-5-6[1m]", out)          # was sonnet-5-5[1m]
         self.assertNotIn("modelSettings", after)                               # emptied: dropped
         self.assertIn("restart: needed", out)                                  # a pin changed
         self.assertEqual(after["env"], {"MINE": "1"})                        # no merge on pa3
@@ -575,6 +575,21 @@ class TestSecondRun(ProjectCase):
         before = tree_hash(self.repo)
         self.install()
         self.assertEqual(tree_hash(self.repo), before)
+
+    def test_upgrade_archives_the_ladder_override(self):
+        # 3.37.0: the key becomes ladder.old with what it held, the other keys stay; a rerun changes nothing
+        rel = self.path(".claude", "pa.json")
+        self.install()
+        doc = json.loads(read(rel))
+        write(rel, json.dumps({**doc, "ladder": {"pa-coder": {"effort": "high"}}}, indent=2) + "\n")
+        out = self.install()
+        self.assertIn('ladder: {"pa-coder": {"effort": "high"}} -> "archived as ladder.old"', out)
+        self.assertEqual(json.loads(read(rel)), {**doc, "ladder.old": {"pa-coder": {"effort": "high"}}})
+        before = read(rel)
+        self.install()
+        self.assertEqual(read(rel), before)
+        self.install("--force")                              # a forced rewrite of pa.json keeps the archive
+        self.assertEqual(json.loads(read(rel))["ladder.old"], {"pa-coder": {"effort": "high"}})
 
     def test_upgrade_swaps_rhythm_for_drive(self):
         # 3.32.1: rhythm with no drive becomes drive autopilot; beside a drive it just goes; a rerun changes nothing
@@ -850,7 +865,7 @@ class TestMod(ProjectCase):
             self.exists(rel, out)
             self.assertIsNone(rec[rel]["user"])
         thinker = read(self.path(".claude", "agents", "pa-thinker.md"))
-        self.assertIn("\nmodel: claude-opus-5-5[1m]\neffort: max\n", thinker)   # 3.25 T6a: the base row
+        self.assertIn("\nmodel: claude-opus-5-6[1m]\neffort: max\n", thinker)   # 3.25 T6a: the base row
         self.exists(self.PLANNING, out)                                  # 3.23 T2
         self.assertIn(self.PLANNING, rec)
         planning = read(self.path(*self.PLANNING.split("/")))
@@ -873,7 +888,7 @@ class TestMod(ProjectCase):
         self.install()
         self.assertFalse(os.path.exists(self.path(".claude", "agents", "deep-thinker.md")))
         thinker = read(self.path(".claude", "agents", "pa-thinker.md"))   # 3.27 T11: Pro's own row
-        self.assertIn("\nmodel: claude-opus-5-5[1m]\neffort: medium\n", thinker)
+        self.assertIn("\nmodel: claude-opus-5-6[1m]\neffort: medium\n", thinker)
 
     def test_mod_on_pa_json_and_settings(self):
         self.install("--mod", "on")                                         # 3.24 T3.1: still parses
@@ -883,7 +898,7 @@ class TestMod(ProjectCase):
         st = json.loads(read(self.path(".claude", "settings.json")))
         for key in ("agent", "modelSettings"):
             self.assertNotIn(key, st)
-        self.assertEqual(st["model"], "claude-opus-5-5[1m]")                # 3.23 T13d.c8
+        self.assertEqual(st["model"], "claude-opus-5-6[1m]")                # 3.23 T13d.c8
         self.assertEqual(st["effortLevel"], "medium")
         self.assertIs(st["showThinkingSummaries"], True)
         self.assertIs(st["promptSuggestionEnabled"], False)
@@ -919,29 +934,48 @@ class TestMod(ProjectCase):
         self.assertEqual(json.dumps(snip, sort_keys=True), before)
         for key in ("agent", "model", "modelSettings", "effortLevel"):      # 3.24 T3.1: the shipped
             self.assertNotIn(key, snip)                                     # snippet has no pins
-        self.assertEqual((out["model"], out["effortLevel"]), ("claude-opus-5-5[1m]", "medium"))
+        self.assertEqual((out["model"], out["effortLevel"]), ("claude-opus-5-6[1m]", "medium"))
 
     def test_pro_partner_pin(self):
-        """3.27 T11: Pro pins the partner to Sonnet 5.5; a shipped Opus pin moves; a hand-edited one stays."""
+        """3.27 T11: Pro pins the partner to Sonnet; a shipped Opus pin moves; a hand-edited one stays."""
         rel = self.path(".claude", "settings.json")
         self.set_tier("pro")
         self.install()
         st = json.loads(read(rel))
-        self.assertEqual((st["model"], st["effortLevel"]), ("claude-sonnet-5-5[1m]", "medium"))
-        st["model"] = "claude-opus-5-5[1m]"                                 # another tier's shipped pin
+        self.assertEqual((st["model"], st["effortLevel"]), ("claude-sonnet-5-6[1m]", "medium"))
+        st["model"] = "claude-opus-5-6[1m]"                                 # another tier's shipped pin
         write(rel, json.dumps(st, indent=2) + "\n")
         self.install()
-        self.assertEqual(json.loads(read(rel))["model"], "claude-sonnet-5-5[1m]")
+        self.assertEqual(json.loads(read(rel))["model"], "claude-sonnet-5-6[1m]")
         st["model"] = "claude-fable-5-1[1m]"                                # hand-edited: kept
         write(rel, json.dumps(st, indent=2) + "\n")
         self.install()
         self.assertEqual(json.loads(read(rel))["model"], "claude-fable-5-1[1m]")
 
+    def test_an_earlier_version_s_pin_moves(self):
+        """3.37.0: the 5.5 model an earlier version saved moves to 5.6 on every tier; any other model is the user's."""
+        rel = self.path(".claude", "settings.json")
+        for tier, past, want in (("max20", "claude-opus-5-5[1m]", "claude-opus-5-6[1m]"),
+                                 ("max5", "claude-opus-5-5[1m]", "claude-opus-5-6[1m]"),
+                                 ("pro", "claude-sonnet-5-5[1m]", "claude-sonnet-5-6[1m]")):
+            self.set_tier(tier)
+            self.install()
+            for model, after in ((past, want), ("claude-opus-5-5", "claude-opus-5-5"), ("claude-fable-5-2[1m]", "claude-fable-5-2[1m]")):
+                st = json.loads(read(rel))
+                write(rel, json.dumps({**st, "model": model}, indent=2) + "\n")
+                self.install()
+                self.assertEqual(json.loads(read(rel))["model"], after, (tier, model))
+                note = self.path(".run", "mod", "model-switch.json")      # 3.37.1: the mod's note, for PA3's own move only
+                if after != model:
+                    self.assertEqual(json.loads(read(note)), {"from": model, "to": after})
+                    os.remove(note)
+                self.assertFalse(os.path.exists(note), (tier, model))
+
     def test_max20_partner_pin(self):
         self.set_tier("max20")
         self.install()
         st = json.loads(read(self.path(".claude", "settings.json")))
-        self.assertEqual((st["model"], st["effortLevel"]), ("claude-opus-5-5[1m]", "medium"))
+        self.assertEqual((st["model"], st["effortLevel"]), ("claude-opus-5-6[1m]", "medium"))
 
 
 class TestRetireAndDryRun(ProjectCase):

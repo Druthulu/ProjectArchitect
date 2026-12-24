@@ -48,7 +48,7 @@ def _question_re():
     return _QUESTION_RE
 
 _TAIL_CHARS = 300
-MOD_STUB = "‹sent›"     # 3.22: the mod's local answer text
+MOD_STUBS = ("‹sent›", "‹warmer ping›", "[//]: #")     # 3.22: the mod's local answer texts; the last is 3.37.2's
 _CAUSES = {"question": "question", "REVIEW.md": "review", "REPLAN.md": "replan"}
 
 
@@ -69,7 +69,7 @@ def run(inp, cfg):
     # waiting marker and toast before the ledger: the 8 s watchdog ate a close toast (3.9.5 T6)
     if child:                                                        # 3.3: an external coder
         pass                                                          # never waits on the developer
-    elif message.strip() == MOD_STUB:                                # 3.22: a hidden stub turn
+    elif message.strip() in MOD_STUBS:                               # 3.22: a hidden stub turn
         pass                                                          # neither sets nor clears it
     elif waiting:
         waiting_write(sid, {"reason": waiting, "agent": inp.get("agent_type") or "main",

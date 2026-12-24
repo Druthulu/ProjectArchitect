@@ -16,8 +16,13 @@ import type {
   Awaiting, Child, JournalOut, OutMsg, Partner, PriceCache, ReplyMark, RouterState, ToastOut, TurnKind, TurnRegistry, YourTurn,
 } from './state'
 
-/** The stub answer of every main-loop turn that carries no reply; its row draws nothing. */
+/** The stub answer of every main-loop turn that carries no reply; its row draws nothing in the terminal. */
 export const STUB = '‹sent›'
+/** 3.37.3 (his word): the stub of a turn a warmer ping's answer started, so the phone's row says what it is. */
+export const PING_STUB = '‹warmer ping›'
+/** 3.37.2's stub, meant to be blank on the phone; it shows there as text, so 3.37.3 went back (docs/pa3-build/3.3/phone-rows).
+ * Sessions that ran 3.37.2 still hold its rows. */
+export const OLD_STUB = '[//]: #'
 export const ATTACH_NOTICE = '(Claude sees text only; your attachment stays here.)' // was 'The partner' (3.22 T8f)
 /** A send to a recorded partner not seen running within this long seeds a fresh one (after `--resume`: P14). */
 export const RESUME_CHECK_MS = 30_000
@@ -236,6 +241,18 @@ export function addAttach(reg: TurnRegistry | undefined, text: string): TurnRegi
   return { ...r, attach: [...r.attach, text].slice(-8) }
 }
 
+/** An agent's notice follows its ping's answer within this long. */
+const PING_NOTICE_MS = 120_000
+/** 3.37.3: whether a notice is only a warmer ping's end: its agent was pinged moments ago and reports nothing: `.`, no text, or
+ * Claude Code's own "has not reported yet" (a coder still waiting on its shell). */
+export function isPingNotice(text: string, lastPingAt: number, now: number): boolean {
+  if (lastPingAt <= 0 || now - lastPingAt > PING_NOTICE_MS || handbackChild(text) === null) {
+    return false
+  }
+  const said = (handbackReport(text) ?? '').trim()
+  return said === '' || said === '.' || /^This agent has not reported yet\b/.test(said)
+}
+
 /** A partner hand-back whose turn shows `text` (its prompt registers as a `reply` turn). */
 export function addReply(reg: TurnRegistry | undefined, key: string, prompt: string, text: string): TurnRegistry {
   const r = reg ?? emptyTurns()
@@ -250,7 +267,7 @@ export function localAnswer(kind: TurnKind, reply: string | null): string {
   if (kind.kind === 'reply' || kind.kind === 'card') {
     return kind.text.trim() === '' ? STUB : kind.text
   }
-  return kind.kind === 'attach' ? ATTACH_NOTICE : STUB
+  return kind.kind === 'attach' ? ATTACH_NOTICE : kind.kind === 'ping' ? PING_STUB : STUB
 }
 
 /** Statuses of an agent that is mid-turn or held: never rotated away, never pinged. */
@@ -844,6 +861,6 @@ export function hideUser(origin: Origin | undefined, text = ''): boolean {
   return /‹pa reply \d+›/.test(text) || /^\s*<task-notification>/.test(text) || /^\s*<agent-message from="/.test(text)
 }
 
-export const hideAssistant = (text: string): boolean => text.trim() === STUB
+export const hideAssistant = (text: string): boolean => [STUB, PING_STUB, OLD_STUB].includes(text.trim())
 
 export const hideSpinner = (message: string | null): boolean => message !== null && /background agent/i.test(message)

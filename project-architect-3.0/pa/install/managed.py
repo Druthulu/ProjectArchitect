@@ -534,8 +534,7 @@ class Refresh(object):
         if rel.startswith(".claude/agents/") and rel.endswith(".md"):   # 3.10.6 T2: current preset
             from . import ladder
             text = ladder.render(rel.rsplit("/", 1)[1][:-3], blob.decode("utf-8", "replace"),
-                                 getattr(self.env, "ladder_preset", None),
-                                 getattr(self.env, "ladder_override", None))
+                                 getattr(self.env, "ladder_preset", None))
             return blob if text is None else text.encode("utf-8")
         return blob
 

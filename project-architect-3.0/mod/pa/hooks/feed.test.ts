@@ -268,7 +268,7 @@ describe('edit card counts (3.32.21)', () => {
 // 3.33.3 (bfm T22): c15, started by an expert the task replaced, was a white `pa-coder` with no task.
 describe('the sender of a coder under an earlier expert', () => {
   const lt: LoopTask = {
-    id: 'T22', title: 'typing wave B1', agent: 'pa-expert', coder: 'opus55', effort: 'high', attempt: 5, kind: 'relaunch',
+    id: 'T22', title: 'typing wave B1', agent: 'pa-expert', coder: 'opus55', attempt: 5, kind: 'relaunch',
     agentId: 'E5', formerIds: ['E3'], startSha: 'abc', spawnedAt: 1, lastCompleteAt: 0, contract: null,
   }
   const list = [{ id: 'E5', type: 'pa-expert' }, { id: 'E3', type: 'pa-expert' }, { id: 'C15', type: 'pa-coder', parentId: 'E3' },

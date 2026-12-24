@@ -3,7 +3,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import {
   addReply, ATTACH_NOTICE, applyReply, classify, clearTurn, dueMarkers, HANDBACK_WAIT_MS, handbackChild, handbackReport, hideAssistant,
   hideSpinner, hideUser, isSeedName, localAnswer, markerText, newestPartner, newPartner, nextMarker, outboxHeld, parentOf, parseMarker, partnerReport, registerTurn,
-  replyKey, stepFactsOf, STUB, takeHandback, takeReply, drawReply, usageCtx, isPointer, lateReport, markerFacts, workingIds, handbackKey, newHandback,
+  replyKey, stepFactsOf, isPingNotice, OLD_STUB, PING_STUB, STUB, takeHandback, takeReply, drawReply, usageCtx, isPointer, lateReport, markerFacts, workingIds, handbackKey, newHandback,
   bareMessage, seedEntries, noReportHandback, loopPending, yourTurnStep, YOUR_TURN_MS, bangOf, bangText,
   nothingToFile, recordBody, filingRequest, startFiling, dropFiling, filingTurnEnded, endFiling, markOwed, todoBlock, enqueue, withImageSources,
   withSourceLines, imagesPending, IMAGE_WAIT_MS, resumeCheck, RESUME_CHECK_MS, heldBy, keptSwitch, partnerTurnEnded, switchPending,
@@ -59,6 +59,7 @@ describe('turns', () => {
     expect(localAnswer({ kind: 'marker', n: 1 }, null)).toBe(STUB)
     expect(localAnswer({ kind: 'attach' }, null)).toBe(ATTACH_NOTICE)
     expect(localAnswer({ kind: 'stub' }, null)).toBe(STUB)
+    expect([localAnswer({ kind: 'ping' }, null), PING_STUB, hideAssistant(PING_STUB)]).toEqual(['‹warmer ping›', '‹warmer ping›', true]) // 3.37.3
   })
 
   test('the registry stays bounded', async () => {
@@ -238,6 +239,7 @@ describe('render predicates', () => {
     expect(hideUser({ kind: 'composer' }, 'please explain ‹pa reply› markers')).toBe(false)
     expect(hideUser({ kind: 'composer' }, 'Hello Claude')).toBe(false)
     expect(hideAssistant(` ${STUB}\n`)).toBe(true)
+    expect([STUB, OLD_STUB, hideAssistant(` ${OLD_STUB}\n`)]).toEqual(['‹sent›', '[//]: #', true]) // 3.37.3: 3.37.2's rows stay hidden
     expect(hideAssistant('a reply')).toBe(false)
     expect(hideSpinner('Waiting on 1 background agent')).toBe(true)
     expect(hideSpinner(null)).toBe(false)
@@ -310,7 +312,7 @@ describe('3.24 T17g: a late report, a marker\'s model and effort, the agents sti
   })
 
   test('3.24 T17j: a hand-back the loop has yet to act on holds the your-turn toast; its reason is named', async () => {
-    const task = { id: 'T2', title: 't', agent: 'expert-opus55', coder: '', effort: '', attempt: 1, kind: 'task', agentId: 'E1', startSha: '', spawnedAt: 0, lastCompleteAt: 0, contract: null }
+    const task = { id: 'T2', title: 't', agent: 'expert-opus55', coder: '', attempt: 1, kind: 'task', agentId: 'E1', startSha: '', spawnedAt: 0, lastCompleteAt: 0, contract: null }
     const l = defaultLoop()
     expect(loopPending(l)).toBe('')
     // 3.36.7: a task still running, nothing held: its expert may have just ended, unrouted (bfm T22's early toast)
@@ -496,5 +498,17 @@ describe('3.32.4: image source lines', () => {
     const t = enqueue(s, 'dev', 'two', '', 1_500)
     expect(withImageSources(t, [LINE], 1_500).outbox.map(m => m.text)).toEqual(['one', WITH('two')])
     expect(withImageSources(withImageSources(t, [LINE], 1_500), [LINE], 1_500).outbox.map(m => m.text)).toEqual(['one', WITH('two')])
+  })
+})
+
+describe('a warmer ping\'s notice (3.37.3)', () => {
+  const note = (result: string): string => `<task-notification>\n<task-id>C1</task-id>\n<result>${result}</result>\n</task-notification>`
+  test('only a notice with nothing in it, moments after its agent\'s ping', () => {
+    const at = 1_000_000
+    for (const said of ['.', '', 'This agent has not reported yet: it is waiting on its own background work and will deliver its report']) {
+      expect([isPingNotice(note(said), at, at + 5_000), isPingNotice(note(said), at, at + 300_000), isPingNotice(note(said), 0, at)]).toEqual([true, false, false])
+    }
+    expect(isPingNotice(note('done: the bake is green'), at, at + 5_000)).toBe(false)
+    expect(isPingNotice('hello', at, at + 5_000)).toBe(false)
   })
 })

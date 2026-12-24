@@ -53,9 +53,10 @@ does: phase `Struct consolidation: fold 4,112 placeholder structs into real type
 B1: type ~33k pointer casts in shared bodies, main, resident, md_* and ov_MAIN`. The short name, before the first `:`,
 is what the terminal tab shows. The phase plan's header, `# Phase <n> — <short name>: <what it does>`, sharpens the
 generation plan's first title now that the tasks are known. The lint warns about a title under 8 words or over 20.
-The rest is added when it helps the expert: files and methods, a `verify:` command, the `coder:` tier, `effort:`
-(medium by default), the task summaries to read, dependencies, an `est-ctx`, and `review: yes` when the developer must
-sift results.
+The rest is added when it helps the expert: files and methods, a `verify:` command, the `coder:` tier, the task
+summaries to read, dependencies, an `est-ctx`, and `review: yes` when the developer must sift results.
+A plan names no effort level: every expert and coder runs at medium at most. Give a hard task what helps instead: split
+it, sharpen its done-when so the agent can tell what is still wrong, or make it `review: yes` when no test can judge it.
 Tasks run one at a time, in plan order once their dependencies are done. A `review: yes` task ends in a stop that waits
 for the developer, and no task starts until they answer; an expert's question waits the same way.
 When `.claude/pa.json` has `external.coder` (external coders are set up), give each task that a coder will do a
@@ -71,8 +72,7 @@ an earlier task's scratch.
 `## Interfaces` carries the exact signatures and record shapes the tasks touch, with `file:line`, from retrievers.
 Each task line, or its context, names the research report (`R<N>-<nnn>`) that covers it; `## Research` lists every
 report the plan cites, and `## Cookbook` names the entries the tasks should consult; `## Risks` names what could invalidate the
-plan. Each task's agent is `pa-expert`, whose effort picks the model.
-`effort: high` only when the done-when rests on a judgment no test can arbitrate, at most one task in five; `## Rationale` names the judgment. Task ids are immutable across
+plan. Each task's agent is `pa-expert`. Task ids are immutable across
 replans (a reopened T3 is T3.1). Leave the header line `Approved: —   Planner: —   Plan-hash: —` for the mod's
 approve. No size limit (developer 2026-10-12): only each line stays under 4,000 characters.
 

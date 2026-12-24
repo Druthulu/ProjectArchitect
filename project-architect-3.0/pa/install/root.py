@@ -151,7 +151,7 @@ def _version_tuple(text):
 
 
 def mod_floor(pkg=None):
-    """The mod's Claude Code floor (``"2.1.292"``): ``VERSION_FLOOR`` read from ``<pkg>/`` :data:`FLOOR_FILE`,
+    """The mod's Claude Code floor (``"2.1.354"``): ``VERSION_FLOOR`` read from ``<pkg>/`` :data:`FLOOR_FILE`,
     the constant the mod itself checks (3.24 T4); ``None`` when the file or the constant is missing."""
     text = fsutil.read_text(os.path.join(pkg or package_root(), FLOOR_FILE), "") or ""
     m = re.search(r"VERSION_FLOOR\s*=\s*['\"](\d+\.\d+\.\d+)['\"]", text)

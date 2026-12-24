@@ -58,7 +58,7 @@ function parseTask(v: unknown): LoopTask | null {
   }
   return {
     ...t,
-    id: str(t['id']), title: str(t['title']), agent: str(t['agent']), coder: str(t['coder']), effort: str(t['effort']),
+    id: str(t['id']), title: str(t['title']), agent: str(t['agent']), coder: str(t['coder']),
     attempt: num(t['attempt']) || 1, kind: str(t['kind']) || 'task', agentId: str(t['agentId']), startSha: str(t['startSha']),
     spawnedAt: num(t['spawnedAt']), lastCompleteAt: num(t['lastCompleteAt']),
     contract: typeof t['contract'] === 'string' ? t['contract'] : null,
@@ -291,6 +291,8 @@ export function shellsOf(text: string | null): Record<string, Shell[]> {
       if (typeof j['ended'] === 'number') (sh as Shell & { ended?: number }).ended = j['ended'] // 3.32.11 T2: when a failed shell ended
       if (j['moved'] === true) sh.moved = true // 3.32.1 T3: Claude Code pushed it into the background at its time limit
       if (str(j['desc']) !== '') sh.desc = str(j['desc']) // 3.34.1: the Bash call's description, the run's title
+      if (str(j['guard']) !== '') sh.guard = str(j['guard']) // 3.37.3: the handover reads the run's pace there
+      if (str(j['out']) !== '') sh.out = str(j['out'])
       return [sh]
     })
     if (shells.length > 0) out[agentId] = shells
@@ -308,6 +310,15 @@ export function waitingShell(text: string): string | null {
 export function shellsOut(shells: Record<string, Shell[]>, ids: string[]): Shell[] {
   return ids.flatMap((id) => (shells[id] ?? []).filter((s) => s.exit === undefined))
 }
+
+/** 3.37.3: the handover message to a coder whose run outlasts its cache (policy.handoverDue): `logs` the runs' logs, `py` the
+ * project's interpreter. The run goes on by itself; the coder ends while it is still warm, so the run's end never wakes it. */
+export const handoverText = (logs: readonly string[], py: string, why: string): string =>
+  `‹pa› Hand ${logs.length === 1 ? 'your run' : 'your runs'} over to your expert now: ${why}. Nothing is stopped: ` +
+  `${logs.length === 1 ? 'the run goes on' : 'the runs go on'} without you. In this turn: 1. commit what is green, and write your log: what the ` +
+  'run does, what to do with its result, what is left, what you learned; ' +
+  `2. ${logs.map(l => `\`${py} tools/pa_guard.py --release ${l}\``).join(' and ')} (your shell ends, the run does not); ` +
+  `3. hand back \`handoff\`, naming ${logs.length === 1 ? "the run's log" : "the runs' logs"} and the next step. Start nothing new.`
 
 /** The spinner's frames; the frame comes from the clock. */
 export const SPINNER = ['◐', '◓', '◑', '◒'] as const
@@ -714,27 +725,14 @@ export const limitResumedLine = (id: string, kind: string): string => `‹pa› 
 
 /** The agent to spawn for a plan entry's column (3.25 T6b: one agent per role): no column, or an old expert type
  * (`expert-opus55`, `expert-fable`, their `-5m` twins), is `pa-expert`; another column passes through, a `-5m` twin as
- * its 1h type. The effort is the spawn's `[effort <level>]` hint (effortFor), not the type. */
-export function agentFor(column: string | null, _effort: string | null): string {
+ * its 1h type. 3.37.0: a plan names no effort; every expert runs at its ladder row. */
+export function agentFor(column: string | null): string {
   const c = (column ?? '').trim()
   if (c === '' || c === '-' || c === '—' || /^expert-/.test(c)) {
     return 'pa-expert'
   }
   return c.endsWith('-5m') ? c.slice(0, -3) : c
 }
-
-/** A plan entry's effort: its own, else high for an old `expert-fable…` column, else medium (3.25 T6b). */
-export function effortFor(column: string | null, effort: string | null): string {
-  const e = (effort ?? '').trim()
-  if (e !== '') {
-    return e
-  }
-  return /^expert-fable/.test((column ?? '').trim()) ? 'high' : 'medium'
-}
-
-/** A spawn description's trailing `[effort <level>]` hint (3.25 T6b): the watcher resolves the row from it; medium (the base
- * row) goes without one. */
-export const effortHint = (effort: string): string => `[effort ${effort}]`
 
 // 3.23 T6a1: an approved generation or phase plan being installed (loop.json `install`, an extra field), a step a tick so
 // a crash resumes at the recorded step: `start` (a generation plan written and committed; a phase draft linted),
@@ -964,7 +962,7 @@ export function genNotice(o: {
       'settle these with the developer (tools/discussion.py triage) before drafting')
   }
   if (o.kind === 'gen') {
-    out.push('a generation plan is needed: draft it with the pa-planning skill and present it with plan(kind: generation)')
+    out.push('a generation plan is needed: brief pa-planner for it and present its draft with plan(kind: generation)')
   }
   return out.join('\n')
 }
@@ -1089,7 +1087,7 @@ export const START_CHECK_WAIT_MS = 120_000
 /** A note this much older than the mod's session start belongs to an earlier start of the same session (a resume). */
 const START_CHECK_SKEW_MS = 60_000
 /** 3.29.1 T8: this start's check: `pending` (no answer yet), `update` (it started an update run), `done`, or `timeout`. */
-export function startCheckState(text: string | null, sid: string, startAt: number, now: number): 'pending' | 'update' | 'done' | 'timeout' {
+export function startCheckState(text: string | null, sid: string, startAt: number, now: number, ranAt = 0): 'pending' | 'update' | 'done' | 'timeout' {
   let doc: unknown = null
   try {
     doc = text === null ? null : JSON.parse(text)
@@ -1098,7 +1096,10 @@ export function startCheckState(text: string | null, sid: string, startAt: numbe
   }
   const o = typeof doc === 'object' && doc !== null ? (doc as Record<string, unknown>) : {}
   const at = typeof o['at'] === 'number' ? o['at'] * 1000 : 0
-  if (o['session'] === sid && at >= startAt - START_CHECK_SKEW_MS && o['state'] !== 'checking') { // 3.29.2: still checking
+  // 3.37.1: a load right after an update run (`ranAt`, its end) is the mod's own reload: this session's check, answered
+  // before the run, still counts (bfm 2026-12-22: a run of 96 s made it too old, and work waited the whole two minutes)
+  const reloaded = ranAt > at && startAt >= ranAt && startAt - ranAt < START_CHECK_SKEW_MS
+  if (o['session'] === sid && (at >= startAt - START_CHECK_SKEW_MS || reloaded) && o['state'] !== 'checking') { // 3.29.2: still checking
     return o['update'] === true ? 'update' : 'done'
   }
   return now - startAt >= START_CHECK_WAIT_MS ? 'timeout' : 'pending'
@@ -1269,14 +1270,12 @@ const RUN_OWN = new Set(['mod', 'status.json', 'health.json', 'plans', 'PHASE_PL
 /** 3.29 T6: whether `.run/` holds work from before 3.29: an entry that is not PA3's own, or run.sh logs in `.run/logs/`. */
 export const olderRunWork = (names: readonly string[], logsCount: number): boolean =>
   names.some(n => !RUN_OWN.has(n) && n !== 'logs') || logsCount > 0
-/** 3.29 T6: Claude offers the one-time cleanup (agents/pa-claude.md, "The one-time `.run/` cleanup"). */
 /** 3.29.3: the mod's own picker for the one-time cleanup (the recommended answer first). */
 export const RUN_REVIEW_QUESTION = 'PA3 3.29 added a cleanup step to every phase end: each phase keeps its temp work in ' +
   '.run/<phase>/, and the phase close clears it. This project\'s .run/ still holds work from before 3.29, which that ' +
   'step never covers. A one-time cleanup is highly recommended: Claude reviews it folder by folder and shows you what it ' +
   'would keep, rebuild or delete, with sizes. Nothing is deleted until you say yes. Clean it up?'
 export const RUN_REVIEW_OPTIONS: readonly string[] = ['Clean it up (Recommended)', 'Not now']
-/** 3.29.3: the developer's answer, to Claude (agents/pa-claude.md, "The one-time `.run/` cleanup"). */
 /** 3.29.8: the cleanup's list (Claude writes it), the picker's ask (the mod writes it), the picker. */
 export const CLEANUP_LIST = '.run/mod/cleanup.json'
 export const CLEANUP_ASK = '.run/mod/cleanup-ask.json'
@@ -1288,9 +1287,12 @@ export const cleanupQuestion = (summary: string, checked: string): string =>
  * (the cleanup or the catch-up now): the mod holds the loop then (`session`), and Claude lets it go when that is done. */
 const CONTINUE_ASK = ' Work waits while you do it: when it is done, call release({hold: "session"}) (and ' +
   'release({hold: "stopped"}) too when a task is held) and tell them work goes on.'
+/** 3.37.2: the steps of both jobs, packaged: the notices and the `cleanup` tool name it, no agent file holds them. */
+export const CLEANUP_STEPS = 'templates/RUN_CLEANUP.md'
+/** 3.29.3: the developer's answer, to Claude. */
 export const runReviewNotice = (go: boolean): string => go
-  ? '‹pa› The developer chose the one-time `.run/` cleanup in the mod\'s picker. Do it now, as your instructions say: ' +
-    'review, then show them what you would keep, rebuild or delete; write exactly the items to delete to ' +
+  ? '‹pa› The developer chose the one-time `.run/` cleanup in the mod\'s picker. Do it now, by the steps in ' +
+    `${CLEANUP_STEPS} ("The cleanup"; read it first): ` + 'review, then show them what you would keep, rebuild or delete; write exactly the items to delete to ' +
     '.run/mod/cleanup.json and call cleanup({summary}): the mod asks them with its picker and deletes on their yes ' +
     '(never delete anything yourself). When the cleanup is done (or they stop it), the update\'s after-restart work ' +
     'is done.' + CONTINUE_ASK
@@ -1376,8 +1378,8 @@ export function mergeText(m: { card: string[]; claudeMd: string[] }): string {
 }
 /** 3.33: after the catch-up's picker; `merge` rides along either way. */
 export const catchUpNotice = (go: boolean, merge: { card: string[]; claudeMd: string[] }): string => go
-  ? '‹pa› The developer chose the one-time 3.33 catch-up in the mod\'s picker. Do it now, as your instructions say ' +
-    '("The one-time catch-up (3.33)"): start from `PY tools/run_cleanup.py --cites`; move what later work or docs still ' +
+  ? '‹pa› The developer chose the one-time 3.33 catch-up in the mod\'s picker. Do it now, by the steps in ' +
+    `${CLEANUP_STEPS} ("The catch-up"; read it first): ` + 'start from `PY tools/run_cleanup.py --cites`; move what later work or docs still ' +
     'need out of .run/ (a coder for any code change); make each tool that read a phase\'s scratch rebuild its missing ' +
     'data or stop with a message naming the rebuild command, nothing more; fix the links; then write exactly the items ' +
     'to delete to .run/mod/cleanup.json and call cleanup({summary}): the mod asks the developer with its picker and ' +
@@ -1404,7 +1406,10 @@ export const bankQuestion = (all: number, current: number): string =>
 /** 3.30: the one-time banking task as bare plan_edit.py args, placed after `after` (the running or last done task). */
 export const bankTask = (after: string): string =>
   'add-task --title "Bank the waiting cookbook lessons (one time, PA3 3.30)" --done-when "every lesson a task summary ' +
-  'marks generalizable is banked in the cookbook or ruled out, by the project cookbook guidelines" --coder none' +
+  'marks generalizable is banked in the cookbook or ruled out, by the project cookbook guidelines: PY tools/task_log.py ' +
+  'gotchas --kind generalizable --all lists them, each is checked against the cookbook (its index cites a source phase ' +
+  'and task), the ones never banked are banked, and a tool bug or a one-off is ruled out in one line of the summary" ' +
+  '--coder none' +
   (after === '' ? '' : ` --after ${after}`)
 export const bankNotice = (go: boolean, after = ''): string => go
   ? '‹pa› The developer chose the one-time cookbook banking in the mod\'s picker. Add the task now with plan_edit, ' +

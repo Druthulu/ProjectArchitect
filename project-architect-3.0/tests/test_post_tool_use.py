@@ -787,11 +787,11 @@ class LadderMismatchTest(CreditCase):
     def test_pro_and_max5_models_no_mismatch(self):
         # 3.24 T3.6: auditor and deep-thinker (was critic and plain, both gone with the Gen 3 loop)
         config._set_ladder_tier("pro")
-        self.assertEqual(self._events("auditor", "claude-opus-5-5[1m]", "r-pro"), 0)
+        self.assertEqual(self._events("auditor", "claude-opus-5-6[1m]", "r-pro"), 0)
         config._set_ladder_tier("max5")
         self.assertEqual(self._events("deep-thinker", "claude-fable-5-1[1m]", "r-max5"), 0)
         config._set_ladder_tier("max20")
-        self.assertEqual(self._events("auditor", "claude-opus-5-5[1m]", "r-max20"), 1)
+        self.assertEqual(self._events("auditor", "claude-fable-5-2[1m]", "r-max20"), 1)   # 3.37.0: Ultra's is Opus
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ Approved: <date>   Planner: <model/effort>   Plan-hash: <sha>
 <!-- The three header lines above are written by tools/plan_edit.py approve and frozen there.
      plan_edit.py is the only writer of this file at all: statuses, Changes lines,
      add-task, reopen. Everything above `## Tasks` is immutable after approval; a structural
-     change goes through REPLAN.md → Claude drafts the plan again; its approval writes a new
+     change goes through REPLAN.md → `pa-planner` drafts the plan again; its approval writes a new
      approved plan and archives this one as PHASE_PLAN.v<k>.md. -->
 
 ## Context
@@ -42,8 +42,8 @@ Approved: <date>   Planner: <model/effort>   Plan-hash: <sha>
        - T<n> | title: <a few words> | done-when: <observable>
      Everything else is optional at its default; parts are separated by ` | `:
      Status    : positional, after the id: done · next · queued · blocked · superseded (default queued)
-     Agent     : positional, after the status: pa-expert (default; the task's effort picks its model)
-     Keys      : coder: opus55|none (default opus55) · effort: medium|high (default medium)
+     Agent     : positional, after the status: pa-expert (default)
+     Keys      : coder: in-house|none (default in-house)
                  files: <paths, comma-separated> · verify: <command> · reads: <summaries/ids>
                  deps: <task ids> · est-ctx: <n>k · review: yes|no (default no)
                  wait-for: <file> contains <literal> (a wait on the developer is review: yes)
@@ -52,7 +52,7 @@ Approved: <date>   Planner: <model/effort>   Plan-hash: <sha>
 
 - T1 | title: the parser | done-when: …
   <optional indented continuation lines belong to the task above>
-- T2 | queued | pa-expert | title: … | effort: high | files: a.py, b.py | verify: <cmd> | done-when: …
+- T2 | queued | pa-expert | title: … | files: a.py, b.py | verify: <cmd> | done-when: …
 - T3 | title: phase cleanup | done-when: what the project still needs from .run/<N>/ is in its proper place in the repo
 
 ## Risks

@@ -9,6 +9,7 @@ Stdlib only; no imports from `pa/`; safe under `-X utf8`.
 
 import argparse
 import datetime
+import difflib
 import hashlib
 import json
 import os
@@ -27,7 +28,7 @@ STATUSES = ("done", "next", "queued", "blocked", "superseded")
 KNOWN_KEYS = ("coder", "effort", "title", "files", "done-when", "verify",
               "reads", "deps", "est-ctx", "review", "wait-for", "note")
 REQUIRED_KEYS = ("done-when",)  # was ("coder", "effort", "files", "done-when", "verify", "deps"); 3.25 T4
-CODERS = ("opus55", "none", "in-house")  # was ("opus55", "none"); was ("opus55", "sonnet", "none")
+CODERS = ("in-house", "none", "opus55")  # 3.37.0: opus55, the old name of in-house, still reads
 EXT_CODER_RE = re.compile(r"^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$")  # 3.3 T6: <config>/<alias>, an external coder
 _LEGACY_CODERS = ("opus46", "sonnet")  # accepted by lint on existing plans, not offered by add-task
 DASH = "—"          # em dash, the "empty" marker in task lines
@@ -35,6 +36,13 @@ TASK_RE = re.compile(r"^\s*-\s+(T[0-9]+(?:\.[0-9]+)*)\s*\|")
 SPLIT_RE = re.compile(r"\s+\|\s+")
 KEY_RE = re.compile(r"^[A-Za-z][\w-]*\s*:")   # a `key: value` part, never the status or the agent column
 DEFAULT_STATUS = "queued"                       # a task line without a status column (3.25 T4)
+# 3.37.0 (developer 2026-12-22): a plan names no effort level: every expert and coder runs at its ladder row, medium
+# at most. An old plan's `effort:` still reads, without effect; `drop-effort` takes the levels out of an approved plan.
+_LEVEL = r"(?:low|medium|high|x-?high|max)"
+EFFORT_RE = re.compile(r"(?i)(?<!planner-)\beffort\b[\s:=`'\"]*" + _LEVEL + r"\b|\b" + _LEVEL + r"[- ]effort\b"
+                       r"|\b(?:coders?|experts?)\b[^.;|]{0,40}\b(?:on|at) (?:x-?high|high|max)\b")
+EFFORT_WORD_RE = re.compile(r"(?i)\beffort\b|\b" + _LEVEL + r"\b")
+EFFORT_GONE = "effort levels removed"
 
 
 # --------------------------------------------------------------------------- #
@@ -199,8 +207,6 @@ def parse_task_line(raw):
             fields[p.strip()] = ""
     status = pos[0] if pos and pos[0] else DEFAULT_STATUS
     agent = pos[1] if len(pos) > 1 and pos[1] else _agent_for()
-    if agent.startswith("expert-fable") and not fields.get("effort"):
-        fields["effort"] = "high"             # 3.25 T6a: the old hard-tier agent reads as pa-expert at high
     return tid, status, agent, fields
 
 
@@ -449,9 +455,9 @@ def brief_line(task):
     rv = "y" if r.strip().lower() in ("yes", "y") else "n"
     wf = task.get("wait-for", DASH)
     title = task.get("title", "-")[:100]
-    return "%s | %s | %s | coder: %s | effort: %s | review: %s | wait-for: %s | title: %s" % (
+    return "%s | %s | %s | coder: %s | review: %s | wait-for: %s | title: %s" % (
         task.id, task.status, _run_agent(task.agent),
-        task.get("coder", "") or "-", task.get("effort", "medium"),
+        task.get("coder", "") or "-",
         rv, wf or DASH, title)
 
 
@@ -471,7 +477,6 @@ def task_json(task):
     return {
         "id": task.id, "status": task.status, "agent": _run_agent(task.agent),
         "coder": val("coder"),  # 3.3 T6: null without a coder field (the mod applies pa.json's default); was "opus55"
-        "effort": val("effort") if "effort" in task.fields else "medium",
         "review": task.get("review", "no").strip().lower() in ("yes", "y"),
         "wait_for": None if wf in ("", "-", DASH, "none", "no") else wf,
         "title": val("title"), "done_when": val("done-when"), "verify": val("verify"),
@@ -667,15 +672,12 @@ def cmd_append_change(a, root, path, text, explicit):
     return 0
 
 
-# 3.25 T6a: one expert agent; the task's effort picks its ladder row (every tier has a high row), so the
-# preset refusal of `effort: high` (_NO_HARD_RUNG, _preset_refusal) and the effort/agent check
-# (_AGENTS_FOR_EFFORT) left; was expert-fable for `effort: high` on max20, else expert-opus55
+# 3.25 T6a: one expert agent; was expert-fable for `effort: high` on max20, else expert-opus55
 def _agent_for():
     return "pa-expert"
 
 
-# retired agent -> the agent that runs a line naming it (lint accepts it with a note); an `expert-fable...`
-# line with no `effort:` reads as `effort: high` (parse_task_line). Was {"expert-fable-high": "expert-fable"}
+# retired agent -> the agent that runs a line naming it (lint accepts it with a note)
 _RETIRED_AGENTS = dict((a, "pa-expert") for a in (
     "expert-fable-high", "expert-fable", "expert-fable-5m", "expert-opus55", "expert-opus55-5m"))
 
@@ -686,16 +688,16 @@ def _run_agent(agent):
 
 
 def coder_ok(coder):
-    """opus55, none, in-house or <config>/<alias> (the syntax only; the launcher checks the config exists)."""
+    """in-house (or its old name opus55), none or <config>/<alias> (the syntax only; the launcher checks the config exists)."""
     return coder in CODERS or bool(EXT_CODER_RE.match(coder))
 
 
 def _check_coder(coder):
     """--coder takes any string; a retired or unknown value is refused in one line."""
     if coder in _LEGACY_CODERS:
-        die("coder '%s' is retired: use opus55, in-house, none or <config>/<alias>" % coder)
+        die("coder '%s' is retired: use in-house, none or <config>/<alias>" % coder)
     if coder and not coder_ok(coder):
-        die("unknown coder '%s': use opus55, in-house, none or <config>/<alias>" % coder)
+        die("unknown coder '%s': use in-house, none or <config>/<alias>" % coder)
 
 
 def cmd_reopen(a, root, path, text, explicit):
@@ -721,8 +723,7 @@ def cmd_reopen(a, root, path, text, explicit):
     fields["done-when"] = a.done_when
     if a.coder:
         fields["coder"] = a.coder
-    if a.effort:
-        fields["effort"] = a.effort
+    fields.pop("effort", None)                # 3.37.0: the parent's level is not carried on
     if a.files:
         fields["files"] = a.files
     if a.reads:
@@ -765,8 +766,7 @@ def cmd_add_task(a, root, path, text, explicit):
     ints = [id_key(t.id)[0] for t in tasks]
     new_id = "T%d" % (1 + max(ints or [0]))
     fields = {
-        "coder": a.coder or "opus55",
-        "effort": a.effort or "medium",
+        "coder": a.coder or "in-house",
         "title": a.title,
         "files": a.files or DASH,
         "done-when": a.done_when,
@@ -1002,6 +1002,9 @@ def cmd_lint(a, root, path, text, explicit):
         for k in t.fields:
             if k not in KNOWN_KEYS:
                 warns.append("line %d: %s unknown key '%s'" % (n, t.id, k))
+        if "effort" in t.fields and not is_approved(text):
+            warns.append("line %d: %s 'effort:' has no effect: experts and coders run at medium at most; "
+                         "leave it out" % (n, t.id))
     for t in tasks:
         for d in dep_ids(t):
             if d not in seen:
@@ -1074,7 +1077,7 @@ GRAMMAR = """Task-line grammar (3.25: the loose line):
 Everything else is optional at its default; parts are separated by ` | `:
   status (positional, after the id): done|next|queued|blocked|superseded (default queued)
   agent (positional, after the status): pa-expert (default; an old expert-* name reads as pa-expert)
-  coder: opus55|in-house|none|<config>/<alias> (default pa.json's external coder, else opus55) | effort: medium|high (default medium)
+  coder: in-house|none|<config>/<alias> (default pa.json's external coder, else in-house)
   files, verify, reads, deps, est-ctx: <value or -> (default none) | review: yes|no (default no)
   wait-for: <file> contains <literal> (the task starts once the file holds the text; default none); a wait on the
     developer is a `review: yes` stop, never a wait-for
@@ -1091,6 +1094,92 @@ def cmd_grammar(a, root, path, text, explicit):
 
 
 # --------------------------------------------------------------------------- #
+def _open(task):
+    return task.status not in ("done", "superseded")
+
+
+def _bare(task):
+    """What `drop-effort` must find unchanged in a task: everything on its line but `effort:`."""
+    return (task.id, task.status, task.agent, {k: v for k, v in task.fields.items() if k != "effort"})
+
+
+def effort_left(text):
+    """``(task ids, line numbers)`` of an approved plan that still name an effort level: the open tasks' `effort:` fields,
+    and every other line saying one, finished tasks and ## Changes aside. Nothing once `drop-effort` has run or every
+    task is finished."""
+    lines, tasks, headings = parse(text)
+    changes = headings.get("Changes", len(lines))
+    if not is_approved(text) or not any(_open(t) for t in tasks) or any(EFFORT_GONE in raw for raw in lines[changes:]):
+        return [], []
+    skip = set(range(changes, len(lines)))
+    field = {}
+    for t in tasks:
+        if _open(t):
+            field[t.index] = t.get("effort")
+        else:
+            skip.update([t.index] + t.cont)
+    found = []
+    for i, raw in enumerate(lines):
+        body = re.sub(r"\|\s*effort\s*:[^|]*", "| ", raw) if i in field else raw
+        if i not in skip and EFFORT_RE.search(body):
+            found.append(i + 1)
+    return [t.id for t in tasks if _open(t) and "effort" in t.fields], found
+
+
+def cmd_effort(a, root, path, text, explicit):
+    ids, found = effort_left(text)
+    emit_json({"due": bool(ids or found), "tasks": ids, "lines": found})
+    return 0
+
+
+def cmd_drop_effort(a, root, path, text, explicit):
+    """Install ``a.draft``, a copy of the approved plan without its effort levels, and restamp the lock. The tasks, their
+    order and every field but `effort:` must be the plan's own; elsewhere only a line that names a level may change."""
+    src = os.path.abspath(a.draft)
+    if not os.path.isfile(src):
+        die("no draft at %s" % rel(root, src))
+    if not is_approved(text):
+        die("the plan is not approved: edit its draft instead")
+    locked = check_lock(root, path, text, explicit)
+    if locked:
+        die(locked)
+    old, tasks, headings = parse(_lf(text))
+    new, tasks2, headings2 = parse(_lf(read_text(src)))
+    if list(headings) != list(headings2):
+        die("the draft's sections differ from the plan's")
+    if [t.id for t in tasks] != [t.id for t in tasks2]:
+        die("the draft's tasks or their order differ from the plan's")
+    for t, u in zip(tasks, tasks2):
+        if _bare(t) != _bare(u):
+            die("%s differs in more than its effort" % t.id)
+    marks = [t.id for t in tasks if _open(t) and "effort" in t.fields]
+    was, now = dict((t.index, t) for t in tasks), dict((t.index, t) for t in tasks2)
+    left = [was[i].id if i in was else raw.rstrip() for i, raw in enumerate(old)]
+    right = [now[i].id if i in now else raw.rstrip() for i, raw in enumerate(new)]
+    fixed = 0
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, left, right, autojunk=False).get_opcodes():
+        if op == "equal":
+            continue
+        bad = [i for i in range(i1, i2) if i in was or old[i].startswith(("#", "Approved:"))
+               or not EFFORT_WORD_RE.search(old[i])]
+        if op == "insert" or bad or j2 - j1 > i2 - i1:
+            die("line %d of the plan changed and names no effort level: only those lines may change"
+                % ((bad[0] if bad else i1) + 1))
+        fixed += i2 - i1
+    # the plan's own task lines are kept, an open one without its `effort:`; the draft supplies the other lines
+    for u, t in zip(tasks2, tasks):
+        raw = old[t.index]
+        new[u.index] = re.sub(r"\s*\|\s*effort\s*:[^|]*?(?=\s*(?:\||$))", "", raw) if t.id in marks else raw
+    _cl = append_change(new, headings2, a.by, EFFORT_GONE,
+                        "experts and coders run at medium at most; %s, %d other line%s"
+                        % (" ".join(marks) or "no task", fixed, "" if fixed == 1 else "s"))
+    save(root, path, new, explicit)
+    _cnote(path, script="plan_edit.py", sub="drop-effort", removed=max(0, len(text) - len("\n".join(new))),
+           added=len(_cl), root=root)
+    sys.stdout.write(_cl + "\n")
+    return 0
+
+
 def cmd_from_draft(a, root, path, text, explicit):
     """Write PHASE_PLAN.md from a planner draft: the only write path before approval.
 
@@ -1156,7 +1245,7 @@ def build_parser():
 
     s = sub.add_parser("next", help="first runnable task (promotes a queued one)")
     s.add_argument("--brief", action="store_true",
-                   help="one-line summary: id | status | agent | coder | effort | review | wait-for | title")
+                   help="one-line summary: id | status | agent | coder | review | wait-for | title")
     s.add_argument("--json", action="store_true",
                    help="with --brief: {kind: task|none, task|reason, promoted|waiting_on} on one line")
     s.add_argument("--only", help="only these tasks (comma list) and their reopened ids; the rest of the plan waits")
@@ -1178,7 +1267,6 @@ def build_parser():
     s.add_argument("--title", required=True)
     s.add_argument("--done-when", dest="done_when", required=True)
     s.add_argument("--coder")
-    s.add_argument("--effort")
     s.add_argument("--files")
     s.add_argument("--reads")
     s.add_argument("--verify")
@@ -1189,7 +1277,6 @@ def build_parser():
     s.add_argument("--title", required=True)
     s.add_argument("--done-when", dest="done_when", required=True)
     s.add_argument("--coder")
-    s.add_argument("--effort")
     s.add_argument("--files")
     s.add_argument("--verify")
     s.add_argument("--reads")
@@ -1214,6 +1301,12 @@ def build_parser():
         s.add_argument("--by", default="router")
 
     sub.add_parser("grammar", help="the task-line grammar block and the plan's section list")
+
+    s = sub.add_parser("effort", help="where an approved plan still names an effort level (JSON; 3.37.0)")
+    s = sub.add_parser("drop-effort", help="install a copy of the approved plan with its effort levels taken out; "
+                                           "refused when anything else differs (3.37.0)")
+    s.add_argument("draft")
+    s.add_argument("--by", default="planner")
     return p
 
 
@@ -1222,6 +1315,7 @@ HANDLERS = {
     "append-change": cmd_append_change, "reopen": cmd_reopen,
     "add-task": cmd_add_task, "approve": cmd_approve, "lint": cmd_lint,
     "validate": cmd_lint, "gen-close": cmd_gen, "gen-open": cmd_gen,
+    "effort": cmd_effort, "drop-effort": cmd_drop_effort,
 }
 
 

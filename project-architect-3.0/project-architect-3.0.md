@@ -24,8 +24,8 @@ Claude says a change touches the milestone or the scope, answering the close que
 allowing a command outside the allow rules. Everything else — spawning experts, briefing
 coders, running tests, committing, closing phases — happens without a keypress.
 
-The roles in one paragraph: Claude drafts the plan you approve and is the one agent that talks
-with you; the mod runs the loop, one expert per task; the expert thinks, decides and briefs
+The roles in one paragraph: Claude has `pa-planner` draft the plan you approve and is the one agent
+that talks with you; the mod runs the loop, one expert per task; the expert thinks, decides and briefs
 coders (which run the edit-build-test loops) and retrievers (which look things up); Claude
 judges every plan change an expert proposes and presents a review pause as numbered decisions.
 
@@ -116,25 +116,23 @@ junction so a fresh machine restores it with `pa_install --project`.
 | Role | Agent | Model | Effort | Spawns | Tools |
 |---|---|---|---|---|---|
 | Claude (the partner) | pa-claude | the session's (`/model`) | the session's (`/effort`) | coders, retrievers, thinkers | — |
-| Thinker | pa-thinker | Opus 5.5 | max | retrievers | Read |
+| Thinker | pa-thinker | Opus 5.6 | max | retrievers | Read |
 | Deep thinker | pa-thinker, `[effort deep]` | Fable 5.2 | xhigh | retrievers | Read |
-| Expert (default) | pa-expert | Opus 5.5 | medium | coders, retrievers | — |
-| Expert (hard, `effort: high`) | pa-expert | Fable 5.2 (Ultra) | medium | coders, retrievers | — |
-| Coder | pa-coder | Opus 5.5 | medium | retriever-code | — |
+| Expert | pa-expert | Opus 5.6 | medium | coders, retrievers | — |
+| Coder | pa-coder | Opus 5.6 | medium | retriever-code | — |
 | Retriever (code) | retriever-code | Haiku 5.5 | medium | — | Read, Grep, Glob, Write |
 | Retriever (digest) | retriever-digest | Haiku 5.5 | medium | — | Read, Grep, Glob, Write |
 | Retriever (web) | retriever-web | Haiku 5.5 | medium | — | WebSearch, WebFetch, Write |
-| Auditor | auditor | Fable 5.2 | medium | pa-coder, retriever-code | — |
-| Memory curator | memory-curator | Opus 5.5 | medium | — | — |
+| Auditor | auditor | Opus 5.6 | medium | pa-coder, retriever-code | — |
+| Memory curator | memory-curator | Opus 5.6 | medium | — | — |
 
 Models and efforts are pinned per agent file; Claude follows the developer's `/model` and
-`/effort`. The cost structure follows from the pinning: Opus 5.5 is the default builder and
-expert (coders and the medium-effort expert), Fable 5.2 the thinker for hard tasks (the
-hard-tier expert, the deep thinker), and Haiku 5.5 the reader (all three retrievers, on every plan). A
-plan marks `effort: high` only
-when a task's done-when rests on a judgment no test can arbitrate (a design decision, a harness
-probe, a proof read from evidence), never for size or importance; at most one task in five per
-phase plan, each high mark's judgment named in the plan's Rationale.
+`/effort`. The cost structure follows from the pinning: Opus 5.6 is the default builder and
+expert, Fable 5.2 the deep thinker, and Haiku 5.5 the reader (all three retrievers, on every plan).
+Experts and coders run at medium at most (3.37.0): a plan, a brief, a setting and a spawn cannot raise
+them, and a retriever never goes above medium either. A spawn that asks for another level starts its agent
+at medium and the developer sees a line saying so. A
+hard task is split, given a sharper check, or reviewed; the wiki's Effort page has the numbers.
 
 The maximum spawn depth is three: the main session (0), expert (1), coder (2), retriever-code
 (3). The
@@ -142,10 +140,9 @@ depth is set explicitly in the environment (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPT
 harness default change cannot silently break it. A coder's retriever is a leaf by construction
 (no `Agent` tool) so the chain cannot grow further.
 
-The expert delegation rule: a coder for any build or test loop, more than about twenty lines,
-or more than one file. The expert may make one edit of twenty lines or fewer itself with one
-verification run. Two coder failures with different causes return
-`blocked`.
+The expert delegation rule: work it can finish in about 10 tool calls or fewer (one verification
+run included) is its own; anything larger, or any edit-build-test loop, goes to a coder. Two coder
+failures with different causes return `blocked`.
 
 Every role reads a file over `guard.whole_read_chars` (20,000 chars by default) by range only:
 a Read without `offset`/`limit` on such a file is denied, and the denial carries the file's
@@ -170,9 +167,9 @@ The mod reads the project's state from `tools/launch.py --state-json`:
 - `REVIEW.md` present: a review pause.
 - Otherwise: the work loop.
 
-When a plan is needed, Claude drafts it with the `pa-planning` skill, exploring only through
-retrievers, into `.run/`, and the mod presents it in the plan-mode view: approve, or send
-changes back. On approval the mod installs the plan, stamps it with `plan_edit.py approve`,
+When a plan is needed, Claude briefs `pa-planner`, which drafts it with the `pa-planning` skill,
+exploring only through retrievers, into `.run/`; Claude presents it, and the mod shows it in the
+plan-mode view: approve, or send changes back. On approval the mod installs the plan, stamps it with `plan_edit.py approve`,
 records ratified rules, and commits. From that point
 `plan_edit.py` is the only writer of the plan file; a `PreToolUse` hook denies any other
 write to it.
@@ -202,7 +199,7 @@ which walks the phase's transcripts once (zero tokens, repeatable) and writes it
 PhaseEnd's Audit section: reads by file and role, writes by file, results by kind, whole-plan and
 tool-source reads, spilled results read whole, noise, carry per request against the previous phase,
 and candidates promised beside measured. Rows past the thresholds become `- flag:` lines; the seed
-then carries `Audit flag:` and the auditor (Fable, medium effort) runs before the next plan is
+then carries `Audit flag:` and the auditor (Opus, medium effort) runs before the next plan is
 drafted. The auditor judges tables, never transcripts: one verdict per flagged row (tool, split,
 guard, script-fix, leave), project-level fixes applied through coders, harness-level ones written as
 `Tool candidate:` lines in `phase-ends/current/AUDIT.md` with what the tool does, what the model did
@@ -212,7 +209,7 @@ earns the savings credit automatically and the next audit prints measured beside
 
 At a generation boundary, `genend_index.py assemble` builds the `GenerationEnd` from the
 phase-end files. A generation plan is then needed, and the generation-start ceremony (the memory
-curator, then the auditor over the closing generation's last PhaseEnd) runs before Claude drafts it.
+curator, then the auditor over the closing generation's last PhaseEnd) runs before `pa-planner` drafts it.
 
 Inbox items and their triage are indexed in `discussions/INDEX.md`; the phase's lines fold
 into the PhaseEnd on archive, and cumulative history lives in `phase-ends/DISCUSSION_INDEX.md`.
@@ -237,7 +234,7 @@ TASK: T3 — <title>
 PLAN: phase-ends/current/PHASE_PLAN.md
 HOW: HOW_WE_WORK.md
 LOGS TO READ: phase-ends/current/tasks/T1.md, tasks/T2.md
-CODER: opus55 | none              EFFORT: high | medium
+CODER: in-house | none
 PROGRESS: <path>                   (respawn only)
 NOTE: <developer text or Claude's correction>   (only when present)
 DONE WHEN: <from the task entry>
@@ -247,7 +244,7 @@ RETURN: a report starting with done, question or blocked.
 Coder brief (expert to coder):
 ```
 CODER TASK: T3.c1 — <one line>
-CHANGE: <what to implement; files and functions; ≤8 lines>
+CHANGE: <what to implement; files and functions>
 INTERFACES: <named entries from the plan's ## Interfaces>
 CONSTRAINTS: <2–4 lines>
 BUILD/TEST: <exact commands; what green means>
@@ -319,8 +316,8 @@ no focus theft.
 
 ## Mode 1 intake
 
-Gate 2 does not prompt for `/effort max`. Claude drafts the generation plan with the
-`pa-planning` skill, on the model and effort the developer runs it on.
+Gate 2 does not prompt for `/effort max`. `pa-planner` drafts the generation plan with the
+`pa-planning` skill, on its own model and effort.
 
 In 3.0 the intake and the constitution happen in a conversation with Claude or
 in Claude Chat with the chat kit; that session writes the outputs of the next chapter itself.
@@ -353,7 +350,7 @@ reasoning, and risk flags. Then ask what to adjust.
 
 Gate 2, the generation confirmation (after they confirm the review): generation is Tier-1
 work. The developer is not asked to toggle anything. The intake session writes everything
-listed in the next chapter; at the first bare `claude` afterwards Claude drafts the generation
+listed in the next chapter; at the first bare `claude` afterwards `pa-planner` drafts the generation
 plan and the mod presents it in the plan-mode view.
 
 ---
@@ -515,7 +512,7 @@ Every path follows the same runbook discipline:
 - `docs/retired/` for everything leaving the load order. Nothing is deleted.
 - Never push. The developer pushes when satisfied.
 - The migration's first planning step is the curator. When a project already has a memory
-  directory, the memory curator runs before Claude drafts the first phase, demoting
+  directory, the memory curator runs before `pa-planner` drafts the first phase, demoting
   generation-specific memories into a linked archive and keeping the index small.
 
 The resume pointer (`.run/install-state.json`) records the last completed step. A crash or
@@ -556,7 +553,7 @@ proportionality rule applies: no features, abstractions, options or tests beyond
 A one-time fetch is a fetch, not a downloader.
 
 The generation-start ceremony: when a generation closes and the next one opens, a
-memory-curator agent (Opus 5.5 at medium effort) runs before Claude drafts. It reads
+memory-curator agent (Opus 5.6 at medium effort) runs before `pa-planner` drafts. It reads
 every memory file, the cookbook and rules indexes, and `HOW_WE_WORK.md`. It demotes
 generation-specific state into archive files: memories into `memory/gen<N>.md`, cookbook
 entries into `cookbook/gen<N>/`, rules into `rules/gen<N>/`, and superseded standing decisions
@@ -569,7 +566,7 @@ The four subcommands of `tools/curate.py` (`memory`, `cookbook`, `rules`, `how-w
 support `--dry-run`. The `how-we-work --report` subcommand lists trim candidates by date and
 token budget; `--retire` moves them into the generation archive. The mod detects the
 ceremony via the `curate:` line `launch.py` reports (when a `GenerationEnd` exists) and
-spawns the curator before Claude drafts the plan.
+spawns the curator before `pa-planner` drafts the plan.
 
 The curator's pre-flight is `pa_ledger.py doctor --sizes`: the sizes of the governed files
 (`CLAUDE.md`, each skill, `HOW_WE_WORK.md`, the memory index, the cookbook and rules indexes)

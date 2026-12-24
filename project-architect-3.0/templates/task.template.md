@@ -4,7 +4,7 @@
      This is what the next expert reads. The full record goes to logs/T<n>.md.
      tools/task_log.py finish lints this file; `plan_edit.py set-status <T> done` needs it. -->
 
-Status: done | expert: pa-expert | ctx-at-completion: 142k | commit: abc123 | coder runs: c1 opus55 done (def456), c2 —
+Status: done | expert: pa-expert | ctx-at-completion: 142k | commit: abc123 | coder runs: c1 in-house done (def456), c2 —
 Done: <≤2 lines — what is now true that was not before>
 Summary: <2-4 plain-English sentences for the developer: what the task did and why it matters; no ids or paths>
 Files:

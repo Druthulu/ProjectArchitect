@@ -125,6 +125,12 @@ def heartbeat(root, sid):
     return "ok" if isinstance(beat, dict) and sid and beat.get("sid") == sid else "missing"
 
 
+def _mod_was_here(root, sid):
+    """3.37.1: the mod's own state file of session ``sid`` (``.run/mod/<sid>/state.json``): it loaded there, whatever the
+    heartbeat says (bfm 2026-12-22: a session closed after 15 s left no heartbeat, and the next start reinstalled PA3)."""
+    return bool(sid) and os.path.basename(sid) == sid and os.path.isfile(os.path.join(root, MOD_RUN, sid, "state.json"))
+
+
 def mod_on(root):
     """True in a project whose ``.claude/pa.json`` says ``mod: on`` (and PA_MOD_OFF is not set)."""
     if not root:
@@ -198,7 +204,7 @@ def problems(root, prev_sid, settings_path=None, pa3=None):
         beat = heartbeat(root, prev_sid)
         if beat == "error":
             out.append("the mod failed with an error in the last session")
-        elif beat == "missing":
+        elif beat == "missing" and not _mod_was_here(root, prev_sid):
             out.append("the mod did not load in the last session")
     return out
 

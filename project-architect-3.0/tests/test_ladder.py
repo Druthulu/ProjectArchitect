@@ -39,35 +39,40 @@ class TestRender(unittest.TestCase):
         self.assertIsNone(ladder.row("expert-fable", "max20"))       # 3.25 T6a: pa-expert@high replaced it
         self.assertIsNone(ladder.row("pa-expert@low", "max20"))      # a variant the table lacks
         self.assertEqual(ladder.row("auditor", "max5"),
-                         {"model": "claude-opus-5-5[1m]", "effort": "medium"})   # 3.32: no Fable on Max 5x
+                         {"model": "claude-opus-5-6[1m]", "effort": "medium"})
         self.assertEqual(ladder.row("memory-curator", "pro"),
-                         {"model": "claude-opus-5-5[1m]", "effort": "medium"})
-        # 3.24 T17e: the curator is Opus 5.5 at medium on every tier; the auditor keeps Fable on Max 20x only (3.32)
+                         {"model": "claude-opus-5-6[1m]", "effort": "medium"})
+        # 3.24 T17e: the curator is Opus 5.5 at medium on every tier; 3.37.0: so is the auditor (Ultra's was Fable)
         for preset in ("max20", "max5"):
             self.assertEqual(ladder.row("memory-curator", preset),
-                             {"model": "claude-opus-5-5[1m]", "effort": "medium"}, preset)
-        self.assertEqual(ladder.row("auditor", "max20"), {"model": "claude-fable-5-2[1m]", "effort": "medium"})
+                             {"model": "claude-opus-5-6[1m]", "effort": "medium"}, preset)
+            self.assertEqual(ladder.row("auditor", preset),
+                             {"model": "claude-opus-5-6[1m]", "effort": "medium"}, preset)
         self.assertIsNone(ladder.row("coder-opus55", "max20"))
         self.assertIsNone(ladder.row("retriever-code@high", "max20"))  # an unmanaged type's variant
 
     def test_role_rows(self):
         """3.25 T6a: one agent per role; the rows carry the old agents' values."""
-        opus, fable = "claude-opus-5-5[1m]", "claude-fable-5-2[1m]"   # 3.32.16: Fable 5.2
+        opus, fable = "claude-opus-5-6[1m]", "claude-fable-5-2[1m]"   # 3.32.16: Fable 5.2
         for preset in ("max20", "max5"):
             self.assertEqual(ladder.row("pa-expert", preset), {"model": opus, "effort": "medium"}, preset)
             self.assertEqual(ladder.row("pa-coder", preset), {"model": opus, "effort": "medium"}, preset)
             self.assertEqual(ladder.row("pa-thinker", preset), {"model": opus, "effort": "max"}, preset)
         # 3.27 T11: Pro's own role rows
         self.assertEqual(ladder.row("pa-expert", "pro"), {"model": opus, "effort": "low"})
-        self.assertEqual(ladder.row("pa-coder", "pro"), {"model": "claude-sonnet-5-5[1m]", "effort": "medium"})
+        self.assertEqual(ladder.row("pa-coder", "pro"), {"model": "claude-sonnet-5-6[1m]", "effort": "medium"})
         self.assertEqual(ladder.row("pa-thinker", "pro"), {"model": opus, "effort": "medium"})
-        self.assertEqual(ladder.row("pa-expert@high", "max20"), {"model": fable, "effort": "medium"})
-        self.assertEqual(ladder.row("pa-expert@high", "max5"), {"model": opus, "effort": "high"})
-        self.assertEqual(ladder.row("pa-expert@high", "pro"), {"model": opus, "effort": "high"})
         self.assertEqual(ladder.row("pa-thinker@deep", "max5"), {"model": fable, "effort": "xhigh"})   # 3.32.16
         self.assertIsNone(ladder.row("pa-thinker@deep", "pro"))
-        ov = {"pa-thinker@deep": {"model": opus}}                       # an override may name a variant
-        self.assertEqual(ladder.row("pa-thinker@deep", "pro", ov), {"model": opus, "effort": "xhigh"})
+
+    def test_medium_at_most(self):
+        """3.37.0 (developer 2026-12-22): no expert or coder row above medium, no Fable among them, on any tier."""
+        for preset, rows in ladder.PRESETS.items():
+            for key, r in rows.items():
+                if key.split("@", 1)[0] in ("pa-expert", "pa-coder", "auditor", "memory-curator"):
+                    self.assertIn(r["effort"], ("low", "medium"), (preset, key))
+                    self.assertNotIn("fable", r["model"], (preset, key))
+            self.assertEqual([k for k in rows if "@" in k], ["pa-thinker@deep"], preset)
 
     def test_render_touches_only_model_and_effort(self):
         for preset in ("max5", "pro"):
@@ -86,14 +91,6 @@ class TestRender(unittest.TestCase):
     def test_unmanaged_passes_through(self):
         text = pkg_text("retriever-code")
         self.assertIs(ladder.render("retriever-code", text, "pro"), text)
-
-    def test_override_wins(self):
-        ov = {"auditor": {"effort": "high"}, "pa-coder": {"model": "claude-fable-5-1[1m]"}}
-        self.assertEqual(ladder.row("auditor", "pro", ov),
-                         {"model": "claude-opus-5-5[1m]", "effort": "high"})
-        out = ladder.render("pa-coder", pkg_text("pa-coder"), "max5", ov)
-        self.assertIn("\nmodel: claude-fable-5-1[1m]\neffort: medium\n", out)
-        self.assertIn("\neffort: high\n", ladder.render("auditor", pkg_text("auditor"), "max20", ov))
 
 
 class TestMismatches(unittest.TestCase):
@@ -116,11 +113,11 @@ class TestMismatches(unittest.TestCase):
     def test_mismatches(self):
         self.place("max5")
         self.assertEqual(ladder.mismatches(self.dir, "max5"), [])
-        self.assertEqual(ladder.mismatches(self.dir, "max20"), ["auditor"])  # 3.32: auditor; 3.32.11: the planner is max on both; 3.33.2: xhigh on both
+        self.assertEqual(ladder.mismatches(self.dir, "max20"), [])  # 3.37.0: the auditor is Opus on both
         self.assertEqual(ladder.mismatches(self.dir, "pro"),   # 3.24 T17e: the curator is Opus at medium on every tier
                          ["pa-expert", "pa-coder", "pa-thinker", "pa-planner"])  # 3.27 T11: Pro's role rows; 3.32: the auditor matches
         self.place("max20")
-        self.assertEqual(ladder.mismatches(self.dir, "max5"), ["auditor"])
+        self.assertEqual(ladder.mismatches(self.dir, "max5"), [])
         os.remove(os.path.join(self.dir, "pa-coder.md"))
         self.assertEqual(ladder.mismatches(self.dir, "max20"), ["pa-coder"])   # a missing base-row file
 
@@ -152,7 +149,7 @@ class TestPlannerRows(unittest.TestCase):
     The file's own default is Opus at high."""
 
     def test_rows(self):
-        opus = "claude-opus-5-5[1m]"
+        opus = "claude-opus-5-6[1m]"
         self.assertEqual(ladder.row("pa-planner", "max20"), {"model": opus, "effort": "xhigh"})
         self.assertEqual(ladder.row("pa-planner", "max5"), {"model": opus, "effort": "xhigh"})
         self.assertEqual(ladder.row("pa-planner", "pro"), {"model": opus, "effort": "high"})
@@ -198,20 +195,20 @@ class TestLadderRow(unittest.TestCase):
         self.creds("default_claude_max_20x")
         self.pa({"preset": "pro"})
         self.assertEqual(self.resolve("pa-planner"),
-                         {"agent": "pa-planner", "managed": True, "model": "claude-opus-5-5[1m]",
+                         {"agent": "pa-planner", "managed": True, "model": "claude-opus-5-6[1m]",
                           "effort": "xhigh", "tier": "max20", "source": "credentials"})
         self.creds(None, sub="pro")
         self.assertEqual(self.resolve("pa-planner")["effort"], "high")  # 3.24 T17f; 3.33.2: was medium
 
     def test_preset(self):
-        self.pa({"preset": "pro", "ladder": {"pa-planner": {"effort": "medium"}}})
+        self.pa({"preset": "pro", "ladder": {"pa-planner": {"effort": "medium"}}})   # 3.37.0: an override left is ignored
         got = self.resolve("pa-planner")
-        self.assertEqual((got["tier"], got["source"], got["effort"]), ("pro", "preset", "medium"))
+        self.assertEqual((got["tier"], got["source"], got["effort"]), ("pro", "preset", "high"))
 
     def test_default(self):
         got = self.resolve("pa-planner")                       # no credentials, no pa.json
         self.assertEqual((got["tier"], got["source"], got["model"], got["effort"]),
-                         (None, "default", "claude-opus-5-5[1m]", "high"))
+                         (None, "default", "claude-opus-5-6[1m]", "high"))
         self.creds("default_claude_max_20x")
         got = self.resolve("retriever-code")                    # unmanaged: its own file
         self.assertEqual((got["managed"], got["source"], got["tier"]), (False, "default", "max20"))
@@ -220,33 +217,27 @@ class TestLadderRow(unittest.TestCase):
 
     def test_effort_hint(self):
         """3.25 T6a: ``--effort``: the tier's variant row, else the base row lowered (never raised)."""
-        fable, opus = "claude-fable-5-2[1m]", "claude-opus-5-5[1m]"
-        self.creds("default_claude_max_20x")
-        got = self.resolve("pa-expert", "high")
-        self.assertEqual((got["agent"], got["managed"], got["model"], got["effort"], got["source"]),
-                         ("pa-expert@high", True, fable, "medium", "credentials"))
+        opus = "claude-opus-5-6[1m]"
         self.creds(None, sub="pro")
-        got = self.resolve("pa-expert", "high")
-        self.assertEqual((got["agent"], got["model"], got["effort"]), ("pa-expert@high", opus, "high"))
         got = self.resolve("pa-thinker", "deep")                # no variant at pro: the base thinker row
         self.assertEqual((got["agent"], got["model"], got["effort"]), ("pa-thinker@deep", opus, "medium"))  # 3.27 T11
         self.assertEqual(self.resolve("pa-thinker", "medium")["effort"], "medium")   # lowered
         self.assertEqual(self.resolve("pa-expert", "low")["effort"], "low")
-        self.pa({"preset": "pro", "ladder": {"pa-thinker": {"effort": "high"}}})
-        got = self.resolve("pa-thinker", "max")                 # never above a high base row
-        self.assertEqual((got["agent"], got["effort"]), ("pa-thinker@max", "high"))
+        got = self.resolve("pa-thinker", "max")                 # never above the base row
+        self.assertEqual((got["agent"], got["effort"]), ("pa-thinker@max", "medium"))
         self.assertEqual(self.resolve("pa-thinker")["agent"], "pa-thinker")          # no hint: the type
 
-    def test_expert_xhigh(self):
-        """3.33.2: ``effort: xhigh`` raises the expert to Opus 5.5 at xhigh on every tier; high keeps @high."""
-        fable, opus = "claude-fable-5-2[1m]", "claude-opus-5-5[1m]"
-        high = {"max20": (fable, "medium"), "max5": (opus, "high"), "pro": (opus, "high")}
-        for preset in ("max20", "max5", "pro"):
+    def test_never_above_the_row(self):
+        """3.37.0: a level above an expert's or a coder's own is not taken, on any tier; was the @high, @xhigh rows."""
+        for preset, low in (("max20", "medium"), ("max5", "medium"), ("pro", "low")):
             self.pa({"preset": preset})
-            got = self.resolve("pa-expert", "xhigh")
-            self.assertEqual((got["agent"], got["model"], got["effort"]), ("pa-expert@xhigh", opus, "xhigh"), preset)
-            got = self.resolve("pa-expert", "high")
-            self.assertEqual((got["agent"], got["model"], got["effort"]), ("pa-expert@high",) + high[preset], preset)
+            for agent, own in (("pa-expert", low), ("pa-coder", "medium")):
+                base = self.resolve(agent)
+                self.assertEqual(base["effort"], own, (preset, agent))
+                for level in ("high", "xhigh", "max"):
+                    got = self.resolve(agent, level)
+                    self.assertEqual((got["agent"], got["model"], got["effort"]),
+                                     ("%s@%s" % (agent, level), base["model"], own), (preset, level))
 
     def test_cli_line(self):
         import json

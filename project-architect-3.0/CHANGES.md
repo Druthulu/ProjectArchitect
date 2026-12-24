@@ -2,6 +2,74 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.37.4 — The time left of long runs, and no old messages in an agent's view
+
+- A long run that prints more than one count, such as `keys 0/566` and `plans 53/374`, no longer shows a wildly wrong time left.
+  Project Architect multiplied the counts, as if every key needed all the plans, and read hundreds or thousands of hours. While the
+  first count is still at 0 it now shows no time left. Once that count moves, the time left follows it.
+- A coder isn't told to hand such a run over because of that number any more. While the first count is at 0, it hands over only when
+  the count that is moving needs longer, on its own, than the coder can be kept warm.
+- The time left grows while a count stands still. It used to stay at its last value, so a run that was stuck for twenty minutes
+  still read "11 min left", and its coder could be left to go cold beside it.
+- A new agent's view in the terminal no longer shows your older messages as if you had typed them there. The agent never got them
+  since 3.37.3, but Claude Code still drew them. What you type to an agent yourself stays. A line may show for a moment before it
+  goes, and the Claude app still shows them, because Project Architect can't hide rows there.
+- A coder isn't asked to hand over a run that a version before 3.37.3 started, since such a run can't change hands.
+
+## 3.37.3 — Long runs change hands, and no coder is woken cold
+
+- A run that will take longer than a coder can be kept warm is handed to the task's expert while the coder is still warm. The run
+  goes on, the expert waits for it at about a ninth of the cost, and a fresh coder does what is left. Project Architect
+  goes by the run's own progress, not by the estimate.
+- An agent can't message a coder whose cache has gone cold any more. It is told to brief a fresh coder instead.
+- What you type goes to Claude only again. Since version 2.1.347 Claude Code copies your messages into every agent at work, and new
+  agents started with your older ones. Project Architect now leaves those copies out, so experts, coders and helpers read only
+  what they are briefed with.
+- Stopping a coder's shell still stops its run, and a second run can't start on a log that is in use.
+- In the Claude app, the small rows that keep an agent's cache warm now say `‹warmer ping›`. The wiki's page on
+  [keeping caches warm](https://github.com/Druthulu/ProjectArchitect/wiki/Warming) explains them, and why they can't be hidden today.
+  3.37.2 showed them as `[//]: #` by mistake.
+
+## 3.37.2 — Shorter instructions, and why medium is enough
+
+- Agents start with less to read. Each one used to load the rules of all the others; now each rule sits with the agent
+  that needs it. Claude starts with about 2,800 tokens less, the other agents with about 1,600 to 2,000 less.
+- Rules written for older models are gone: agents may tell you what they find while they work, a brief to a coder can be
+  as long as it needs to be, and a coder searches the code itself instead of always sending a helper.
+- A few instructions contradicted each other, such as who writes the plans. They agree now.
+- The steps of one-time jobs, such as the `.run/` cleanup, come with the job instead of sitting in every agent's
+  instructions for good. You can still ask Claude for a cleanup at any time.
+- The wiki page [Why medium is enough](https://github.com/Druthulu/ProjectArchitect/wiki/Effort) is rewritten: the
+  numbers for newer and older models, where higher effort still pays, and what our own tests can't show.
+
+## 3.37.1 — Claude moves to the new model by itself
+
+- When an update changes the model Claude starts on, a session you have open moves to it by itself, once, and one line
+  says so. Until now an open or resumed session stayed on the old model until you typed `/model`. Your default model for
+  other projects stays as it was, and a model you picked yourself is left alone.
+- Project Architect no longer reinstalls itself because a session was closed after a few seconds.
+- A reinstall of the same version isn't announced any more when an update is already on its way.
+- After an update, work goes on at once instead of waiting up to two minutes for a check that was already done.
+
+## 3.37.0 — Opus and Sonnet 5.6, and medium effort for experts and coders
+
+- Every agent that ran on Opus 5.5 or Sonnet 5.5 now runs on Opus 5.6 or Sonnet 5.6. Claude, the experts, the coders
+  and the phase planner were tested first and did about as well as before. The retrievers stay on Haiku 5.5.
+  If you picked another model for Claude yourself, it stays.
+- Experts and coders now run at medium effort at most (Pro's expert stays at low). In our tests, higher effort cost more
+  and didn't write better code. A plan can't ask for another level any more, and an agent asked for at another level
+  starts at medium, with a line saying why. The planner and the thinkers still run higher.
+- If your phase plan still names effort levels, the planner takes them out right after this update, before any task
+  starts. Nothing else in the plan changes, and there is nothing for you to decide.
+- A `ladder` setting in `.claude/pa.json` is no longer read. It is kept there, renamed `ladder.old`.
+- On Ultra, the auditor and the tasks marked for high effort no longer use Fable. Only the deep-thinker does, when you
+  ask for it by name.
+- Project Architect now needs Claude Code 2.1.354 or newer, the first version that knows the 5.6 models.
+- Costs are right for the 5.6 models, and the price of a model that comes out later is looked up by itself, once a day.
+  Weeks with a usage promotion no longer skew the allowance figures.
+- The health check no longer warns that your project card is too long when only Project Architect's own lines make it so
+  (#30). Thanks to TheWyn for the report.
+
 ## 3.36.16 — A saved key stays with its own address
 
 - Editing an external-coder config and typing a different address no longer offers to keep the saved key: the key

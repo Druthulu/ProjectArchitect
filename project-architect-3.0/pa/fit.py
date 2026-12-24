@@ -490,6 +490,49 @@ def _fit_multi(samples, active_families, cfg, quantized, span,
     return result
 
 
+# --------------------------------------------------------------------------- rate changes (3.37.0)
+
+def rate_change(old, new, cfg=None, old_se=None, new_se=None):
+    """``new / old`` when the two percent-per-dollar rates differ beyond noise, else None.
+
+    3.37.0: a young window's own early reading against the rate it would borrow (pa/summary.py): a change of more
+    than ``fit.period_ratio`` (1.5x) and, when both carry an se, of more than ``fit.period_sigma`` (3) combined
+    relative errors. Window-to-window rates are not cut into periods by this: usage the ledger does not see (another
+    machine, a bench with hooks off, chats) moves them as much as a promotion; promotions come from pa.promo."""
+    from . import config as _config
+    try:
+        old, new = float(old), float(new)
+    except (TypeError, ValueError):
+        return None
+    if old <= 0 or new <= 0:
+        return None
+    ratio_min = float(_config.get(cfg or {}, "fit.period_ratio", 1.5))
+    sigma = float(_config.get(cfg or {}, "fit.period_sigma", 3))
+    r = new / old
+    if max(r, 1.0 / r) < ratio_min:
+        return None
+    rel = [x for x in ((old_se or 0) / old if old_se else 0, (new_se or 0) / new if new_se else 0)]
+    noise = sum(v * v for v in rel) ** 0.5
+    if noise and abs(r - 1.0) < sigma * noise:
+        return None
+    return r
+
+
+def _current_period(fits, cfg, at=None):
+    """The fits (slope > 0) whose window ran under the same promotion as ``at`` (default now): pa.promo's record of
+    Claude Code's own notice (3.37.0), so a half-rate window is never pooled with a full-rate one. A fit without
+    ``window`` and ``resets_at`` is kept."""
+    from . import promo
+    eligible = [f for f in fits if f.get("slope") and f["slope"] > 0]
+    try:
+        cur = promo.active(at)
+        now = cur["text"] if cur else None
+        return [f for f in eligible if not (f.get("window") and f.get("resets_at") is not None)
+                or promo.status_at(f["window"], f["resets_at"]) == now]
+    except Exception:
+        return eligible
+
+
 # --------------------------------------------------------------------------- pooled_slope / pooled_weights
 
 def pooled_slope(fits, cfg=None):
@@ -503,8 +546,7 @@ def pooled_slope(fits, cfg=None):
     if cfg is None:
         cfg = {}
     pool_n = _config.get(cfg, "fit.pool_instances", 3)
-    eligible = [f for f in fits if f.get("slope") and f["slope"] > 0]
-    eligible = eligible[-pool_n:]
+    eligible = _current_period(fits, cfg)[-pool_n:]   # 3.37.0: never across a rate change
     if not eligible:
         return None
     have_se = all(f.get("se") and f["se"] > 0 for f in eligible)
@@ -536,8 +578,7 @@ def pooled_weights(fits, cfg=None):
     if cfg is None:
         cfg = {}
     pool_n = _config.get(cfg, "fit.pool_instances", 3)
-    eligible = [f for f in fits if f.get("slope") and f["slope"] > 0]
-    eligible = eligible[-pool_n:]
+    eligible = _current_period(fits, cfg)[-pool_n:]   # 3.37.0: never across a rate change
     if not eligible:
         return None
     # Collect per-family data from the fits that carry families
