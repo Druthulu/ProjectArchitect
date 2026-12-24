@@ -23,7 +23,8 @@ export function hintOf(description: string): { level: string; desc: string } {
   return m === null ? { level: '', desc: description } : { level: m[1] ?? '', desc: description.slice(0, m.index) }
 }
 
-/** 3.37.0 (developer 2026-12-22): the agents whose effort may be chosen; every other one started in a PA project runs at medium. */
+/** 3.37.0 (developer 2026-12-22): the agents whose effort a spawn may choose; every other one started in a PA project runs at
+ * medium, or (3.37.5) at what the project's own `ladder` says. */
 const OWN_LEVEL: readonly string[] = [PLANNER, 'pa-thinker']
 const ABOVE_MEDIUM: readonly string[] = ['high', 'xhigh', 'max']
 export const EFFORT_PAGE = 'https://github.com/Druthulu/ProjectArchitect/wiki/Effort'
@@ -40,7 +41,29 @@ export const effortLine = (type: string): string =>
   `‹pa› Medium effort is the appropriate effort level for Project Architect's small, well-scoped tasks, so this ${type} runs at medium. ` +
   `In our tests, higher effort cost more and didn't write better code. Why: ${EFFORT_PAGE}`
 
-/** 3.37.0: a retriever's request never goes above medium, whatever its file or its spawn says (it has no ladder row). */
+/** 3.37.5: a model id as the developer reads it (`claude-fable-5-2[1m]`: `Fable 5.2`); anything else as given. */
+export function modelName(id: string): string {
+  const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(?:\[[^\]]*\])?$/.exec(id.trim())
+  const fam = m?.[1] ?? ''
+  return m === null || fam === '' ? id.trim() : `${fam.charAt(0).toUpperCase()}${fam.slice(1)} ${m[2] ?? ''}${m[3] === undefined ? '' : `.${m[3]}`}`
+}
+
+/** 3.37.5 (developer 2026-12-24): the line shown once for each new coder or expert the project's own `ladder` runs on something
+ * other than a 5.6 model at medium or below; null when it runs on what is recommended, or on PA3's own row. */
+export function ownChoiceLine(type: string, row: LadderRow | null): string | null {
+  if (row === null || !row.set || !['pa-coder', 'pa-expert'].includes(type)) {
+    return null
+  }
+  const recommended = /^(claude-(opus|sonnet)-5-6(?!\d)|opus$|opus\[|sonnet$|sonnet\[)/.test(row.model.trim().toLowerCase())
+  if (recommended && !ABOVE_MEDIUM.includes(row.effort)) {
+    return null
+  }
+  return `‹pa› This ${type} runs on ${modelName(row.model)}${row.effort === '' ? '' : ` at ${row.effort}`}, as you set it. We recommend a 5.6 model at medium: ` +
+    `in our tests, higher effort cost more and didn't write better code. Why: ${EFFORT_PAGE}`
+}
+
+/** 3.37.0: a retriever's request never goes above medium, whatever its file or its spawn says; 3.37.5: one the project's own
+ * `ladder` sets has a row, which decides. */
 export const retrieverCap = (type: string, effort: unknown): 'medium' | null =>
   type.startsWith('retriever-') && ABOVE_MEDIUM.includes(String(effort ?? '')) ? 'medium' : null
 
@@ -77,7 +100,7 @@ export function rowOf(stdout: string, agent: string): LadderRow | null {
   if (r['agent'] !== agent || typeof managed !== 'boolean' || model === null || effort === null || tier === null || source === null) {
     return null
   }
-  return { agent, managed, model, effort: EFFORTS.includes(effort) ? effort as LadderRow['effort'] : '', tier, source }
+  return { agent, managed, model, effort: EFFORTS.includes(effort) ? effort as LadderRow['effort'] : '', tier, source, set: r['set'] === true }
 }
 
 /** The rows with `row` kept: a row of another tier is dropped (the tier changed), so no stale row outlives it. */
@@ -93,9 +116,10 @@ export function keepRow(rows: Readonly<LadderRows>, row: LadderRow): LadderRows 
 }
 
 /** The model a spawn is given: a managed row's, unless the spawn is Claude, a fork (it inherits) or a workflow's agent
- * (its content is not rewritable); else null (the spawn is left as it is). */
+ * (its content is not rewritable); else null (the spawn is left as it is). `inherit` is no model of its own: the agent's
+ * file, which carries it, decides. */
 export function spawnModel(row: LadderRow | null, e: { subagentType: string; fork: boolean; workflow?: unknown }): string | null {
-  if (row === null || !row.managed || row.model === '' || e.fork || e.workflow !== undefined || UNSET.includes(e.subagentType)) {
+  if (row === null || !row.managed || row.model === '' || row.model === 'inherit' || e.fork || e.workflow !== undefined || UNSET.includes(e.subagentType)) {
     return null
   }
   return row.model

@@ -51,6 +51,39 @@ class TestRender(unittest.TestCase):
         self.assertIsNone(ladder.row("coder-opus55", "max20"))
         self.assertIsNone(ladder.row("retriever-code@high", "max20"))  # an unmanaged type's variant
 
+    def test_the_retrievers_row_is_their_files_own(self):
+        for agent in ladder.RETRIEVERS:
+            self.assertIsNone(ladder.row(agent, "max20"))                               # no row without a setting
+            self.assertEqual(ladder.row(agent, "max20", {agent: {"effort": "low"}}),
+                             dict(ladder._installed(os.path.join(PKG, "agents", agent + ".md")), effort="low"), agent)
+
+    def test_render_with_a_setting(self):
+        own = {"auditor": {"model": "claude-fable-5-2[1m]", "effort": "high"}, "retriever-web": {"effort": "low"}}
+        text = ladder.render("auditor", pkg_text("auditor"), "max20", own)
+        self.assertIn("\nmodel: claude-fable-5-2[1m]\neffort: high\n", text)
+        self.assertEqual(ladder.render("pa-coder", pkg_text("pa-coder"), "max20", own), pkg_text("pa-coder"))
+        self.assertEqual(ladder.render("retriever-web", pkg_text("retriever-web"), "max20", own), pkg_text("retriever-web"))
+
+    def test_tidy(self):
+        """3.37.5: one ladder per tier; what sets nothing is left out and named; the old shape goes under the tier in use."""
+        coder, planner = {"model": "claude-opus-5-5", "effort": "high"}, {"effort": "low"}
+        self.assertEqual(ladder.tidy({"pa-coder": coder, "pa-expert@high": coder, "pa-claude": coder, "auditor": {"effort": "huge"},
+                                      "pa-planner": {"effort": " LOW ", "model": 3, "x": 1}, "pa-thinker@deep": planner, "y": 7}, "max5"),
+                         ({"max": {"pa-coder": coder, "pa-planner": planner, "pa-thinker@deep": planner}},
+                          ["pa-expert@high", "pa-claude", "auditor", "pa-planner model", "pa-planner x", "y"]))
+        both = {"pro": {"pa-coder": planner}, "ultra": {"auditor": planner}}
+        self.assertEqual(ladder.tidy(both, "max5"), (both, []))
+        self.assertEqual(ladder.tidy({"Max 20x": {"auditor": planner}, "max5": {}, "pa-coder": coder, "pro": {"pa-coder": planner}}, "pro"),
+                         (both, []))                                    # under a tier wins over one without
+        for raw in (None, [], "x", {}):
+            self.assertEqual(ladder.tidy(raw, "pro"), ({}, []))
+        self.assertEqual(ladder.own(both, "max20"), {"auditor": planner})
+        self.assertEqual((ladder.own(both, "max5"), ladder.own(both, None)), ({}, {}))
+        self.assertEqual([ladder.tier_of(w) for w in ("Pro", "max", "Max 5x", "ULTRA", "max20", "team", None)],
+                         ["pro", "max5", "max5", "max20", "max20", None, None])
+        self.assertEqual(ladder.describe({"pa-planner": {"model": "claude-fable-5-2[1m]", "effort": "xhigh"}, "auditor": {"model": "group/x"},
+                                          "pa-coder": {"effort": "high"}}), "pa-planner on Fable 5.2 at xhigh, auditor on group/x, pa-coder at high")
+
     def test_role_rows(self):
         """3.25 T6a: one agent per role; the rows carry the old agents' values."""
         opus, fable = "claude-opus-5-6[1m]", "claude-fable-5-2[1m]"   # 3.32.16: Fable 5.2
@@ -196,14 +229,70 @@ class TestLadderRow(unittest.TestCase):
         self.pa({"preset": "pro"})
         self.assertEqual(self.resolve("pa-planner"),
                          {"agent": "pa-planner", "managed": True, "model": "claude-opus-5-6[1m]",
-                          "effort": "xhigh", "tier": "max20", "source": "credentials"})
+                          "effort": "xhigh", "tier": "max20", "source": "credentials", "set": False})
         self.creds(None, sub="pro")
         self.assertEqual(self.resolve("pa-planner")["effort"], "high")  # 3.24 T17f; 3.33.2: was medium
 
     def test_preset(self):
-        self.pa({"preset": "pro", "ladder": {"pa-planner": {"effort": "medium"}}})   # 3.37.0: an override left is ignored
+        self.pa({"preset": "pro"})
         got = self.resolve("pa-planner")
         self.assertEqual((got["tier"], got["source"], got["effort"]), ("pro", "preset", "high"))
+
+    def test_the_project_s_own_ladder(self):
+        """3.37.5 (#31, #35): pa.json ``ladder`` decides model and effort for every agent it names, retrievers too."""
+        fable, opus = "claude-fable-5-2[1m]", "claude-opus-5-6[1m]"
+        self.creds(None, sub="pro")
+        self.pa({"ladder": {"max": {"pa-coder": {"model": fable}}, "pro": {"pa-planner": {"model": fable}, "pa-coder": {"model": opus}, "pa-expert": {"effort": "xhigh"},
+                            "pa-thinker@deep": {"effort": "high"}, "retriever-code": {"model": "claude-sonnet-5-6"},
+                            "auditor": {"model": "", "effort": "huge"}, "memory-curator": "opus"}}})
+        got = lambda agent, level=None: tuple(self.resolve(agent, level)[k] for k in ("model", "effort", "managed", "set"))
+        self.assertEqual(got("pa-planner"), (fable, "high", True, True))
+        self.assertEqual(got("pa-coder"), (opus, "medium", True, True))                 # Pro's coder is Sonnet otherwise
+        self.assertEqual(got("pa-expert"), (opus, "xhigh", True, True))
+        self.assertEqual(got("pa-expert", "low"), (opus, "low", True, True))            # a spawn may still lower it
+        self.assertEqual(got("pa-thinker", "deep"), (fable, "high", True, True))        # absent at pro: named, so installed
+        self.assertEqual(got("pa-thinker"), (opus, "medium", True, False))
+        self.assertEqual(got("retriever-code"), ("claude-sonnet-5-6", "medium", True, True))
+        self.assertEqual(got("retriever-web")[2:], (False, False))
+        self.assertEqual(got("auditor"), (opus, "medium", True, False))                 # nothing valid: PA3's own row
+        self.assertEqual(got("memory-curator"), (opus, "medium", True, False))
+        self.creds("default_claude_max_5x")                      # another tier: its own ladder, nothing of Pro's
+        self.assertEqual(got("pa-coder"), (fable, "medium", True, True))
+        self.assertEqual(got("pa-planner"), (opus, "xhigh", True, False))
+        self.creds("default_claude_max_20x")                     # a tier without one: the recommended rows
+        self.assertEqual(got("pa-coder"), (opus, "medium", True, False))
+        self.assertEqual(got("retriever-code")[2:], (False, False))
+        self.creds(None, sub="pro")
+        self.pa({"ladder": {"pa-coder": {"model": opus}}})       # not filed under a tier yet: it counts for the one in use
+        self.assertEqual(got("pa-coder"), (opus, "medium", True, True))
+        for junk in (None, [], "x", {"pa-coder": None}, {"pro": None}, {"pro": {"pa-coder": 3}}):
+            self.pa({"ladder": junk})
+            self.assertEqual(got("pa-coder"), ("claude-sonnet-5-6[1m]", "medium", True, False), junk)
+
+    def test_the_tier_set_by_hand(self):
+        """3.37.5 (#35): ``accounts tier`` counts at a spawn as in the agent files, over the login's own tier."""
+        from unittest import mock
+
+        from pa import accounts, db
+        path = os.path.join(self.dir, "ledger.sqlite")
+        conn = db.connect(path)
+        db.init_schema(conn)
+        accounts.stamp_tier(conn, "a@x", "pro", source="credentials")
+        conn.commit()
+        self.creds(None, sub="pro")
+        with mock.patch("pa.paths.db_path", return_value=path), \
+                mock.patch.object(accounts, "_claude_json_email", return_value={"email": "a@x"}):
+            self.assertIsNone(accounts.override_tier())
+            self.assertEqual(self.resolve("pa-coder")["model"], "claude-sonnet-5-6[1m]")
+            accounts.stamp_tier(conn, "a@x", "max5", source="override")
+            conn.commit()
+            got = self.resolve("pa-coder")
+            self.assertEqual((got["model"], got["tier"], got["source"]), ("claude-opus-5-6[1m]", "max5", "override"))
+            self.assertEqual(got["model"], ladder.row("pa-coder", accounts.tier_for(conn, "a@x", {}))["model"])
+            accounts.stamp_tier(conn, "a@x", None, source="override")
+            conn.commit()
+            self.assertEqual(self.resolve("pa-coder")["source"], "credentials")
+        conn.close()
 
     def test_default(self):
         got = self.resolve("pa-planner")                       # no credentials, no pa.json
@@ -249,7 +338,7 @@ class TestLadderRow(unittest.TestCase):
                              stdout=subprocess.PIPE, timeout=60).stdout.decode("utf-8")
         self.assertEqual(len(out.splitlines()), 1)
         doc = json.loads(out)
-        self.assertEqual(list(doc), ["agent", "managed", "model", "effort", "tier", "source"])
+        self.assertEqual(list(doc), ["agent", "managed", "model", "effort", "tier", "source", "set"])
         self.assertEqual((doc["tier"], doc["source"], doc["effort"]), ("max5", "credentials", "xhigh"))  # 3.32.11; 3.33.2
         out = subprocess.run([sys.executable, os.path.join(PKG, "pa_ledger.py"), "ladder-row", "--agent",
                               "pa-thinker", "--effort", "deep", "--project", self.proj, "--json"], env=env,

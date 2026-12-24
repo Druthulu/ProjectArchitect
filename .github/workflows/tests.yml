@@ -161,6 +161,10 @@ jobs:
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/results/mod"
           claude plugin test project-architect-3.0/mod/pa 2>&1 | tee "$RUNNER_TEMP/mod.log"
+      - name: The watcher's tests, and Claude Code's validator on both mods
+        run: |
+          claude plugin test project-architect-3.0/mod/pa-watch
+          for m in pa pa-watch; do claude plugin validate "project-architect-3.0/mod/$m"; done
       - name: The mod's results as JUnit and Allure
         if: always()
         shell: python

@@ -55,7 +55,7 @@ is what the terminal tab shows. The phase plan's header, `# Phase <n> — <short
 generation plan's first title now that the tasks are known. The lint warns about a title under 8 words or over 20.
 The rest is added when it helps the expert: files and methods, a `verify:` command, the `coder:` tier, the task
 summaries to read, dependencies, an `est-ctx`, and `review: yes` when the developer must sift results.
-A plan names no effort level: every expert and coder runs at medium at most. Give a hard task what helps instead: split
+A plan names no effort level: experts and coders run at medium at most unless the developer's own setting says otherwise. Give a hard task what helps instead: split
 it, sharpen its done-when so the agent can tell what is still wrong, or make it `review: yes` when no test can judge it.
 Tasks run one at a time, in plan order once their dependencies are done. A `review: yes` task ends in a stop that waits
 for the developer, and no task starts until they answer; an expert's question waits the same way.

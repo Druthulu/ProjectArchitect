@@ -33,7 +33,7 @@ import type { FeedEdit } from './edit'
 import { feedDirOf, feedName, feedPieces, feedRecord, feeds, lastLine, narrationIndexes, startsLine, startText, workOut } from './feed'
 import type { StepBlock } from './feed'
 import { displayWho, entryPath, entryText, filingOf, noteLines, noteWho, partnerIdOf, stamp, stepFactsText, whoOf } from './journal'
-import { asksOther, effortLine, hintOf, keepRow, ladderArgv, PLANNER, retrieverCap, rowKey, rowOf, spawnFields, spawnModel, stepEffort, UNSET } from './ladder'
+import { asksOther, effortLine, hintOf, keepRow, ladderArgv, ownChoiceLine, PLANNER, retrieverCap, rowKey, rowOf, spawnFields, spawnModel, stepEffort, UNSET } from './ladder'
 import type { LadderRow } from './ladder'
 import { argLine, depthOf, HANDBACK, isPingStep, planningAfter, ctxOf } from './stream'
 import type { StepUsage } from './stream'
@@ -211,6 +211,21 @@ export const isCopiedRow = (origin: string, text: string, copies: readonly strin
   return origin === 'unclassified' && row !== '' && copies.some(c => c.includes(row))
 }
 const flatText = (text: string): string => text.replace(/\s+/g, ' ').trim()
+/** 3.24 T17b: the ladder's row for a spawn, asked at every agent's start (3.37.5, 0.1 s: the same call sees another subscription tier
+ * or another ladder at once; was once per session and type); the last one known when the resolver gives none. */
+const ladderRow = async ($: Pick<EngineInterface, 'env' | 'fs' | 'process' | 'session' | 'state'>, type: string, level: string): Promise<{ row: LadderRow | null; exitCode: number | null }> => {
+  const key = rowKey(type, level)
+  const root = await $.session.root()
+  const paText = await $.fs.read(`${root}/.claude/pa.json`).catch(() => null)
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? ''
+  const argv = ladderArgv(paSetting(paText, 'python'), ledgerPath(await $.env.get('PA_MOD_PA3_DIR'), home), type, root, level)
+  const ran = argv === null ? null : await $.process.run(argv, { cwd: root, timeoutMs: 10_000 }).catch(() => null)
+  const got = ran !== null && ran.exitCode === 0 ? rowOf(ran.stdout, key) : null
+  if (got !== null) {
+    await update($, ladderAtom, rs => keepRow(rs, got))
+  }
+  return { row: got ?? (await read($, ladderAtom))[key] ?? null, exitCode: ran?.exitCode ?? null }
+}
 /** 3.37.3: a coder's cache life, and the states in which only a message would wake it. */
 const CODER = 'pa-coder'
 const CODER_CACHE_MS = 300_000
@@ -383,9 +398,8 @@ export const register: Register = on => {
     return k < 0 ? { skip: 'pa trim: no cut point' } : { messages: e.messages.slice(k) }
   })
 
-  // 3.24 T17b: every spawn asks the ladder for its type's row (once per session and tier; a planner spawn re-checks the
-  // tier), sets a managed agent's model, and writes the spawn's model and effort to its facts file. Never blocks or
-  // fails a spawn: no row leaves it as it is.
+  // 3.24 T17b: every spawn asks the ladder for its type's row (ladderRow), sets a managed agent's model, and writes the spawn's
+  // model and effort to its facts file. Never blocks or fails a spawn: no row leaves it as it is.
   on('agent.spawn', async ($, e, next) => {
     const type = e.subagentType
     if (!(await read($, activeAtom).catch(() => false)) || e.fork || UNSET.includes(type)) {
@@ -393,26 +407,18 @@ export const register: Register = on => {
     }
     let row: LadderRow | null = null
     const { level, desc } = hintOf(e.description) // 3.25 T6b: an `[effort <level>]` hint picks the row
-    const key = rowKey(type, level)
-    try {
-      row = (await read($, ladderAtom))[key] ?? null
-      if (row === null || type === PLANNER) {
-        const root = await $.session.root()
-        const paText = await $.fs.read(`${root}/.claude/pa.json`).catch(() => null)
-        const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? ''
-        const argv = ladderArgv(paSetting(paText, 'python'), ledgerPath(await $.env.get('PA_MOD_PA3_DIR'), home), type, root, level)
-        const ran = argv === null ? null : await $.process.run(argv, { cwd: root, timeoutMs: 10_000 }).catch(() => null)
-        const got = ran !== null && ran.exitCode === 0 ? rowOf(ran.stdout, key) : null
-        if (got !== null) {
-          await update($, ladderAtom, rs => keepRow(rs, got))
-          row = got
-        }
+    if (e.resume === undefined) { // a resume (a warming ping, a message) keeps what it runs on: no question to ask
+      try {
+        const got = await ladderRow($, type, level)
+        row = got.row
         if (debugDir !== '') {
-          await $.fs.write(...ev('ladder', { type: key, row: got, exitCode: ran?.exitCode ?? null })).catch(quiet)
+          await $.fs.write(...ev('ladder', { type: rowKey(type, level), row, exitCode: got.exitCode })).catch(quiet)
         }
+      } catch {
+        row = null
       }
-    } catch {
-      row = null
+    } else {
+      row = ownRows.get(e.resume.agentId) ?? (await read($, ladderAtom).catch(() => ({})) as Record<string, LadderRow | undefined>)[rowKey(type, level)] ?? null
     }
     const model = spawnModel(row, e)
     const r = await next(model === null ? e : { ...e, model })
@@ -421,12 +427,20 @@ export const register: Register = on => {
       // 3.29 T2: a message to a finished agent (a warming ping) resumes it through this hook under its own id. Its
       // facts file is already written, so it is a resume: no second spawn entry and no second start line.
       const factsPath = `${await $.session.root()}/.run/mod/${await $.session.id()}/agents/${id}.json`
-      const resumed = await $.fs.read(factsPath).then(() => true, () => false)
+      const prior = await $.fs.read(factsPath).catch(() => null)
+      const resumed = prior !== null
       if (!resumed) {
         spawned.set(id, { type, row })
       }
-      if (level !== '' && row !== null) {
-        ownRows.set(id, row) // 3.25 T6b: a hinted agent keeps its own row's effort on every request
+      if (row !== null && !(resumed && ownRows.has(id))) {
+        // 3.25 T6b, every agent since 3.37.5: it keeps the effort it started with, whatever changes later (Claude Code keeps
+        // its model on a resume); after a reload of the mod its facts file still says which
+        const had = resumed ? /"effort":\s*"([a-z]+)"/.exec(prior)?.[1] ?? '' : ''
+        ownRows.set(id, had === '' ? row : { ...row, effort: had as LadderRow['effort'] })
+      }
+      const line = resumed ? null : ownChoiceLine(type, row)
+      if (line !== null) {
+        $.ui.log(line, { to: 'transcript' })
       }
       const effort = row?.effort ?? ''
       const f = { ...factsOf(id), model: r.model, effort, type, description: desc, parentId: e.parentAgentId ?? '' }
@@ -832,7 +846,11 @@ export const register: Register = on => {
     if (!asksOther(type, args['effort'], String(args['description'] ?? '')) || !(await read($, activeAtom).catch(() => false))) {
       return next(e)
     }
-    $.ui.log(effortLine(type), { to: 'transcript' })
+    // 3.37.5: with a higher effort of the project's own (its ladder) that decides, and the spawn's own line says so
+    const own = await ladderRow($, type, '').then(r => r.row, () => null)
+    if (own === null || !own.set || !['high', 'xhigh', 'max'].includes(own.effort)) {
+      $.ui.log(effortLine(type), { to: 'transcript' })
+    }
     return next(args['effort'] === undefined ? e : { ...e, effort: 'medium' })
   }).catch(async ($, e, next) => next(e))
 

@@ -6,19 +6,24 @@
 export type Active = boolean
 
 /** 3.24 T17b: one ladder row, as T17a's resolver prints it (`pa_ledger.py ladder-row --agent <type> --project <dir>
- * --json`): `managed` false for an agent outside the ladder; `source` `credentials`, `preset` or `default`. */
+ * --json`): `managed` false for an agent outside the ladder; `source` `override`, `credentials`, `preset` or `default`;
+ * 3.37.5: `set` when the project's own `ladder` (pa.json) sets something for the agent. */
 export type LadderRow = {
-  agent: string; managed: boolean; model: string; effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | ''; tier: string; source: string
+  agent: string; managed: boolean; model: string; effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | ''; tier: string; source: string; set: boolean
 }
 
 /** 3.24 T17b: the rows resolved this session, by agent type (one tier: a planner spawn's new tier drops the others). */
 export type LadderRows = Record<string, LadderRow>
+
+/** 3.37.4 (declared 3.37.5): the copies of the developer's messages left out of agents' requests, newest last. */
+export type Copied = string[]
 
 declare module 'claude-code' {
   interface PluginState {
     'pa-watch': {
       active: Active
       ladder: LadderRows
+      copied: Copied
     }
   }
 }

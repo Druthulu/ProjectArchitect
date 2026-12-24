@@ -111,7 +111,7 @@ import { APPROVED, changesAsked, DIALOG_FILE, dialogKind, planFilePath } from '.
 import { asksQuestion, classify, handbackChild, isNote, journalOut, noteBody, partnerReport } from './route'
 import { DONE_TTL_MS, feedDirOf } from './state'
 import { cacheTtlOf, isCold } from './policy'
-import { MODEL_SWITCH, modelName, modelSwitchedLine, modelSwitchFailedLine, modelSwitchOf, modRecord, nudgeName, onModel, startRecord } from './feed'
+import { LADDER_NOTE, ladderNotesOf, MODEL_SWITCH, modelName, modelSwitchedLine, modelSwitchFailedLine, modelSwitchOf, modRecord, nudgeName, onModel, startRecord, tierNotice } from './feed'
 import { anchorOf, cutPoint, markOf, tailOf, trimFailure, trimInstructions } from './trim'
 
 /** The router's generation token (register.tsx `genAtom`, the same key): a re-arm moves it on and old ticks stop. */
@@ -2966,6 +2966,19 @@ ${REPLAN_NOTICE}`)
           const note = modelSwitchOf(await $.fs.read(`${root}/${MODEL_SWITCH}`).catch(() => null))
           if (note !== null) {
             void switchModel(note).catch(async (err: unknown) => { await log('model.error', { err: clip(String(err), 200) }) })
+          }
+        }
+        // 3.37.5: a ladder an update brought back, or another subscription tier (seen at a session's or an agent's start)
+        const ladderNotes = ladderNotesOf(await $.fs.read(`${root}/${LADDER_NOTE}`).catch(() => null))
+        if (ladderNotes.length > 0) {
+          await run([python, '-c', RM_PY, `${root}/${LADDER_NOTE}`]) // first, so nothing is said twice
+          for (const n of ladderNotes) {
+            await journal('mod', 'decision', {}, n.text)
+            if (n.kind === 'tier') {
+              await notice(tierNotice(n.text, python, `${pa3}/pa_ledger.py`, root))
+            } else {
+              $.ui.log(`‹pa› ${n.text}`, { to: 'transcript' })
+            }
           }
         }
         // 3.29.2: the one-time `.run/` cleanup offer (3.29 T6), after the update check and any restart it needed.

@@ -2,6 +2,27 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.37.5 — Choose your own models and efforts again, and savings worked out in one go
+
+- You can choose the model and the effort of any agent again, the retrievers included. Type `/ladder` to see what runs on what, and tell
+  Claude what to change ([how](https://github.com/Druthulu/ProjectArchitect/wiki/Install#choose-your-own-models)). 3.37.0 took this
+  away. What you had then comes back by itself with this update, without entries that no longer do anything, and one line says
+  what came back. (GitHub #31, #35)
+- Each Claude subscription tier (Pro, Max, Ultra) has its own ladder. When your tier changes, Claude tells you once and only that
+  tier's ladder is used. Without one, every agent runs on the models we recommend, and a yellow line on the statusline
+  reminds you for a day. The other ladders are kept for when you go back.
+- We still recommend a 5.6 model at medium for experts and coders. Each new one that runs on something else says so in one line,
+  with a link to the reasons. A phase plan still can't ask for an effort.
+- A change counts from the next agent on. An agent at work keeps the effort it started with.
+- In long sessions the work at the end of each turn was cut off, so the savings and other figures fell behind, and working them out
+  again took hours. Now one pass gives every agent's figures: under half a second instead of 15 in a session of 56,000 turns. The
+  figures are the same. (GitHub #34)
+- A subscription tier you set by hand with `accounts tier` now also decides which model an agent starts on. Until now only the
+  agent files followed it. (GitHub #35)
+- On a Mac, Project Architect now sees which subscription tier you are on. Until now it stayed on the one given at install.
+- Before each release, Claude Code's own checking tool now runs on the mod. 3.37.4 lacked a declaration it asks for; nothing you would
+  have noticed.
+
 ## 3.37.4 — The time left of long runs, and no old messages in an agent's view
 
 - A long run that prints more than one count, such as `keys 0/566` and `plans 53/374`, no longer shows a wildly wrong time left.

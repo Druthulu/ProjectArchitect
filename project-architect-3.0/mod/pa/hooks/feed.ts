@@ -331,6 +331,24 @@ export function modelSwitchOf(text: string | null): { from: string; to: string }
     return null
   }
 }
+/** 3.37.5: the notes on the developer's own ladder (pa/tiers.py NOTE): `back`, a ladder filed or brought back by an update, one
+ * transcript line; `tier`, another Claude subscription tier than last time, said by Claude. Each is shown once, then the file goes. */
+export const LADDER_NOTE = '.run/mod/ladder-note.json'
+export function ladderNotesOf(text: string | null): { kind: 'back' | 'tier'; text: string }[] {
+  try {
+    const o = JSON.parse(text ?? 'null') as { notes?: unknown } | null
+    return (Array.isArray(o?.notes) ? o.notes as { kind?: unknown; text?: unknown }[] : []).flatMap(n =>
+      (n?.kind === 'back' || n?.kind === 'tier') && typeof n.text === 'string' && n.text !== '' ? [{ kind: n.kind, text: n.text }] : [])
+  } catch {
+    return []
+  }
+}
+/** What Claude gets on a tier change: the words for the developer, and how to do what they may ask for. */
+export const tierNotice = (text: string, py: string, ledger: string, root: string): string =>
+  `‹pa› Say this to the developer once, word for word, on a line of its own, before anything else:\n\n**${text}**\n\n` +
+  'Work goes on; nothing waits for an answer. If they want their own models or efforts for this tier, set each agent with ' +
+  `\`${py} ${ledger} ladder set <agent> --model <name> --effort <level> --project ${root}\` (a model or an effort alone is fine); if the ` +
+  `recommended models suit them, \`${py} ${ledger} ladder keep --project ${root}\` ends the reminder on the statusline.`
 /** Whether `shown` (an id, or a name as `/model` shows it: `Opus 5.5 (1M context)`) is the model `id`, whatever its tag. */
 export const onModel = (shown: string, id: string): boolean =>
   shown !== '' && (modelName(shown) === modelName(id) || shown.toLowerCase().startsWith(modelName(id).toLowerCase()))

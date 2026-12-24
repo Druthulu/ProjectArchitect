@@ -1,13 +1,15 @@
 """The spawn-time resolver: one agent's model and effort for the live account's tier (3.24 T17).
 
 ``pa_ledger.py ladder-row --agent <type> [--effort <level>] --project <dir> --json`` prints one line
-``{"agent", "managed", "model", "effort", "tier", "source"}``; the mod (T17b) calls it at spawn.
+``{"agent", "managed", "model", "effort", "tier", "source", "set"}``; the mod (T17b) calls it at spawn.
 Read-only and fast: ``pa_ledger.py`` imports this module directly, never ``ledger_cli``.
 
-The tier comes from the active config dir's credentials (``source: credentials``), else the
-project's installed ``pa.json`` ``preset`` (``preset``), else none; the row is the ladder's at that
-tier (3.37.0: the ``pa.json`` ``ladder`` override left).  An agent outside the ladder, one absent at
-the tier, or no tier at all, falls back to the installed agent file's frontmatter (``default``).
+The tier is the one set by hand for the login (``source: override``, 3.37.5), else the active config dir's
+credentials (``credentials``), else the project's installed ``pa.json`` ``preset`` (``preset``), else none
+(``pa.tiers.live_tier``); the row is the ladder's at that tier with the project's own ladder for that tier on top
+(pa.json ``ladder``, 3.37.5; ``set`` says that it sets something for this agent).  The command also files the tier
+(``pa.tiers.check``), so a change shows at the next agent's start.  An agent outside the ladder, one absent at the tier, or no tier at all,
+falls back to the installed agent file's frontmatter (``default``), what the project set still on top.
 Never raises; unknown values are null.
 
 For ``pa-planner`` (3.25 T5): the first ``status: open`` phase line of the project's
@@ -82,11 +84,11 @@ def _frontmatter(project, config_dir, agent):
 
 def resolve(agent, project, config_dir=None, effort=None):
     """The agent's row for the live tier; ``effort``, a spawn hint's level; see the module docstring."""
-    from . import accounts, fsutil, usage_api
+    from . import accounts, fsutil, tiers
     from .install import ladder
     rkey = "%s@%s" % (agent, effort) if effort else agent
     out = {"agent": rkey, "managed": agent in ladder.MANAGED, "model": None, "effort": None,
-           "tier": None, "source": "default"}
+           "tier": None, "source": "default", "set": False}
     try:
         cdir = config_dir or accounts.config_dir()
     except Exception:
@@ -98,26 +100,20 @@ def resolve(agent, project, config_dir=None, effort=None):
         except Exception:
             pa = None
         pa = pa if isinstance(pa, dict) else {}
-    tier, source = None, None
-    try:
-        cred = usage_api.read_credentials(cdir) if cdir else {}
-        tier = accounts.tier_from(cred.get("subscription_type"), cred.get("rate_limit_tier"))
-        source = "credentials" if tier in ladder.PRESETS else None
-    except Exception:
-        tier = None
-    if source is None:
-        tier = pa.get("preset") if pa.get("preset") in ladder.PRESETS else None
-        source = "preset" if tier else None
+    tier, source = tiers.live_tier(pa, cdir)
+    own = ladder.own(pa.get("ladder"), tier)
+    out["managed"] = ladder.managed(agent, own)
+    out["set"] = bool(ladder.setting(rkey, own) or ladder.setting(agent, own))
     out["tier"] = tier
-    row = ladder.row(rkey, tier) if tier and out["managed"] and effort else None
+    row = ladder.row(rkey, tier, own) if tier and out["managed"] and effort else None
     if row is not None:                                     # the tier's variant row: as it is
         out.update(model=row["model"], effort=row["effort"], source=source)
         return _capped(out, project, agent)
-    row = ladder.row(agent, tier) if tier and out["managed"] else None
+    row = ladder.row(agent, tier, own) if tier and out["managed"] else None
     if row is not None:
         out.update(model=row["model"], effort=row["effort"], source=source)
         return _capped(_lowered(out, effort), project, agent)
-    got = _frontmatter(project, cdir, agent)
+    got = dict(_frontmatter(project, cdir, agent), **(ladder.setting(agent, own) if out["managed"] else {}))
     out.update(model=got.get("model"), effort=got.get("effort"))
     return _capped(_lowered(out, effort), project, agent)
 
@@ -138,4 +134,12 @@ def main(argv=None):
         sys.stdout.write("%s: %s · %s (tier %s, %s%s)\n" % (
             doc["agent"], doc["model"], doc["effort"], doc["tier"], doc["source"],
             "" if doc["managed"] else ", unmanaged"))
+    if args.project:                    # 3.37.5: every agent's start files the tier; a change is told and rendered once
+        try:
+            from . import tiers
+            sys.stdout.flush()
+            root = os.path.abspath(args.project)
+            tiers.check(root, *tiers.live_tier(tiers.read_pa(root)))
+        except Exception:
+            pass
     return 0

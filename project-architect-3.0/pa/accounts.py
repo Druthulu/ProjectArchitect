@@ -11,6 +11,7 @@ Public:
     account_for(session_id) -> (account, source)
     account_row(status, now=None) -> dict        an ``accounts`` table row
     tier_from(subscription_type, rate_limit_tier) -> "max20"|"max5"|"pro"|None
+    login_tier(cdir=None) -> the login's tier: .credentials.json, else (a Mac) .claude.json
     stamp_tier(conn, email, tier, source="credentials")
     tier_for(conn, email, pa_json) -> str        override > credentials > pa.json > "max5"
     restamp_tier(conn, email)                    tier from ``.credentials.json`` (one read)
@@ -305,6 +306,34 @@ def tier_from(subscription_type, rate_limit_tier):
     return None
 
 
+def login_tier(cdir=None):
+    """The tier of the login in use, or None.
+
+    ``.credentials.json`` answers where it says anything of the subscription, an unknown one included.  3.37.5: without it
+    (macOS keeps the login in the Keychain) ``oauthAccount`` in ``.claude.json``, which Claude Code writes on every system:
+    ``organizationType`` (``claude_max``, ``claude_pro``) and the rate limit tier; until then a Mac stayed on the tier given at
+    install.  Never raises."""
+    from . import usage_api
+
+    here = config_dir()
+    cdir = cdir or here
+    try:
+        cred = usage_api.read_credentials(cdir)
+        if cred.get("subscription_type") or cred.get("rate_limit_tier"):
+            return tier_from(cred.get("subscription_type"), cred.get("rate_limit_tier"))
+        same = os.path.normcase(os.path.abspath(cdir)) == os.path.normcase(os.path.abspath(here))
+        with open(claude_json_path() if same else os.path.join(cdir, ".claude.json"), "r", encoding="utf-8") as fh:
+            acct = json.load(fh).get("oauthAccount")
+        if not isinstance(acct, dict):
+            return None
+        kind = str(acct.get("organizationType") or "")
+        if kind not in ("claude_max", "claude_pro"):                # team, enterprise, one we don't know: no preset of its own
+            return None
+        return tier_from(kind[len("claude_"):], acct.get("userRateLimitTier") or acct.get("organizationRateLimitTier"))
+    except Exception:
+        return None
+
+
 def stamp_tier(conn, email, tier, source="credentials"):
     """Record ``tier`` on the ``accounts`` row of ``email``.
 
@@ -343,14 +372,30 @@ def tier_for(conn, email, pa_json):
     return fallback if fallback in TIERS else "max5"
 
 
+def override_tier():
+    """3.37.5 (GitHub #35): the tier set by hand (``pa_ledger.py accounts tier``) for the login in use, or None.  It wins
+    over the credentials everywhere; the spawn resolver, which reads those live, missed it, so the agent files said one
+    model and every spawn ran another."""
+    try:
+        from . import db, paths
+
+        email = (_claude_json_email() or {}).get("email") or _cache_read().get("email")
+        if not email or not os.path.exists(paths.db_path()):
+            return None
+        conn = db.connect(paths.db_path(), readonly=True)
+        try:
+            got = conn.execute("SELECT tier FROM accounts WHERE email=? AND tier_source='override'", (email,)).fetchone()
+        finally:
+            conn.close()
+        return got[0] if got is not None and got[0] in TIERS else None
+    except Exception:
+        return None
+
+
 def restamp_tier(conn, email):
     """Read the credentials once and stamp the mapped tier (never raises)."""
     try:
-        from . import usage_api
-
-        creds = usage_api.read_credentials(config_dir())
-        tier = tier_from(creds.get("subscription_type"), creds.get("rate_limit_tier"))
-        return stamp_tier(conn, email, tier, source="credentials")
+        return stamp_tier(conn, email, login_tier(), source="credentials")
     except Exception:
         return None
 

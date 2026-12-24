@@ -1037,6 +1037,17 @@ class WaitingLineTest(LedgerCase):
         self.assertIn("waiting on you: question", joined)
 
 
+    def test_the_tier_reminder_on_line_five(self):
+        """3.37.5: yellow for a day after a change to a subscription tier without a ladder, or until one is set."""
+        self.make_project(pa_json={"project": "x", "mod": "on", "ladder": {"pro": {"pa-coder": {"effort": "low"}}}})
+        want = "Claude subscription tier: Max \u00b7 no ladder set, recommended models in use \u00b7 tell Claude to set one"
+        path = os.path.join(self.project, ".run", "mod", "tier.json")
+        self.assertNotIn(want, "\n".join(self.lines()))
+        write_json(path, {"tier": "max5", "at": 1, "remind_until": time.time() + 3600})
+        self.assertIn(want, "\n".join(self.lines()))
+        write_json(path, {"tier": "max5", "at": 1, "remind_until": time.time() - 1})
+        self.assertNotIn(want, "\n".join(self.lines()))
+
     def test_seed_growth_alert_on_line_five(self):
         """T10: a seed_growth alert in the summary shows on line 5 in RED."""
         self.make_project(status={"task": "T3"})

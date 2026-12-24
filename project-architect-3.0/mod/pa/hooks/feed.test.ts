@@ -4,7 +4,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { LoopTask } from '../types'
 import { ROLE_HEX } from './card'
-import {
+import { ladderNotesOf, tierNotice,
   editHead, editOfRecord, editText, emptyLife, FEED_BLOCK_CAP, FEED_BLOCK_MAX, feedBlock, feedErrorLine, feedEvents, feedLook, type FeedRecord, type FeedRun, feedText,
   announces, modelName, parseFeedLine, quote, replyRecord, senderOf, shownOf, type Speaker, speakerOf, staleOf, switchHeldLines, unseenFeed,
 } from './feed'
@@ -287,5 +287,21 @@ describe('the sender of a coder under an earlier expert', () => {
     expect(senderOf('E5', lt, {}, list).role).toBe('expert')
     expect(senderOf('R1', lt, {}, list).role).toBe('other')
     expect(senderOf('X', lt, {}, list).role).toBe('other')
+  })
+})
+
+describe('3.37.5: the notes on the developer\'s own ladder', () => {
+  test('each note with its kind; a broken or empty file has none', () => {
+    const notes = [{ kind: 'back', text: 'Your own models and efforts are back.' }, { kind: 'tier', text: 'Changed.' }]
+    expect(ladderNotesOf(JSON.stringify({ notes: [...notes, { kind: 'x', text: 'y' }, { kind: 'back' }, null] }))).toEqual(notes as never)
+    expect([null, '', '{', '[]', '{}', '{"notes":3}'].map(ladderNotesOf)).toEqual([[], [], [], [], [], []])
+  })
+
+  test('the tier notice carries the words and how to act on them', () => {
+    const n = tierNotice('Claude subscription tier changed: Pro → Max.', 'py', '/pa3/pa_ledger.py', '/r')
+    expect(n).toContain('word for word')
+    expect(n).toContain('**Claude subscription tier changed: Pro → Max.**')
+    expect(n).toContain('`py /pa3/pa_ledger.py ladder set <agent> --model <name> --effort <level> --project /r`')
+    expect(n).toContain('`py /pa3/pa_ledger.py ladder keep --project /r`')
   })
 })

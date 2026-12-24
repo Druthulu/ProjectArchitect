@@ -1699,6 +1699,17 @@ def _line4(payload, ctx, cfg, sl, now):
 
 # --------------------------------------------------------------------------- line 5
 
+def _tier_reminder(project, now):
+    """The tier's name while :func:`pa.tiers.remind` says so; one exists check for every other render."""
+    if not project or not os.path.isfile(os.path.join(project, ".run", "mod", "tier.json")):
+        return ""
+    try:
+        from . import tiers
+        return tiers.remind(project, now)
+    except Exception:
+        return ""
+
+
 def _line5(payload, ctx, cfg, sl, now):
     """The alerts (T12, moved from line 4): waiting-on-you flags, model fallback, disk low."""
     colors = sl["colors"]
@@ -1733,6 +1744,12 @@ def _line5(payload, ctx, cfg, sl, now):
             if stamp and (started is None or stamp >= started):
                 items.append(_seg(FLAG + " waiting on you: " + name, BOLD_YELLOW, colors))
                 break
+
+    # 3.37.5: for a day after a change to a Claude subscription tier without a ladder, or until one is set (pa/tiers.py)
+    tier = _tier_reminder(ctx.get("project"), now)
+    if tier:
+        items.append(_seg("Claude subscription tier: %s \u00b7 no ladder set, recommended models in use \u00b7 tell Claude to set one"
+                          % tier, YELLOW, colors))
 
     alerts = _dig(ctx["summary"], "alerts")
     if isinstance(alerts, list):

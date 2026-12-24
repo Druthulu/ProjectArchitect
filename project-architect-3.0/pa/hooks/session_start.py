@@ -336,9 +336,23 @@ def _reconcile_ladder(inp, conn, email):
         return
     preset = accounts.tier_for(conn, email, pa)
     agents_dir = os.path.join(root, ".claude", "agents")
-    todo = ladder.mismatches(agents_dir, preset)   # 3.24 T3.1: mod= arg left; T17d gates above
+    # 3.37.5: the tier is filed first (a change is told once, pa/tiers.py), and a ladder written without a tier gets one
+    try:
+        from .. import tiers
+        tiers.check(root, *tiers.live_tier(pa))
+        ladders, dropped = ladder.tidy(pa.get("ladder"), preset)
+        if isinstance(pa.get("ladder"), dict) and ladders != pa["ladder"] and [k for k in pa["ladder"] if not ladder.tier_of(k)]:
+            tiers.write_pa(root, dict(tiers.read_pa(root), ladder=ladders))
+            tiers.add_note(root, "back", tiers.filed_text(ladders, dropped, preset))
+        with open(pa_path, "r", encoding="utf-8", newline="") as fh:
+            pa_text = fh.read()
+        pa = _json.loads(pa_text)
+    except Exception as exc:
+        log.log("tier_check_failed", error=("%s: %s" % (type(exc).__name__, exc))[:200])
+    own = ladder.own(pa.get("ladder"), preset)
+    todo = ladder.mismatches(agents_dir, preset, own)   # 3.24 T3.1: mod= arg left; T17d gates above
     if todo:
-        _ladder_apply(root, agents_dir, todo, preset)
+        _ladder_apply(root, agents_dir, todo, preset, own)
     if pa.get("preset") != preset:
         _write_preset(pa_path, pa_text, pa, preset)
 
@@ -354,7 +368,7 @@ def _pkg_agent(agent):
         return None
 
 
-def _ladder_apply(root, agents_dir, todo, preset):
+def _ladder_apply(root, agents_dir, todo, preset, override=None):
     """Re-render, install or remove each mismatched agent; read-modify-write the record's ``files``."""
     from ..install import ladder, managed
 
@@ -368,7 +382,7 @@ def _ladder_apply(root, agents_dir, todo, preset):
         if os.path.isfile(dst):
             with open(dst, "rb") as fh:
                 cur = fh.read()
-        if ladder.row(agent, preset) is None:          # absent at this tier
+        if ladder.row(agent, preset, override) is None:          # absent at this tier
             if cur is None:
                 if files.get(rel) != _ABSENT:
                     files[rel] = dict(_ABSENT)
@@ -397,7 +411,7 @@ def _ladder_apply(root, agents_dir, todo, preset):
                 log.log("ladder_reconcile_no_package", agent=agent, preset=preset)
                 continue
             src = src.replace("\r\n", "\n")                      # agents install LF-only (fix-1)
-        text = ladder.render(agent, src, preset)
+        text = ladder.render(agent, src, preset, override)
         with open(dst, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
         new_sha = managed.sha(text.encode("utf-8"))

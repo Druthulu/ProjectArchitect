@@ -1,10 +1,10 @@
 // 3.24 T17b: the ladder's pure helpers (ladder.ts).
 import { describe, expect, test } from 'claude-code/testing'
 
-import { asksOther, EFFORT_PAGE, effortLine, hintOf, keepRow, ladderArgv, retrieverCap, rowKey, rowOf, spawnFields, spawnModel, stepEffort } from './ladder'
+import { asksOther, EFFORT_PAGE, effortLine, hintOf, keepRow, ladderArgv, ownChoiceLine, retrieverCap, rowKey, rowOf, spawnFields, spawnModel, stepEffort } from './ladder'
 import type { LadderRow } from './ladder'
 
-const ROW: LadderRow = { agent: 'pa-planner', managed: true, model: 'claude-opus-5-5', effort: 'max', tier: 'max20', source: 'credentials' }
+const ROW: LadderRow = { agent: 'pa-planner', managed: true, model: 'claude-opus-5-5', effort: 'max', tier: 'max20', source: 'credentials', set: false }
 const SPAWN = { subagentType: 'pa-planner', fork: false }
 
 describe('the ladder (3.24 T17b)', () => {
@@ -62,5 +62,25 @@ describe('the ladder (3.24 T17b)', () => {
     const f = spawnFields({ ts: 't', session: 'S', agentId: 'P1', type: 'pa-planner', model: 'claude-opus-5-5', effort: 'max', row: ROW })
     expect(f).toEqual({ ts: 't', session: 'S', agentId: 'P1', agentType: 'pa-planner', model: 'claude-opus-5-5', effort: 'max', managed: 'yes', row_model: 'claude-opus-5-5', row_effort: 'max', tier: 'max20', source: 'credentials' })
     expect(spawnFields({ ts: 't', session: 'S', agentId: 'P1', type: 'x', model: 'm', effort: '', row: null })['managed']).toBe('unknown')
+  })
+
+  test('3.37.5: the line for a coder or expert of the project\'s own choice; none for what is recommended', () => {
+    const row = (model: string, effort: LadderRow['effort'], set = true): LadderRow => ({ ...ROW, agent: 'pa-coder', model, effort, set })
+    expect(ownChoiceLine('pa-coder', row('claude-fable-5-2[1m]', 'xhigh'))).toBe('‹pa› This pa-coder runs on Fable 5.2 at xhigh, as you set it. ' +
+      'We recommend a 5.6 model at medium: in our tests, higher effort cost more and didn\'t write better code. Why: ' + EFFORT_PAGE)
+    expect(ownChoiceLine('pa-expert', row('claude-opus-5-6[1m]', 'high'))).toContain('This pa-expert runs on Opus 5.6 at high, as you set it.')
+    expect(ownChoiceLine('pa-coder', row('claude-opus-5-5', 'medium'))).toContain('Opus 5.5 at medium')
+    expect(ownChoiceLine('pa-coder', row('group/astra', ''))).toContain('runs on group/astra, as you set it')
+    for (const [model, effort] of [['claude-opus-5-6[1m]', 'medium'], ['claude-sonnet-5-6', 'low'], ['opus', 'medium'], ['sonnet[1m]', 'medium']] as const) {
+      expect(ownChoiceLine('pa-coder', row(model, effort))).toBe(null) // Opus 5.6 at medium on Pro is what we recommend
+    }
+    expect([ownChoiceLine('pa-coder', row('claude-fable-5-2', 'max', false)), ownChoiceLine('pa-planner', row('claude-fable-5-2', 'max')), ownChoiceLine('pa-coder', null)])
+      .toEqual([null, null, null])
+  })
+
+  test('3.37.5: `inherit` is left to the agent\'s file; `set` is read from the resolver', () => {
+    const e = { subagentType: 'pa-coder', fork: false }
+    expect([spawnModel({ ...ROW, model: 'inherit' }, e), spawnModel(ROW, e)]).toEqual([null, ROW.model])
+    expect([rowOf(JSON.stringify({ ...ROW, set: true }), ROW.agent)?.set, rowOf(JSON.stringify({ ...ROW, set: undefined }), ROW.agent)?.set]).toEqual([true, false])
   })
 })

@@ -782,15 +782,14 @@ describe('the ladder: model at spawn, effort per request (3.24 T17b)', () => {
     }
   })
 
-  test('the row is read once per session; a planner spawn reads it again', async ($, on) => {
+  test('3.37.5: the row is asked for at every agent\'s start (was once per session), so another tier or ladder shows at the next one', async ($, on) => {
     mock.clock(on)
     world(on, { [`${ROOT}/.claude/pa.json`]: PA_PY }, { USERPROFILE: 'C:\\Users\\u' })
     const got = ladder(on, ROW.replace('pa-planner', 'pa-coder'))
     await $.session.start(START)
     await $.agent.spawn({ subagentType: 'pa-coder', prompt: 'x' })
     await $.agent.spawn({ subagentType: 'pa-coder', prompt: 'y' })
-    expect(got.runs.length).toBe(1)
-    await $.agent.spawn({ subagentType: 'pa-planner', prompt: 'z' })
+    expect(got.runs.length).toBe(2)
     await $.agent.spawn({ subagentType: 'pa-planner', prompt: 'z' })
     expect(got.runs.length).toBe(3)
   })
@@ -892,6 +891,45 @@ describe('the ladder: model at spawn, effort per request (3.24 T17b)', () => {
       await s.result
     }
     expect(got.efforts).toEqual({ R1: 'medium', X1: 'high' })
+  })
+
+  test('3.37.5: a new setting counts from the next agent on, with its line once; one at work keeps its effort, on a resume too', async ($, on) => {
+    mock.clock(on)
+    const LIST: Row[] = ['C1', 'C2'].map(id => ({ id, description: 'x', type: 'pa-coder', status: 'running' }) as Row)
+    const m = world(on, { [`${ROOT}/.claude/pa.json`]: PA_PY }, { USERPROFILE: 'C:\\Users\\u' }, LIST)
+    const out = screen(on)
+    let runs = 0
+    on('process.run', async () => {
+      runs += 1
+      const own = (JSON.parse(m.get(`${ROOT}/.claude/pa.json`) ?? '{}') as { ladder?: Record<string, object> }).ladder?.['pa-coder']
+      const row = { agent: 'pa-coder', managed: true, model: 'claude-opus-5-6[1m]', effort: 'medium', tier: 'max20', source: 'credentials', set: own !== undefined, ...own }
+      return { value: { exitCode: 0, stdout: `${JSON.stringify(row)}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    const models: (string | undefined)[] = []
+    const efforts: Record<string, unknown[]> = {}
+    on('agent.spawn', async (_$, e) => { models.push(e.model); return { model: e.model ?? '', agentId: e.description.slice(0, 2) } })
+    on('turn.step', async function* (_$, e) {
+      ;(efforts[e.agentId ?? 'main'] ??= []).push(e.effort)
+      yield { kind: 'text', index: 0, text: 'ok' } as const
+      return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: null }
+    })
+    const lines = (): number => out.logs.filter(l => l.includes('as you set it')).length
+    await $.session.start(START)
+    const spawn = async (id: string): Promise<void> => { await $.agent.spawn({ subagentType: 'pa-coder', prompt: 'x', description: `${id} work` }) }
+    await spawn('C1')
+    await stepOf($, 'C1')
+    expect([runs, lines()]).toEqual([1, 0])
+    m.set(`${ROOT}/.claude/pa.json`, JSON.stringify({ ...JSON.parse(PA_PY) as object, ladder: { 'pa-coder': { model: 'claude-fable-5-2[1m]', effort: 'xhigh' } } })) // the resolver reads it; here its stand-in
+    await spawn('C2')
+    expect([runs, lines()]).toEqual([2, 1])
+    expect(out.logs.find(l => l.includes('as you set it'))).toContain('This pa-coder runs on Fable 5.2 at xhigh, as you set it.')
+    await $.agent.spawn({ subagentType: 'pa-coder', prompt: '.', description: 'C1 work', resume: { agentId: 'C1' } } as never) // a warming ping comes through the same hook
+    expect(runs).toBe(2)
+    await stepOf($, 'C1')
+    await stepOf($, 'C2')
+    expect(lines()).toBe(1)
+    expect(models.slice(0, 2)).toEqual(['claude-opus-5-6[1m]', 'claude-fable-5-2[1m]'])
+    expect(efforts).toEqual({ C1: ['medium', 'medium'], C2: ['xhigh'] })
   })
 
   test('an unmanaged row sets nothing', async ($, on) => {

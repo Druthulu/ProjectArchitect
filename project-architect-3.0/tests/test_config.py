@@ -383,19 +383,28 @@ class LadderPinTest(unittest.TestCase):
         cfg["pinned_models"] = dict(cfg["pinned_models"], Auditor="claude-sonnet-5")
         self.assertEqual(config.pinned_model_for("auditor", cfg), "claude-sonnet-5")
 
+    def test_the_project_s_own_ladder(self):
+        """3.37.5: what a project's pa.json ``ladder`` sets is what its agents are expected on, retrievers too."""
+        config._set_ladder_tier("max20", {"auditor": {"model": "claude-fable-5-2[1m]"}, "retriever-web": {"model": "claude-sonnet-5-6"}})
+        self.assertEqual(config.pinned_model_for("auditor", self.cfg), "claude-fable-5-2")
+        self.assertEqual(config.pinned_model_for("retriever-web", self.cfg), "claude-sonnet-5-6")
+        self.assertEqual(config.pinned_model_for("retriever-code", self.cfg), "claude-haiku-5-5")
+        self.assertEqual(config.pinned_model_for("pa-coder", self.cfg), "claude-opus-5-6")
+
     def test_resolved_from_pa_json(self):
         tmp = tempfile.mkdtemp(prefix="pa3-ladpin-")
         self.addCleanup(shutil.rmtree, tmp, True)
         os.makedirs(os.path.join(tmp, ".claude"))
         with open(os.path.join(tmp, ".claude", "pa.json"), "w") as fh:
-            json.dump({"tier": "pro"}, fh)
+            json.dump({"tier": "pro", "ladder": {"pro": {"pa-coder": {"model": "claude-opus-5-6[1m]"}}, "max": {"auditor": {"model": "x"}}}}, fh)
         old_ledger, old_cwd = os.environ.get("PA_LEDGER_DIR"), os.getcwd()
         os.environ["PA_LEDGER_DIR"] = os.path.join(tmp, "ledger")
         os.chdir(tmp)
         try:
             config._set_ladder_tier(None)
             self.assertEqual(config.pinned_model_for("auditor", self.cfg), "claude-opus-5-6")
-            self.assertEqual(config._LADDER_TIER, "pro")
+            self.assertEqual(config._LADDER_TIER, ("pro", {"pa-coder": {"model": "claude-opus-5-6[1m]"}}))
+            self.assertEqual(config.pinned_model_for("pa-coder", self.cfg), "claude-opus-5-6")      # Pro's own is Sonnet
         finally:
             os.chdir(old_cwd)
             if old_ledger is None:

@@ -483,18 +483,29 @@ class LadderReconcileTest(unittest.TestCase):
         self.assertEqual((ent["base"], ent["sha"]), (old["base"], old["sha"]))
         self.assertEqual(ent["user"]["sha"], self.managed.sha(text.encode("utf-8")))
 
-    def test_override_ignored(self):
-        """3.37.0: a pa.json ``ladder`` left from an earlier version changes nothing."""
+    def test_the_project_s_own_ladder(self):
+        """3.37.5: a pa.json ``ladder`` is read again: the agent's file follows it, and goes back without it; written without
+        a tier it is filed under the one in use."""
         self._install("max20", pa_preset="max20")
         self._stamp("max20")
         pa = self._pa()
         pa["ladder"] = {"auditor": {"effort": "high"}}
         with open(os.path.join(self.root, ".claude", "pa.json"), "w") as fh:
             json.dump(pa, fh)
+        auditor = os.path.join(self.agents, "auditor.md")
+        self._reconcile()
+        with open(auditor, encoding="utf-8") as fh:
+            self.assertIn("effort: high\n", fh.read())
+        self.assertEqual(self._pa()["ladder"], {"ultra": {"auditor": {"effort": "high"}}})
         before = self._snapshot()
         self._reconcile()
         self.assertEqual(self._snapshot(), before)
-        with open(os.path.join(self.agents, "auditor.md"), encoding="utf-8") as fh:
+        pa = self._pa()
+        pa["ladder"] = {"pro": {"auditor": {"effort": "high"}}}          # another tier's: not used
+        with open(os.path.join(self.root, ".claude", "pa.json"), "w") as fh:
+            json.dump(pa, fh)
+        self._reconcile()
+        with open(auditor, encoding="utf-8") as fh:
             self.assertIn("effort: medium\n", fh.read())
 
     def test_subagent_writes_nothing(self):

@@ -3099,6 +3099,40 @@ describe('drift, hook-context and the gated update (T6a2.c3)', () => {
     })
   }
 
+  test('3.37.5: a ladder brought back is one transcript line; another subscription tier is said by Claude; each once, also later in a session', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const NOTE = `${ROOT}/.run/mod/ladder-note.json`
+    const w = world(on, { [NOTE]: '{"notes":[{"kind":"back","text":"Your own models and efforts are back: auditor at low."}]}' })
+    const logs: string[] = []
+    let removed = 0
+    on('ui.log', async ($, e) => { logs.push(e.text); return { value: undefined } })
+    w.answer = argv => {
+      if (argv[1] === '-c' && argv[3] === NOTE) {
+        removed += 1
+        w.files.delete(NOTE)
+      }
+      return defaultAnswer(argv)
+    }
+    const said = (): number => [...w.files].filter(([p, t]) => p.includes('/inbox/') && t.includes('subscription tier changed')).length
+    await $.session.start(START)
+    await clock.advance(12_000)
+    expect(logs.filter(l => l === '‹pa› Your own models and efforts are back: auditor at low.').length).toBe(1)
+    expect([removed, said()]).toEqual([1, 0])
+    const seen = new Set<string>()
+    w.files.set(NOTE, '{"notes":[{"kind":"tier","text":"Claude subscription tier changed: Pro → Max."}]}')
+    for (let i = 0; i < 12; i += 1) {
+      await clock.advance(5_000)
+      for (const [p, t] of w.files) {
+        if (t.includes('subscription tier changed') && !p.endsWith('ladder-note.json') && !p.includes('/journal/')) {
+          seen.add(p)
+        }
+      }
+    }
+    expect(removed).toBe(2)
+    expect(seen.size > 0).toBe(true)
+    expect(logs.filter(l => l.includes('tier changed')).length).toBe(0) // Claude says it, not the mod
+  })
+
   test('3.24 T6e: a conflict log spawns the UPGRADE expert; on its return pa3_update.py runs again; a clean marker, then T1', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, {

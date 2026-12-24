@@ -731,8 +731,9 @@ def write_savings(conn, session_id, cfg, dry_run=False, stats=None):
     except sqlite3.DatabaseError:
         return 0
     written = 0
+    walk = savings.shared_walk(conn, session_id)      # 3.37.5: once for the session, not once per run
     for run in runs:
-        detail = savings.measured_saved(conn, run["run_id"])
+        detail = savings.measured_saved(conn, run["run_id"], walk=walk)
         if float(detail.get("saved_usd") or 0.0) <= 0:
             # A12: still lock if this run itself has kept_out_tokens > 0
             try:
@@ -3363,9 +3364,10 @@ def cmd_accounts(args):
             return 0
         if action == "tier":
             # the developer's override: wins over the credentials tier and survives a restamp
-            value = args.label
+            from .install import ladder as _lad
+            value = "clear" if args.label == "clear" else _lad.tier_of(args.label)       # 3.37.5: by its name too
             if not args.email or value not in accounts.TIERS + ("clear",):
-                err("accounts tier EMAIL max20|max5|pro|clear")
+                err("accounts tier EMAIL ultra|max|pro|clear")
                 return 2
             with _tx(conn):
                 accounts.stamp_tier(conn, args.email, None if value == "clear" else value,
@@ -4529,7 +4531,8 @@ def _doctor_project_mod(doc, project):
         src = os.path.join(_root.package_root(), "agents")
     preset = pa.get("preset") or "max5"
     want = [n[:-3] for n in sorted(os.listdir(src)) if n.endswith(".md")] if os.path.isdir(src) else []
-    want = [a for a in want if a not in ladder.MANAGED or ladder.row(a, preset) is not None]
+    own = ladder.own(pa.get("ladder"), preset)
+    want = [a for a in want if a not in ladder.MANAGED or ladder.row(a, preset, own) is not None]
     agents = os.path.join(project, ".claude", "agents")
     missing = [a for a in want if not os.path.isfile(os.path.join(agents, a + ".md"))]
     if missing:
@@ -4618,9 +4621,20 @@ def _doctor_ladder_spawns(doc, project):
     else:
         doc.ok(line)
     bare = lambda m: str(m or "").replace("[1m]", "")
+    raw = (fsutil.read_json(os.path.join(project, ".claude", "pa.json"), {}) or {}).get("ladder")
+    own = ladder.own(raw, r["tier"])
+    if raw:                                                 # 3.37.5: the project's own models and efforts, per tier
+        ladders, dropped = ladder.tidy(raw, r["tier"])
+        for preset, name in ladder.NAMES.items():
+            if ladders.get(name):
+                doc.ok("project: its own ladder for %s (%s): %s" % (ladder.TITLES[preset], "in use" if preset == r["tier"]
+                                                                   else "kept", ladder.describe(ladders[name])))
+        if dropped or not ladders:
+            doc.warn("project: pa.json ladder entries that set nothing: %s (an agent of %s, with a model and/or an effort "
+                     "of %s)" % (", ".join(dropped) or "all", ", ".join(ladder.SLOTS), ", ".join(ladder.EFFORTS)))
     off = []
     for agent, (model, effort, row_model, row_effort) in sorted(_journal_spawns(project).items()):
-        if agent not in ladder.MANAGED:
+        if not ladder.managed(agent, own):
             continue
         want = ({"model": row_model, "effort": row_effort} if row_model and row_effort
                 else ladder_row.resolve(agent, project))

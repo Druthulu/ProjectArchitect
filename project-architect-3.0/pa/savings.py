@@ -351,14 +351,11 @@ def _account_timeline(conn, run_id):
 
 
 def _vanilla_walk(rows, turns, vtl_s, fallback_model=None, t0=None, t1=None, window=None,
-                  on_credit=None):
+                  on_credit=None, group=None):
     """Core vanilla-net-v4 session walk: a plain *window* (1M) that cycles.
 
-    ``on_credit(ts, account, krid, parent_run_id, usd)``: called for every credit the walk books, zero ones
-    included (3.33.1: the savings tally records them per turn).
-
-    *rows* is ``[(krid, ret_at, kept, parent_run_id)]``.
-    *turns* is a sequence of rows with ts, model, ctx, account.
+    *rows* is ``[(krid, ret_at, kept, parent_run_id)]`` in ``ret_at`` order.
+    *turns* is a sequence of rows with ts, model, ctx, account, in ts order.
     *window* is ``savings.window_tokens`` (default 1 000 000) for every model.
 
     Carried mass accumulates across turns.  On a turn where
@@ -367,6 +364,13 @@ def _vanilla_walk(rows, turns, vtl_s, fallback_model=None, t0=None, t1=None, win
     first writes credit ``min(first_mass, max(0, window - ctx))`` at write_1h
     and carried rows credit their full mass at read (write_1h when cold).
 
+    3.37.5 (GitHub #34): one pass over the turns.  A turn's rate is the same for every carried row, so a row's
+    credits are ``kept`` times what the running sum of rates grew by while it was carried; before, every turn
+    visited every row, and a session of 56,000 turns took longer than a hook may run.
+
+    ``on_credit(ts, account, group, usd)``: once per turn and ``group(parent_run_id)``, the sum of that group's
+    credits on the turn (3.33.1: the savings tally records them).
+
     Walks all turns for state; credits only turns in ``[t0, t1)`` when given.
     Returns ``(per_row, gross, by_account)`` where per_row maps krid → dict
     with usd, R, N, n_cold, first_write_ttl, parent_run_id, by_account;
@@ -374,12 +378,30 @@ def _vanilla_walk(rows, turns, vtl_s, fallback_model=None, t0=None, t1=None, win
     account (T9).
     """
     window = int(window or 1000000)  # T30: plain 1M cycle; was 1M or 200k per the price table
-    written = set()          # row indices that have had their first write
-    dropped = set()          # row indices dropped by a window cycle (T30)
     prev_epoch = None
-    per_row = {}
     gross = 0.0
     by_account = {}
+    rates = {}               # model -> (write_1h, read) per token, None without a price
+    grown = {}               # account -> the sum of the carried rates credited so far
+    n_carry = n_cold = 0     # credited turns with a carry, and the cold ones among them
+    next_row = 0             # every row before this one has returned
+    carried = []             # (row, its first write's (usd, account) or None, grown, n_carry, n_cold as it joined)
+    mass = 0                 # the carry's tokens
+    group_mass = {}          # the same per group (with on_credit)
+    done = {}                # row -> (usd, N, n_cold, by_account)
+
+    def drop():
+        """The carry's rows with what they were credited."""
+        for idx, first, since, n0, c0 in carried:
+            kept = rows[idx][2]
+            ba = {}
+            for acct, total in grown.items():
+                usd = kept * (total - since.get(acct, 0.0))
+                if usd:
+                    ba[acct] = usd
+            if first is not None:
+                ba[first[1]] = ba.get(first[1], 0.0) + first[0]
+            done[idx] = (sum(ba.values()), n_carry - n0 + (1 if first is not None else 0), n_cold - c0, ba)
 
     for t in turns:
         ts = _field(t, "ts")
@@ -393,93 +415,105 @@ def _vanilla_walk(rows, turns, vtl_s, fallback_model=None, t0=None, t1=None, win
         if e is not None:
             prev_epoch = e
 
-        # Should this turn contribute credits?
-        in_window = True
-        if t0 and str(ts) < str(t0):
-            in_window = False
-        if t1 and str(ts) >= str(t1):
-            in_window = False
-
-        first_items = []
-        carried_items = []
+        # Rows returned since the last turn: their first write is on this one
+        first_rows = []
         first_mass = 0
-        carried_mass = 0
-
-        for idx, (krid, ret_at, kept, parent) in enumerate(rows):
-            if not (ret_at and ts and str(ret_at) < str(ts)):
-                continue
-            if idx in dropped:
-                continue
-            if idx not in written:
-                written.add(idx)
-                first_mass += kept
-                first_items.append((krid, kept, parent))
-            else:
-                carried_mass += kept
-                carried_items.append((idx, krid, kept, parent))
+        while ts and next_row < len(rows):
+            ret_at = rows[next_row][1]
+            if ret_at and not str(ret_at) < str(ts):
+                break
+            if ret_at:
+                first_rows.append(next_row)
+                first_mass += rows[next_row][2]
+            next_row += 1
 
         # The window cycles: the carry is dropped when this turn would overflow it
-        if ctx + carried_mass + first_mass > window:
-            for item in carried_items:
-                dropped.add(item[0])
-            carried_items = []
-            carried_mass = 0
+        if ctx + mass + first_mass > window:
+            drop()
+            carried, mass, group_mass = [], 0, {}
 
-        p = prices.price_for(m)
-        if not p:
-            # State updated above; skip credit
-            continue
-        w1h = float(p["write_1h"])
-        rd = float(p["read"])
-
-        if not in_window:
-            continue
+        if m not in rates:
+            p = prices.price_for(m)
+            rates[m] = (float(p["write_1h"]) / 1e6, float(p["read"]) / 1e6) if p else None
+        rate = rates[m]
+        # Should this turn contribute credits?
+        if (t0 and str(ts) < str(t0)) or (t1 and str(ts) >= str(t1)):
+            rate = None
 
         turn_usd = 0.0
-
-        # First writes: only the room left in the window this turn
+        credits = {}
+        # Carried mass in full (the cycle above keeps it inside the window)
+        if rate and mass > 0:
+            r = rate[0] if cold else rate[1]
+            grown[account] = grown.get(account, 0.0) + r
+            n_carry += 1
+            n_cold += 1 if cold else 0
+            turn_usd += mass * r
+            for g, gm in group_mass.items():
+                credits[g] = credits.get(g, 0.0) + gm * r
+        # First writes at write_1h: only the room left in the window this turn
         cr_first = min(first_mass, max(0, window - ctx))
-
-        # Credit first writes at write_1h
-        if first_items and cr_first > 0:
-            scale = cr_first / first_mass
-            for krid, kept, parent in first_items:
-                usd = kept * scale * w1h / 1e6
-                entry = per_row.setdefault(krid, {"usd": 0.0, "R": kept, "N": 0,
-                    "n_cold": 0, "first_write_ttl": "1h", "parent_run_id": parent,
-                    "by_account": {}})
-                entry["usd"] += usd
-                entry["N"] += 1
-                if account is not None:
-                    entry["by_account"][account] = entry["by_account"].get(account, 0.0) + usd
-                gross += usd
-                turn_usd += usd
+        scale = cr_first / first_mass * rate[0] if rate and first_rows and cr_first > 0 else None
+        if first_rows:
+            since = dict(grown)
+            for idx in first_rows:
+                _krid, _ret, kept, parent = rows[idx]
+                first = None if scale is None else (kept * scale, account)
+                carried.append((idx, first, since, n_carry, n_cold))
                 if on_credit is not None:
-                    on_credit(ts, account, krid, parent, usd)
-
-        # Credit carried mass in full (the cycle above keeps it inside the window)
-        if carried_items and carried_mass > 0:
-            rate = w1h if cold else rd
-            for _idx, krid, kept, parent in carried_items:
-                usd = kept * rate / 1e6
-                entry = per_row.setdefault(krid, {"usd": 0.0, "R": kept, "N": 0,
-                    "n_cold": 0, "first_write_ttl": "1h", "parent_run_id": parent,
-                    "by_account": {}})
-                entry["usd"] += usd
-                entry["N"] += 1
-                if cold:
-                    entry["n_cold"] += 1
-                if account is not None:
-                    entry["by_account"][account] = entry["by_account"].get(account, 0.0) + usd
-                gross += usd
-                turn_usd += usd
-                if on_credit is not None:
-                    on_credit(ts, account, krid, parent, usd)
-
+                    g = group(parent) if group is not None else parent
+                    group_mass[g] = group_mass.get(g, 0) + kept
+                    if first is not None:
+                        credits[g] = credits.get(g, 0.0) + first[0]
+                if first is not None:
+                    turn_usd += first[0]
+            mass += first_mass
+        gross += turn_usd
         if turn_usd > 0 and account is not None:
             by_account[account] = by_account.get(account, 0.0) + turn_usd
+        if on_credit is not None:
+            for g, usd in credits.items():
+                on_credit(ts, account, g, usd)
 
+    drop()
+    per_row = {}
+    for idx in sorted(done):
+        usd, n, cold_n, ba = done[idx]
+        if n <= 0:
+            continue
+        krid, _ret, kept, parent = rows[idx]
+        entry = per_row.setdefault(krid, {"usd": 0.0, "R": kept, "N": 0, "n_cold": 0, "first_write_ttl": "1h",
+                                          "parent_run_id": parent, "by_account": {}})
+        entry["usd"] += usd
+        entry["N"] += n
+        entry["n_cold"] += cold_n
+        for acct, val in ba.items():
+            if acct is not None:
+                entry["by_account"][acct] = entry["by_account"].get(acct, 0.0) + val
     return per_row, gross, by_account
+
+
+def session_walk(conn, session_id, until=None, fallback_model=None):
+    """The session's walk as every run's figure needs it: ``{parent_run_id: [(krid, info)]}``."""
+    per_row, _gross, _by_account = _vanilla_walk(
+        _kept_out_with_parent(conn, session_id), _session_all_api_turns(conn, session_id, until),
+        _cfg_vanilla_ttl_s(), fallback_model=fallback_model, window=_cfg_window_tokens())
+    out = {}
+    for krid, info in per_row.items():
+        out.setdefault(info.get("parent_run_id"), []).append((krid, info))
+    return out
+
+
+def shared_walk(conn, session_id):
+    """3.37.5: one :func:`session_walk` for all of a session's runs, or None when an api turn has no model: each run
+    then stands in with its own (:func:`measured_saved` walks for itself)."""
+    try:
+        if conn.execute("SELECT 1 FROM turns WHERE session_id=? AND kind='api' AND COALESCE(model, '')='' LIMIT 1",
+                        (session_id,)).fetchone():
+            return None
+    except Exception:
+        return None
+    return session_walk(conn, session_id)
 
 
 def kept_out_usd(kept, n_after, p_read, p_write):
@@ -929,7 +963,7 @@ def _emission_for_window(conn, session_id, t0, t1):
     return total_tok, total_usd, by_account
 
 
-def measured_saved(conn, run_id, until=None, model=None):
+def measured_saved(conn, run_id, until=None, model=None, walk=None):
     """Measured savings of one run (vanilla-net-v4, 3.5 T9 + 3.6 T3).
 
     Session-wide walk, one write per result per session.  For each non-void
@@ -944,7 +978,7 @@ def measured_saved(conn, run_id, until=None, model=None):
     ``parent_run_id``).  Net = gross − seed carry.
 
     ``model`` stands in for turns that carry none; ``until`` caps the turns
-    at a timestamp.
+    at a timestamp.  ``walk`` (3.37.5): the session's :func:`shared_walk`, for a caller that books many runs.
 
     Returns ``{run_id, session_id, phase, model, price_read, price_write,
     price_input, gross_usd, seed_usd, saved_usd (net), n_retrievals, n_void,
@@ -962,27 +996,21 @@ def measured_saved(conn, run_id, until=None, model=None):
     use_model = model or _field(run, "model_seen") or _field(run, "model_pinned")
     p_in, p_read, p_write = _prices3(use_model)
 
-    all_rows = _kept_out_with_parent(conn, session_id)
-    all_turns = _session_all_api_turns(conn, session_id, until)
-    vtl = _cfg_vanilla_ttl_s()
-
-    per_row, _gross, _ba_all = _vanilla_walk(all_rows, all_turns, vtl,
-                                              fallback_model=use_model,
-                                              window=_cfg_window_tokens())
+    if walk is None:
+        walk = session_walk(conn, session_id, until, fallback_model=use_model)
 
     # Filter to rows parented to this run
     gross = 0.0
     ba_gross = {}
     per = {}
-    for krid, info in per_row.items():
-        if info.get("parent_run_id") == run_id:
-            gross += info["usd"]
-            for acct, val in info.get("by_account", {}).items():
-                ba_gross[acct] = ba_gross.get(acct, 0.0) + val
-            per[krid] = {"run_id": krid, "R": info["R"], "N": info["N"],
-                         "usd": info["usd"], "void": 0, "n_cold": info["n_cold"],
-                         "first_write_ttl": "1h",
-                         "savings_version": SAVINGS_VERSION}
+    for krid, info in walk.get(run_id, ()):
+        gross += info["usd"]
+        for acct, val in info.get("by_account", {}).items():
+            ba_gross[acct] = ba_gross.get(acct, 0.0) + val
+        per[krid] = {"run_id": krid, "R": info["R"], "N": info["N"],
+                     "usd": info["usd"], "void": 0, "n_cold": info["n_cold"],
+                     "first_write_ttl": "1h",
+                     "savings_version": SAVINGS_VERSION}
 
     # Void rows parented to this run
     n_void = 0
@@ -1317,25 +1345,26 @@ def _session_tally(conn, session_id, vtl, win):
     a credit went negative, where the reference's per-turn account gate and these sums could part."""
     rows = _kept_out_with_parent(conn, session_id)
     full = _walk_turns(conn, session_id)
-    agg, fams, neg = {}, {}, []
+    agg, fams = {}, {}
 
-    def on_credit(ts, account, krid, parent, usd):
+    def family(parent):
         fam = fams.get(parent)
         if fam is None:
             fam = fams[parent] = _parent_family(conn, parent)
+        return fam
+
+    def on_credit(ts, account, fam, usd):
         key = (str(ts), account, "row", fam)
         agg[key] = agg.get(key, 0.0) + usd
-        if usd < 0:
-            neg.append(krid)
 
-    _vanilla_walk(rows, full, vtl, window=win, on_credit=on_credit)
+    _vanilla_walk(rows, full, vtl, window=win, on_credit=on_credit, group=family)
     for ts, acct, val in _seed_items(conn, session_id):
         key = (str(ts), acct, "seed", None)
         agg[key] = agg.get(key, 0.0) + val
     for ts, acct, usd, _tok in (_emission_items(conn, session_id) or []):
         key = (str(ts), acct, "emis", None)
         agg[key] = agg.get(key, 0.0) + usd
-    return [k + (v,) for k, v in agg.items()], bool(neg)
+    return [k + (v,) for k, v in agg.items()], any(r[2] < 0 for r in rows)
 
 
 class _TallyView(object):

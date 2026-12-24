@@ -576,20 +576,48 @@ class TestSecondRun(ProjectCase):
         self.install()
         self.assertEqual(tree_hash(self.repo), before)
 
-    def test_upgrade_archives_the_ladder_override(self):
-        # 3.37.0: the key becomes ladder.old with what it held, the other keys stay; a rerun changes nothing
-        rel = self.path(".claude", "pa.json")
+    def test_upgrade_brings_the_archived_ladder_back(self):
+        # 3.37.5: what 3.37.0 archived as ladder.old is ladder again: cleaned, under the tier in use, in force in the same run; one note
+        # for the mod; a rerun changes nothing
+        rel, note = self.path(".claude", "pa.json"), self.path(".run", "mod", "ladder-note.json")
         self.install()
         doc = json.loads(read(rel))
-        write(rel, json.dumps({**doc, "ladder": {"pa-coder": {"effort": "high"}}}, indent=2) + "\n")
+        name = {"pro": "pro", "max5": "max", "max20": "ultra"}[doc["preset"]]
+        self.assertFalse(os.path.exists(note))
+        write(rel, json.dumps({**doc, "ladder.old": {"pa-coder": {"effort": "high"}, "pa-expert@high": {"model": "x"}}}, indent=2) + "\n")
         out = self.install()
-        self.assertIn('ladder: {"pa-coder": {"effort": "high"}} -> "archived as ladder.old"', out)
-        self.assertEqual(json.loads(read(rel)), {**doc, "ladder.old": {"pa-coder": {"effort": "high"}}})
+        want = {name: {"pa-coder": {"effort": "high"}}}
+        self.assertIn('-> {"ladder": {"%s": {"pa-coder": {"effort": "high"}}}}' % name, out)
+        self.assertEqual(json.loads(read(rel)), {**doc, "ladder": want})
+        said = json.loads(read(note))["notes"]
+        self.assertEqual([n["kind"] for n in said], ["back"])
+        self.assertIn("Your own models and efforts are back: pa-coder at high.", said[0]["text"])
+        self.assertIn("Left out of your ladder, because it sets nothing: pa-expert@high.", said[0]["text"])
+        self.assertIn("\neffort: high\n", read(self.path(".claude", "agents", "pa-coder.md")))
+        os.remove(note)
         before = read(rel)
         self.install()
         self.assertEqual(read(rel), before)
-        self.install("--force")                              # a forced rewrite of pa.json keeps the archive
-        self.assertEqual(json.loads(read(rel))["ladder.old"], {"pa-coder": {"effort": "high"}})
+        self.assertFalse(os.path.exists(note))
+        self.install("--force")                              # a forced rewrite of pa.json keeps the setting
+        self.assertEqual(json.loads(read(rel))["ladder"], want)
+
+    def test_an_archive_that_sets_nothing_goes(self):
+        rel = self.path(".claude", "pa.json")
+        self.install()
+        doc = json.loads(read(rel))
+        write(rel, json.dumps({**doc, "ladder.old": {"pa-expert@xhigh": {"effort": "xhigh"}}}, indent=2) + "\n")
+        self.install()
+        self.assertEqual(json.loads(read(rel)), doc)
+
+    def test_a_ladder_written_since_wins_over_the_archive(self):
+        rel = self.path(".claude", "pa.json")
+        self.install()
+        doc = json.loads(read(rel))
+        name = {"pro": "pro", "max5": "max", "max20": "ultra"}[doc["preset"]]
+        write(rel, json.dumps({**doc, "ladder": {"auditor": {"effort": "low"}}, "ladder.old": {"auditor": {"effort": "max"}}}, indent=2) + "\n")
+        self.install()
+        self.assertEqual(json.loads(read(rel)), {**doc, "ladder": {name: {"auditor": {"effort": "low"}}}})
 
     def test_upgrade_swaps_rhythm_for_drive(self):
         # 3.32.1: rhythm with no drive becomes drive autopilot; beside a drive it just goes; a rerun changes nothing

@@ -4,7 +4,8 @@ The installer writes ``.claude/agents/*.md`` only through :func:`render`, so a m
 account never carries rows its plan cannot serve.  ``max20`` is the shipped frontmatter
 byte for byte, except ``pa-planner`` (3.24 T17), whose file carries the safe default (Opus 5.6 at
 high) that every resolver fallback lands on.  3.37.0: experts and coders run at medium at most (Pro's expert
-at low), with no per-task level and no pa.json ``ladder`` override.  Hot path (T3's SessionStart reconcile calls :func:`mismatches`): module-level
+at low), with no per-task level.  3.37.5 (developer 2026-12-24): a project's pa.json ``ladder`` is read again, the one
+place where a developer picks other models and efforts, the retrievers' too.  Hot path (T3's SessionStart reconcile calls :func:`mismatches`): module-level
 imports stay json, os, sys, time.
 
 Public:
@@ -13,12 +14,17 @@ Public:
                                         3.37.0: only ``pa-thinker@deep`` is left
     MANAGED                             the agents the ladder owns; every other agent passes through
                                         (3.24 T3.1: MOD_MANAGED folded in, MOD_AGENTS and ``mod=`` gone)
-    row(agent, preset)                  the agent's row, None when absent or unmanaged;
+    NAMES, TITLES, tier_of(word)        a tier's key in pa.json's ``ladder`` (pro, max, ultra), its name, its preset
+    tidy(raw, preset)                   pa.json's ``ladder`` in its present shape, and what was dropped from it
+    own(raw, preset)                    the ladder of one tier: the ``override`` every function below takes
+    setting(agent, override)            what that ladder sets for the agent
+    managed(agent, override=None)       whether the ladder gives the agent a row
+    row(agent, preset, override=None)   the agent's row, None when absent or unmanaged;
                                         ``agent`` may be ``<type>@<level>`` (managed when its type is)
-    render(agent, pkg_text, preset)
+    render(agent, pkg_text, preset, override=None)
                                         the packaged text with its frontmatter ``model:``/``effort:``
                                         lines rewritten; None = absent at this tier
-    mismatches(agents_dir, preset)
+    mismatches(agents_dir, preset, override=None)
                                         managed agents whose installed copy differs from the row
 """
 
@@ -32,6 +38,10 @@ import time     # noqa: F401
 # 3.25 T6a: one agent per role (pa-expert, pa-coder, pa-thinker); was ("expert-fable", "auditor",
 # "memory-curator", "deep-thinker", "pa-planner") (3.24 T17: + pa-planner)
 MANAGED = ("pa-expert", "pa-coder", "pa-thinker", "auditor", "memory-curator", "pa-planner")
+# 3.37.5: the retrievers run as their files say; a project's ``ladder`` may give one a row, which the mod uses when it
+# starts one (its file is not rewritten)
+RETRIEVERS = ("retriever-code", "retriever-digest", "retriever-web")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _JUDGES = ("auditor",)  # was ("auditor", "memory-curator"); before 3.24, + "critic", "review"
 # 3.24 T17e: the memory curator runs Opus 5.5 at medium on every tier (developer 2026-10-12: "curator is
 # opus55medium for all tiers"); it left the judges' Fable row
@@ -81,15 +91,100 @@ PRESETS = {
 }
 
 
-def row(agent, preset):
+_RETRIEVER_ROW = _r("claude-haiku-5-5[1m]", "medium")     # as their files say (tests/test_ladder.py holds them equal)
+
+
+# 3.37.5 (developer 2026-12-24): a project keeps one ladder per Claude subscription tier, so what was chosen on Pro is never
+# used on Max, and is there again on the way back: ``"ladder": {"pro": {agent: {model?, effort?}}, "max": {...}}``
+NAMES = {"pro": "pro", "max5": "max", "max20": "ultra"}
+TITLES = {"pro": "Pro", "max5": "Max", "max20": "Ultra"}
+SLOTS = MANAGED + RETRIEVERS + ("pa-thinker@deep",)       # what a ladder can set; ``pa-expert@high`` and its kind serve nobody
+
+
+def tier_of(word):
+    """The preset a tier's name means (``max``, ``Ultra``, ``max20``, ``Max 5x``), or None."""
+    import re
+    w = re.sub(r"[^a-z0-9]", "", str(word or "").lower())
+    return {"pro": "pro", "max": "max5", "max5": "max5", "max5x": "max5", "ultra": "max20", "max20": "max20",
+            "max20x": "max20"}.get(w)
+
+
+def tidy(raw, preset):
+    """``(ladder, dropped)``: pa.json's ``ladder`` as ``{tier name: {agent: {model?, effort?}}}`` with only what sets
+    something.  An entry with no tier (the shape before 3.37.5) is filed under ``preset``'s; one that sets nothing
+    (no such agent, ``pa-expert@high``, a misspelled effort) is dropped and named."""
+    out, dropped = {}, []
+    raw = raw if isinstance(raw, dict) else {}
+    tiers = [(tier_of(k), v) for k, v in raw.items() if tier_of(k)]
+    loose = {k: v for k, v in raw.items() if not tier_of(k)}
+    for tier, entries in tiers + ([(preset, loose)] if loose else []):
+        for agent, val in (entries.items() if isinstance(entries, dict) else ()):
+            good = setting(agent, {agent: val}) if agent in SLOTS else {}
+            if not good:
+                dropped.append(agent)
+                continue
+            dropped.extend("%s %s" % (agent, k) for k in val if k not in good)
+            if tier in NAMES:
+                out.setdefault(NAMES[tier], {}).setdefault(agent, good)
+    return {n: out[n] for n in NAMES.values() if n in out}, dropped
+
+
+def own(raw, preset):
+    """The project's ladder for ``preset``'s tier, ``{agent: {model?, effort?}}``; empty when that tier has none."""
+    return tidy(raw, preset)[0].get(NAMES.get(preset), {})
+
+
+def model_name(model):
+    """A model id as the developer reads it: ``claude-fable-5-2[1m]`` is ``Fable 5.2``; anything else as given."""
+    import re
+    m = re.match(r"^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(?:\[[^\]]*\])?$", str(model or "").strip())
+    return "%s %s%s" % (m.group(1).capitalize(), m.group(2), "." + m.group(3) if m.group(3) else "") if m else str(model or "").strip()
+
+
+def describe(entries):
+    """``pa-planner on Fable 5.2 at xhigh, auditor on Opus 5.5`` for one tier's ladder."""
+    return ", ".join(agent + (" on " + model_name(v["model"]) if v.get("model") else "") + (" at " + v["effort"] if v.get("effort") else "")
+                     for agent, v in entries.items())
+
+
+def setting(agent, override):
+    """The ``{"model"?, "effort"?}`` that ``override``, one tier's ladder (:func:`own`), sets for ``agent``: a model is
+    any name, an effort one of EFFORTS; anything else sets nothing."""
+    own = override.get(agent) if isinstance(override, dict) else None
+    out = {}
+    if isinstance(own, dict):
+        model, effort = own.get("model"), own.get("effort")
+        if isinstance(model, str) and model.strip():
+            out["model"] = model.strip()
+        if isinstance(effort, str) and effort.strip().lower() in EFFORTS:
+            out["effort"] = effort.strip().lower()
+    return out
+
+
+def managed(agent, override=None):
+    """Whether ``agent`` (a type or ``<type>@<level>``) has rows: a MANAGED type, or a retriever ``override`` (one tier's
+    ladder) sets."""
+    kind = agent.split("@", 1)[0]
+    return kind in MANAGED or (kind in RETRIEVERS and bool(setting(kind, override)))
+
+
+def row(agent, preset, override=None):
     """``{"model", "effort"}`` for ``agent`` at ``preset``; None when absent or not managed.
 
     3.25 T6a: ``agent`` may be a variant ``<type>@<level>``, managed when ``<type>`` is; a variant the
-    table lacks is None. 3.37.0: the pa.json ``ladder`` override left (developer 2026-12-22)."""
-    if agent.split("@", 1)[0] not in MANAGED:
+    table lacks is None unless ``override`` names it (then on top of the type's row).  ``override`` (3.10.6 to
+    3.36, again since 3.37.5) is the project's own choice on top of the preset's row, or of Ultra's where the
+    preset has none (naming the agent installs it)."""
+    if not managed(agent, override):
         return None
-    base = PRESETS.get(preset, PRESETS["max5"]).get(agent)
-    return dict(base) if base else None
+    kind = agent.split("@", 1)[0]
+    base = _RETRIEVER_ROW if kind in RETRIEVERS else PRESETS.get(preset, PRESETS["max5"]).get(agent)
+    own = setting(agent, override)
+    if not own:
+        return dict(base) if base else None
+    out = dict(base or PRESETS["max20"].get(agent) or row(kind, preset, override) or {})
+    out.update(own)
+    return out if out.get("model") and out.get("effort") else None
 
 
 def _front(lines):
@@ -102,12 +197,12 @@ def _front(lines):
     return None
 
 
-def render(agent, pkg_text, preset):
+def render(agent, pkg_text, preset, override=None):
     """``pkg_text`` with only the frontmatter ``model:``/``effort:`` lines set from the row;
     unmanaged agents unchanged; None = the agent is absent at this tier."""
     if agent not in MANAGED:
         return pkg_text
-    r = row(agent, preset)
+    r = row(agent, preset, override)
     if r is None:
         return None
     lines = pkg_text.splitlines(True)
@@ -138,12 +233,12 @@ def _installed(path):
     return out
 
 
-def mismatches(agents_dir, preset):
+def mismatches(agents_dir, preset, override=None):
     """Managed agents whose installed ``model``/``effort`` differ from the row, or that are
     present at a tier where they are absent, or absent where they are present."""
     out = []
     for agent in MANAGED:
-        want = row(agent, preset)
+        want = row(agent, preset, override)
         have = _installed(os.path.join(agents_dir, agent + ".md"))
         if (want is None) != (have is None) or (want is not None and have != want):
             out.append(agent)

@@ -697,18 +697,18 @@ def role_from_agent_type(agent_type, cfg=None):
     return "other"
 
 
-_LADDER_TIER = None     # the tier for this process (3.10.6 T3; 3.37.0: no override beside it); tests set it
+_LADDER_TIER = None     # (tier, the project's own ladder for it) for this process (3.10.6 T3; 3.37.5); tests set it
 
 
-def _set_ladder_tier(tier):
+def _set_ladder_tier(tier, override=None):
     """Force the process's ladder tier (tests); ``tier=None`` resets to resolve on next use."""
     global _LADDER_TIER
-    _LADDER_TIER = tier or None
+    _LADDER_TIER = (tier, override) if tier else None
 
 
 def _ladder_tier():
-    """The cached auth email's db row via ``accounts.tier_for``, with the project's raw pa.json as the
-    tier fallback; computed once per process."""
+    """``(tier, override)``: the cached auth email's db row via ``accounts.tier_for``, with the project's raw
+    pa.json as the tier fallback, and that pa.json's ladder for the tier; computed once per process."""
     global _LADDER_TIER
     if _LADDER_TIER is not None:
         return _LADDER_TIER
@@ -738,7 +738,8 @@ def _ladder_tier():
                 conn.close()
             except Exception:
                 pass
-    _LADDER_TIER = tier
+    from .install import ladder
+    _LADDER_TIER = (tier, ladder.own(pa.get("ladder"), tier))
     return _LADDER_TIER
 
 
@@ -764,10 +765,11 @@ def pinned_model_for(agent_name, cfg=None, tagged=False):
                 found, model = True, val
                 break
     from .install import ladder
-    if low in ladder.MANAGED:
+    tier, own = _ladder_tier() if low in ladder.MANAGED + ladder.RETRIEVERS else (None, None)
+    if ladder.managed(low, own):
         default = next((v for k, v in DEFAULTS["pinned_models"].items() if k.lower() == low), None)
         if not found or model == default:
-            row = ladder.row(low, _ladder_tier())
+            row = ladder.row(low, tier, own)
             if row and row.get("model"):
                 return _tag(str(row["model"]), tagged)
     return _tag(model, tagged) if found else None

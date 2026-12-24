@@ -39,6 +39,7 @@ import time
 from .. import __version__ as PA_VERSION
 from .. import fsutil
 from .. import paths
+from .. import tiers
 from . import ask, is_tty, note, same_bytes, step
 from . import detect as detect_mod
 from . import settings_merge as sm
@@ -367,9 +368,7 @@ def _preset(env):
             except Exception:
                 pass
         try:
-            from .. import usage_api
-            cred = usage_api.read_credentials(accounts.config_dir())
-            tier = accounts.tier_from(cred.get("subscription_type"), cred.get("rate_limit_tier"))
+            tier = accounts.login_tier()
             if tier in ladder.PRESETS:
                 return tier
         except Exception:
@@ -435,7 +434,7 @@ def copy_agents(env, up):
             continue
         rel = ".claude/agents/" + name
         with open(src, "r", encoding="utf-8", newline="") as fh:
-            text = ladder.render(name[:-3], fh.read(), env.ladder_preset)
+            text = ladder.render(name[:-3], fh.read(), env.ladder_preset, env.ladder_override)
         if text is None:
             _absent_agent(env, up, rel)
             continue
@@ -873,12 +872,20 @@ def pa_json_mod(env):
             new = _put_json_key(new, "drive", "autopilot")
         changed.append(("rhythm", existing["rhythm"], None))
         new = _drop_json_key(new, "rhythm")
-    # 3.37.0 (developer 2026-12-22): the ``ladder`` override is archived as ``ladder.old``, which nothing reads: experts and
-    # coders run at medium at most; kept should a later version bring it back
-    if "ladder" in existing:
-        changed.append(("ladder", existing["ladder"], "archived as ladder.old"))
-        data = json.loads(new)
-        new = json.dumps({LADDER_OLD if k == "ladder" else k: v for k, v in data.items() if k != LADDER_OLD}, indent=2) + "\n"
+    # 3.37.5 (developer 2026-12-24): once per project: what 3.37.0 archived as ``ladder.old`` is the project's ``ladder``
+    # again, cleaned of what sets nothing (``pa-expert@high``) and filed under the Claude subscription tier in use; a
+    # ``ladder`` written since wins and is filed the same way. The mod shows one line (pa/tiers.py NOTE)
+    was = "ladder" if "ladder" in existing else LADDER_OLD if LADDER_OLD in existing else None
+    if was:
+        tier = _preset(env)
+        ladders, dropped = ladder.tidy(existing[was], tier)
+        if was == LADDER_OLD or ladders != existing[was]:
+            changed.append((was, existing[was], {"ladder": ladders}))
+            data = {k: v for k, v in json.loads(new).items() if k not in ("ladder", LADDER_OLD)}
+            if ladders:
+                data["ladder"] = ladders
+            new = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+            _note_ladder(env, tiers.filed_text(ladders, dropped, tier, back=was == LADDER_OLD))
     # 3.36: the update source is PA3's constant (pa.release); pa.json's ``install.source`` goes
     inst = existing.get("install")
     if isinstance(inst, dict) and "source" in inst:
@@ -939,7 +946,17 @@ def _pa_json_version(env):
         env.man.updated.append(rel)
 
 
-LADDER_OLD = "ladder.old"     # 3.37.0: pa.json's archived ``ladder`` override; nothing reads it
+LADDER_OLD = "ladder.old"     # 3.37.0 archived pa.json's ``ladder`` under it; 3.37.5 brings it back
+
+
+def _note_ladder(env, text):
+    """3.37.5: the one line the mod shows after the update. Never fails an install."""
+    if env.dry_run or not text:
+        return
+    try:
+        tiers.add_note(env.path("."), "back", text)
+    except Exception:
+        pass
 
 
 def pa_json_text(env):
@@ -962,9 +979,9 @@ def pa_json_text(env):
         tier = "max5"
     text = re.sub(r'("tier"\s*:\s*)"[^"]*"',
                   lambda m: m.group(1) + json.dumps(tier), text, count=1)
-    # 3.10.6 T3: the reconciled ``preset`` survives a forced rewrite (place keeps a differing pa.json
-    # unless --force); 3.3 T6: and the project's ``external`` block; 3.37.0: and the archived ``ladder.old``
-    for key in (LADDER_OLD, "preset", "external"):
+    # 3.10.6 T3: the reconciled ``preset`` and the developer's ``ladder`` survive a forced rewrite (place keeps a
+    # differing pa.json unless --force); 3.3 T6: and the project's ``external`` block
+    for key in ("ladder", "preset", "external"):
         if key in existing and ('"%s"' % key) not in text:
             text = re.sub(r'("tier"\s*:\s*"[^"]*")',
                           lambda m, k=key: m.group(1) + ',\n  "%s": %s' % (k, json.dumps(existing[k])),
@@ -1190,6 +1207,7 @@ def copy_files(env):
     up = managed.Refresh(env)               # the prior record, loaded once (T8)
     up.rules = rules                        # past skill versions are filled with it (T15)
     env.ladder_preset = _preset(env)        # the model ladder, resolved once (3.10.6 T2)
+    env.ladder_override = ladder.own(_raw_pa_json(env).get("ladder"), env.ladder_preset)
     _pa_json_preset(env)                    # 3.24 T12e: pa.json agrees with the rendered agents
 
     pairs = copy_agents(env, up)

@@ -1,6 +1,6 @@
 # Installing Project Architect 3.0
 
-Project Architect 3.0, version 3.37.4: PA 3.3 (the version is the phase that published it).
+Project Architect 3.0, version 3.37.5: PA 3.3 (the version is the phase that published it).
 
 PA 3.2 is one session: you open a bare `claude` and talk with Claude, your partner. When you
 approve a plan, the mod (a Claude Code plugin the installer sets up) runs its tasks inside that
@@ -82,7 +82,7 @@ one; a re-run links any that appeared since and leaves existing links as they ar
 **Remote Control** push toggles on in `/config` if you want questions on your phone) and the next step: open a
 repository in Claude Code, or double-click `setup-project.cmd`.
 
-Your plan's renewal day is never guessed. The first session with an account whose day PA3
+Your subscription's renewal day is never guessed. The first session with an account whose day PA3
 does not know shows one line: read the renewal date in the Claude app under Settings >
 Billing, then set it with `python ~/.claude/pa3/pa_ledger.py accounts renewal <email> <day>`
 (the line carries the exact command; inside Claude Code prefix it with `!`). Until then the
@@ -143,7 +143,7 @@ It asks for one line describing the project (or pass `--tagline`; the default is
 `**Project:**` line of your `PROJECT_CONTEXT.md` when there is one), and for confirmation
 (skipped by `--yes`, by `--dry-run`, and when stdin is not a terminal). At a terminal it also
 asks the card's short interview: your name, experience, domain, autonomy posture and notification
-channel for `HOW_WE_WORK.md`, and your plan tier (max20, max5 or pro; default max5).
+channel for `HOW_WE_WORK.md`, and your subscription tier (max20, max5 or pro; default max5).
 
 Useful switches: `--dry-run` · `--yes` · `--name NAME` · `--tagline TEXT` · `--python EXE` ·
 `--no-commit` · `--force` (overwrite project-edited copies of the packaged files).
@@ -193,13 +193,15 @@ Restart Claude Code after it (`/exit`, then `claude`).
 
 ### Account tiers: the three presets
 
-PA3 reads your plan from the Claude Code login (`rateLimitTier` and `subscriptionType` in the
-credentials file the usage poller already opens) and stamps it on your account in the ledger at
+PA3 reads your subscription tier from the Claude Code login (`rateLimitTier` and `subscriptionType` in the
+credentials file the usage poller already opens; on a Mac, where the login is in the Keychain, the account entry of
+`.claude.json`) and stamps it on your account in the ledger at
 session start: Ultra (called Max 20x until 2026-10-30) → `max20`, Max (Max 5x) → `max5`, Pro → `pro`; anything else (team, enterprise, an
 unknown value) → the install interview's answer, `.claude/pa.json` `tier`, default `max5`. The tier
 picks a preset for six agents and Claude's starting model (Opus 5.6 at medium; Sonnet 5.6 at medium on Pro);
 every other agent is the same on every tier (the retrievers run Haiku 5.5 at medium).
-Experts and coders run at medium at most, and no task can ask for more ([why](https://github.com/Druthulu/ProjectArchitect/wiki/Effort)).
+Experts and coders run at medium at most unless you set otherwise (below), and no task can ask for more
+([why](https://github.com/Druthulu/ProjectArchitect/wiki/Effort)).
 The deep row is the thinker spawned with `[effort deep]`.
 
 | row | max20 (Ultra) | max5 (Max) | pro |
@@ -215,13 +217,23 @@ The deep row is the thinker spawned with `[effort deep]`.
 - **Managed lines.** The `model:` and `effort:` lines of these six agents are written by PA3 (install,
   update and every session start re-render them from the package file plus the preset); do not
   hand-edit them, the next session start puts the preset back.
-- **No override.** The `ladder` key of `.claude/pa.json` is no longer read (3.37.0): an update renames it `ladder.old` and
-  keeps what it held.
+- **Your own models and efforts: the ladder.** `.claude/pa.json` `ladder` holds one ladder per subscription tier, and only the
+  one of the tier you are on counts: `"ladder": {"pro": {"pa-coder": {"model": "claude-opus-5-6[1m]"}}, "max": {"pa-planner":
+  {"model": "claude-fable-5-2[1m]", "effort": "xhigh"}}}`. `/ladder` shows it, Claude changes it when you ask, and
+  `pa_ledger.py ladder show|set|clear` does the same by hand. It can set the six agents, the three retrievers and
+  `pa-thinker@deep` (the deep row): a model, an effort (`low`, `medium`, `high`, `xhigh`, `max`) or both. It wins over the preset,
+  survives updates and counts from the next agent on; an agent at work keeps what it started with. PA3 recommends a 5.6
+  model at medium for experts and coders and says so once for each new one that runs on something else.
+- **Another subscription tier** is seen at the start of a session and of every agent. Claude says so once, the ladder of that tier
+  counts from then on, and the others are kept. Without a ladder for it every agent runs on the preset, and the statusline says so in
+  yellow for a day, or until you set one or run `pa_ledger.py ladder keep`.
+- **From before 3.37.5.** 3.37.0 to 3.37.4 didn't read the ladder and kept it as `ladder.old`. The update puts it back once, under
+  the tier you are on, and leaves out what sets nothing, such as `pa-expert@high`; one line says what came back.
 - **A plan from before 3.37.0** may still name effort levels. Nothing starts until the planner has taken them out, right
   after the update: `plan_edit.py drop-effort` installs its copy only when nothing else in the plan changed.
-- **A stale tier.** After an upgrade or a downgrade of your plan, log out and back in to Claude Code
+- **A stale tier.** After an upgrade or a downgrade of your subscription, log out and back in to Claude Code
   (`/logout`, `/login`) so the credentials carry the new tier; the next session start re-stamps it.
-- **Setting the tier by hand.** `python ~/.claude/pa3/pa_ledger.py accounts tier <email> max20|max5|pro`
+- **Setting the tier by hand.** `python ~/.claude/pa3/pa_ledger.py accounts tier <email> ultra|max|pro`
   overrides the detected tier for that account (a later re-login never overwrites it);
   `accounts tier <email> clear` returns to detection. `accounts` lists each account's tier.
 - **Two tiers, one repository.** The tier belongs to the login, not the repository: two accounts or
@@ -231,7 +243,7 @@ The deep row is the thinker spawned with `[effort deep]`.
 ### External coders (optional)
 
 A task's coding can run on DeepSeek or GLM through OpenRouter instead of the coder's Claude row; the
-experts, the retrievers and Claude stay on your plan
+experts, the retrievers and Claude stay on your subscription
 ([External coders](https://github.com/Druthulu/ProjectArchitect/wiki/External-coders)). Once per
 machine, and again inside WSL for a project that runs there:
 

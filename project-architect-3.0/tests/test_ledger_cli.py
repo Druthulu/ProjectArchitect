@@ -570,6 +570,16 @@ class DoctorModTest(unittest.TestCase):
         row = self._rows(ledger_cli._doctor_project_mod, proj)[5]
         self.assertTrue(row.startswith("WARN") and "auditor got claude-opus-5-5[1m]/high" in row, row)
         self.assertNotIn("pa-planner got", row)
+        # 3.37.5: the project's own ladder is named, an entry that sets nothing warned about, a retriever's row held to it
+        self._write("proj/.claude/pa.json", json.dumps({"mod": "on", "preset": "max5", "ladder": {"ultra": {
+            "auditor": {"model": "claude-opus-5-5[1m]", "effort": "high"}, "retriever-web": {"model": "claude-sonnet-5-6"},
+            "pa-claude": {"model": "x"}, "pa-coder": {"effort": "huge"}}, "pro": {"pa-coder": {"model": "claude-opus-5-6[1m]"}}}}))
+        rows = self._rows(ledger_cli._doctor_project_mod, proj)
+        own = [r for r in rows if "its own ladder" in r or "ladder entries" in r]
+        self.assertIn("for Pro (kept): pa-coder on Opus 5.6", own[0])
+        self.assertIn("for Ultra (in use): auditor on Opus 5.5 at high, retriever-web on Sonnet 5.6", own[1])
+        self.assertTrue(own[2].startswith("WARN") and "set nothing: pa-claude, pa-coder (an agent of" in own[2], own)
+        self.assertTrue([r for r in rows if "managed spawns match" in r], rows)      # the auditor's spawn above is its row now
         self._write("proj/.claude/pa.json", json.dumps({"preset": "max5"}))
         self._write("proj/.claude/agents/critic.md", "x\n")
         self._write("proj/.claude/commands/proceed.md", "x\n")
@@ -776,8 +786,14 @@ class AccountsTierTest(unittest.TestCase):
         self.assertEqual(rc, 0, errs)
         self.assertEqual(self._tier(), (None, None))
 
+    def test_by_its_name(self):
+        """3.37.5: a tier by the name the developer knows it by."""
+        for word, tier in (("ultra", "max20"), ("Max", "max5"), ("pro", "pro")):
+            self.assertEqual(run_cli("accounts", "tier", ACCT_A, word)[0], 0)
+            self.assertEqual(self._tier(), (tier, "override"))
+
     def test_bad_value(self):
-        rc, _text, _errs = run_cli("accounts", "tier", ACCT_A, "max")
+        rc, _text, _errs = run_cli("accounts", "tier", ACCT_A, "team")
         self.assertEqual(rc, 2)
         self.assertEqual(self._tier(), ("max5", "credentials"))
 
