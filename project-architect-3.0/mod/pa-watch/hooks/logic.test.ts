@@ -110,6 +110,7 @@ describe('tools', () => {
     expect(validateInput('release', { hold: 'question', note: 'go' })).toBe(null)
     expect(validateInput('release', { hold: 'nap' })).toBe('hold must be talk, review, question, close, stopped, generation, session, update, skip-update or batch')
     expect(validateInput('release', { hold: 'skip-update' })).toBeNull() // 3.32.5
+    expect(validateInput('release', { hold: 'window' })).toContain('it ends by itself at the reset') // 3.38.0 (GitHub #33)
     expect(validateInput('release', { hold: 'batch', tasks: ['T1', 'T2'] })).toBe(null) // 3.32 B8
     expect(validateInput('release', { hold: 'batch' })).toBe('tasks must be a non-empty list of task ids')
     expect(validateInput('release', { hold: 'batch', tasks: [] })).toBe('tasks must be a non-empty list of task ids')
@@ -143,6 +144,9 @@ describe('tools', () => {
       'a message follows only if it is refused or changes the outcome — release a hold left too if the work should go on, else end your turn now')
     expect(queuedReply('release', '5-5-release', [])).toBe('queued release 5-5-release; no hold is left after it; ' +
       'a message follows only if it is refused or changes the outcome — end your turn now')
+    // 3.38.0 (GitHub #33): `window` is no hold to release
+    expect(queuedReply('release', '5-6-release', ['window'])).toBe("queued release 5-6-release; the work still waits for the usage limit's reset and then goes on by itself — end your turn now")
+    expect(queuedReply('release', '5-7-release', ['window', 'talk'])).toContain('holds left beside it: talk')
     expect(holdsLeft('{"holds":["question","talk"]}', 'question')).toEqual(['talk'])
     expect(holdsLeft('{"holds":["talk"]}', 'session')).toEqual(['talk'])
     expect(holdsLeft('{}', 'talk')).toEqual([])

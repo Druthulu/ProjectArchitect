@@ -28,7 +28,6 @@ FIELDS = ("generation", "phase", "phase_name", "task", "task_title",
           "started", "waiting", "note", "router_session", "updated",
           "resets_at", "resume_at", "resume_cron")
 PAUSE_FIELDS = ("resets_at", "resume_at", "resume_cron")
-WINDOW_GATE_PCT = 90          # five-hour window % at which the router pauses before a new task
 
 
 def find_root(start=None):
@@ -208,91 +207,37 @@ def cmd_wait(a, root):
     return 0
 
 
-def _ledger_dir():  # mirrors pa/paths.py home() + usage-ledger; no pa/ import (stdlib only)
-    env = os.environ.get("PA_LEDGER_DIR")
-    if env:
-        return env
-    h = os.environ.get("USERPROFILE") if os.name == "nt" else None
-    return os.path.join(os.path.abspath(h or os.path.expanduser("~")), ".claude", "usage-ledger")
-
-
-def _read_json(path):
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
-    except Exception:
-        return None
-
-
-def _epoch(value):  # number, numeric string or ISO-8601 -> epoch seconds, else None
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    text = str(value).strip()
-    try:
-        return float(text)
-    except ValueError:
-        pass
+def _epoch(value):  # ISO-8601 -> epoch seconds, else None
+    text = str(value or "").strip()
     try:
         dt = datetime.datetime.fromisoformat(text[:-1] + "+00:00" if text[-1:] in "Zz" else text)
     except ValueError:
         return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=datetime.timezone.utc)
-    return dt.timestamp()
-
-
-def _five_hour(t):  # -> (pct, resets_at epoch) when the usage-API cache is fresh and live, else None
-    d = _ledger_dir()
-    cache = _read_json(os.path.join(d, "usage_api.json"))
-    if not isinstance(cache, dict):
-        return None
-    poll = ((_read_json(os.path.join(d, "config.json")) or {}).get("usage_api") or {}).get("poll_min")
-    poll = poll if isinstance(poll, (int, float)) and not isinstance(poll, bool) else 15
-    ts = _epoch(cache.get("ts"))
-    if ts is None or not (0 <= t - ts <= 2 * 60 * poll):     # pa/statusline.py freshness rule
-        return None
-    win = (cache.get("windows") or {}).get("five_hour") if isinstance(cache.get("windows"), dict) else None
-    if not isinstance(win, dict):
-        return None
-    pct, resets = win.get("pct"), _epoch(win.get("resets_at"))
-    if not isinstance(pct, (int, float)) or isinstance(pct, bool) or resets is None or resets <= t:
-        return None
-    return float(pct), resets
+    return (dt if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)).timestamp()
 
 
 def cmd_window_gate(a, root):
-    """Exit 0 = go; exit 3 = pause until the five-hour window resets (router schedules `continue`)."""
-    t = time.time()
-    got = _five_hour(t)
-    if got is None or got[0] < WINDOW_GATE_PCT:
-        data = load(root)
-        if data.get("kind") == "paused":
-            data["kind"] = None
-            for k in PAUSE_FIELDS:
-                data[k] = None
-            save(root, data)
-        sys.stdout.write("go: five-hour window at %d%%\n" % int(round(got[0])) if got
-                         else "go: no fresh usage data\n")
-        return 0
-    pct, resets = got
-    reset = datetime.datetime.fromtimestamp(resets).astimezone()
-    base = reset.replace(second=0, microsecond=0)
-    resume = base + datetime.timedelta(minutes=2)
-    if resume.minute in (0, 30):
-        resume = base + datetime.timedelta(minutes=3)
-    cron = "%d %d %d %d *" % (resume.minute, resume.hour, resume.day, resume.month)
-    iso = lambda dt: dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """``--until <ISO>``: record the mod's pause at a usage limit, so the statusline shows ``paused until``.
+
+    3.38.0: the mod decides (loop.ts limitHit: the live readings and the project's buffer); this was the check at 90% of the
+    five-hour window.  Without ``--until`` (a mod from before 3.38.0, until it reloads) it clears a pause and says go."""
     data = load(root)
-    data["kind"] = "paused"
-    data["resets_at"] = iso(reset)
-    data["resume_at"] = iso(resume)
-    data["resume_cron"] = cron
+    until = _epoch(a.until) if a.until else None
+    if a.until and until is None:
+        sys.stderr.write("window-gate: --until needs an ISO time\n")
+        return 2
+    if until is None and data.get("kind") != "paused":
+        sys.stdout.write("go\n")
+        return 0
+    data["kind"] = "paused" if until is not None else None
+    data["resume_at"] = None if until is None else datetime.datetime.fromtimestamp(
+        until, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for k in PAUSE_FIELDS:
+        if k != "resume_at":
+            data[k] = None
     save(root, data)
-    sys.stdout.write("paused: five-hour window at %d%% until %s; resume scheduled %s; cron: %s\n"
-                     % (int(round(pct)), reset.strftime("%H:%M"), resume.strftime("%H:%M"), cron))
-    return 3
+    sys.stdout.write("go\n" if until is None else "paused until %s\n" % data["resume_at"])
+    return 0
 
 
 def _archive(root, src, prefix):
@@ -659,8 +604,8 @@ def build_parser():
     sub.add_parser("show", help="print the current status.json")
     s = sub.add_parser("agent-alive", help="print alive/stale/unknown for a run_id")
     s.add_argument("run_id", help="the agent run id to check")
-    sub.add_parser("window-gate", help="exit 0 go / exit 3 pause: five-hour window >= %d%%%%"
-                   % WINDOW_GATE_PCT)
+    wg = sub.add_parser("window-gate", help="record a pause at a usage limit (--until), or clear it")
+    wg.add_argument("--until", help="when the work goes on, ISO")
     return p
 
 

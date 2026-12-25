@@ -1114,6 +1114,28 @@ describe('router journal, rotation, warming, toast', () => {
     expect(n.runs.filter(r => r.includes('prices')).length).toBe(1)
   })
 
+  // 3.38.0 (GitHub #33): at a used-up limit a request is billed to usage credits or refused, and the cache lives 5 minutes.
+  for (const [credits, idle, want] of [[true, 4.2, '5m'], [true, 56, ''], [false, 4.2, ''], [false, 56, '']] as [boolean, number, string][]) {
+    test(`at a used-up limit, credits ${credits ? 'on' : 'off'}, Claude idle ${String(idle)} min: ${want === '' ? 'no ping' : `a ping by the ${want} rule`}`, async ($, on) => {
+      const clock = mock.clock(on, { now: OCT })
+      world(on, {
+        [`${ROOT}/.claude/pa.json`]: JSON.stringify({ ...JSON.parse(PY) as object, anthropic_usage_credits: credits }),
+        [`${BASE}/S1/state.json`]: prior({ agentId: 'P1', model: 'claude-opus-5-5', ctx: 50_000, lastTurnAt: OCT - idle * 60_000 }),
+      }, { USERPROFILE: 'H' })
+      on('session.usage', async () => ({ value: { startedAt: 0, context: {}, rateLimits: [{ kind: 'seven_day', percentUsed: 100, resetsAt: new Date(OCT + 9e6).toISOString() }] } as never }))
+      const n = net(on)
+      n.list = [{ id: 'P1', status: 'idle' }]
+      n.run = argv => (argv.includes('prices') ? { exitCode: 0, stdout: PRICES, stderr: '' } : { exitCode: 0, stdout: '{}', stderr: '' })
+      await $.session.start(ISTART)
+      await clock.advance(30_000)
+      expect(n.sends.length).toBe(want === '' ? 0 : 1)
+      if (want !== '') {
+        const ev = libRuns(n).find(r => r.includes('warm_ping')) ?? []
+        expect((JSON.parse(ev[ev.length - 1] ?? '{}') as { ttl?: string }).ttl).toBe(want)
+      }
+    })
+  }
+
   test('3.28.1 T12: a partner listed waiting on its own background work after its turn ended is pinged (TerrainDiffusion a3dff244)', async ($, on) => {
     const clock = mock.clock(on, { now: OCT })
     world(on, {

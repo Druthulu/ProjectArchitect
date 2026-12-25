@@ -286,6 +286,24 @@ class RootWindowsTest(unittest.TestCase):
         with open(src, "rb") as a, open(dst, "rb") as b:
             self.assertEqual(a.read(), b.read())
 
+    def test_the_wiki_comes_along_and_a_dropped_page_goes(self):
+        """3.38.0: the pages beside the package in the release; Claude answers from them."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = os.path.join(tmp, "project-architect-3.0")
+            os.makedirs(os.path.join(pkg, "pa"))
+            self.assertEqual([r for r, _s in install.package_files(pkg) if r.startswith("wiki/")], [])
+            os.makedirs(os.path.join(tmp, "wiki"))
+            for name in ("Ladder.md", "_Sidebar.md", "notes.txt"):
+                with open(os.path.join(tmp, "wiki", name), "w") as fh:
+                    fh.write(name)
+            shipped = [r for r, _s in install.package_files(pkg) if r.startswith("wiki/")]
+            self.assertEqual(shipped, ["wiki/Ladder.md", "wiki/_Sidebar.md"])
+            old = os.path.join(tmp, "pa3", "wiki")
+            os.makedirs(old)
+            for name in ("Ladder.md", "Gone.md"):
+                open(os.path.join(old, name), "w").close()
+            self.assertEqual(install._mod_stale(os.path.join(tmp, "pa3"), set(shipped)), ["wiki/Gone.md"])
+
     def test_installed_files_are_byte_identical(self):
         for rel, src in install.package_files(PKG):
             if rel == install.BUILD_REL:                        # 3.30.2: stamped with this copy's release (RootModTest)
@@ -300,11 +318,11 @@ class RootWindowsTest(unittest.TestCase):
             text = fh.read()
         from pa import __version__
         self.assertIn("version: %s" % __version__, text)
-        self.assertEqual(text.splitlines()[0], "version: 3.37.5")  # I11
+        self.assertEqual(text.splitlines()[0], "version: 3.38.1")  # I11
         self.assertRegex(text, r"git: [0-9a-f]{6,40}")
 
     def test_version_parse_forms_and_fallback(self):
-        """I11: ``pa.__version__`` reads a bare or ``version:`` first line, else ``3.37.5``."""
+        """I11: ``pa.__version__`` reads a bare or ``version:`` first line, else ``3.38.1``."""
         import pa
         self.assertEqual(pa.parse_version("3.11\n"), "3.11")
         self.assertEqual(pa.parse_version("version: 3.12\ngit: abc\n"), "3.12")
@@ -327,8 +345,8 @@ class RootWindowsTest(unittest.TestCase):
                                   text=True, check=True).stdout.strip()
         self.assertEqual(ver("3.12\n"), "3.12")
         self.assertEqual(ver("version: 3.15.3\ngit: abc\n"), "3.15.3")
-        self.assertEqual(ver(None), "3.37.5")
-        self.assertEqual(ver("garbage: x\n"), "3.37.5")
+        self.assertEqual(ver(None), "3.38.1")
+        self.assertEqual(ver("garbage: x\n"), "3.38.1")
 
     def test_ledger_has_every_table(self):
         conn = db.connect(os.path.join(self.ledger, "ledger.sqlite"), create=False)

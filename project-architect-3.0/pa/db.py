@@ -605,8 +605,12 @@ def upsert_agent_run(conn, row):
 
 
 def upsert_turn(conn, row):
-    """turns: INSERT OR REPLACE on ``msg_id`` -- keep-LAST semantics."""
-    return upsert(conn, "turns", row, mode="replace")
+    """turns: INSERT OR REPLACE on ``msg_id`` -- keep-LAST semantics.
+
+    3.38.1: the one place every turn is written, so a request usage credits paid for is booked under ``credits:<login>``
+    here (``limits.paid_account``), and again when its transcript is read again."""
+    from . import limits
+    return upsert(conn, "turns", dict(row, account=limits.paid_account(conn, row)), mode="replace")
 
 
 def upsert_turns(conn, rows):
@@ -722,6 +726,7 @@ def turn_row_from_request(req, run_id=None, session_id=None, account=None,
         "ttl_assumed": parts["ttl"],
         "kind": kind,
         "output_est": 1 if req.get("output_est") else 0,    # T13l: placeholder usage, estimated
+        "fast": req.get("speed") == "fast",                 # no column: limits.paid_account reads it (3.38.1)
     }
 
 

@@ -2,6 +2,35 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.38.1 — What usage credits cost you is kept for good
+
+- Every request that Anthropic Usage Credits pay for is now booked on its own in the ledger, as external coders are. The count stays after a limit
+  resets, and it no longer counts as use of your subscription, which would have made those figures wrong. Ask Claude what you have spent on
+  usage credits, by month and project. ([how](https://github.com/Druthulu/ProjectArchitect/wiki/Usage-credits#what-you-have-spent))
+- Claude Code's fast mode (`/fast`) is always paid from usage credits, at twice the normal price. It's now counted that way; until now it
+  counted as subscription use at the normal price.
+- On the statusline's Anthropic Usage Credits line, "left" was worked out from the monthly limit when Anthropic doesn't report your balance: with
+  $5 bought and a limit of $40 it would have said "$40.00 left". Now it says "$40.00 monthly limit", and "left" only when Anthropic
+  reports the balance.
+
+## 3.38.0 — A usage buffer for your chat, and Anthropic Usage Credits
+
+- **Work now pauses at 98 % of the 5-hour limit and of the weekly limit,** so there is always a little left for you to talk to
+  Claude. The running task saves its progress, and goes on by itself two minutes after the reset. Until now only the 5-hour limit was
+  looked at, at 90 % and before a new task, and the weekly limit could run out completely. Tell Claude if you want another buffer.
+  ([how](https://github.com/Druthulu/ProjectArchitect/wiki/Usage-limits))
+- **A new task needs a bit more room in the 5-hour limit, by subscription tier:** with the 2 % buffer, tasks start until 88 % on Pro, 93 % on Max
+  and 96 % on Ultra.
+- **Work can go on past the weekly limit with Anthropic Usage Credits,** if you turn them on in your account and in the project. It's off by
+  default. A line on the statusline shows the tokens, what was spent and, when Anthropic reports it, what is left.
+  ([how](https://github.com/Druthulu/ProjectArchitect/wiki/Usage-credits)) (GitHub #33)
+- **When the Fable limit is used up,** agents on Fable start on Opus 5.6 at the same effort and go back after the reset. Until now a
+  task stopped with "failed: reason unknown".
+- A failed task is now judged by what the refused request says, not by the percentage. While credits paid, any other failure was taken for the limit
+  and the task waited until the reset. (GitHub #33)
+- **The wiki comes with every install.** Ask Claude how something in Project Architect works: it looks it up in the pages for your
+  version and gives you the link.
+
 ## 3.37.5 — Choose your own models and efforts again, and savings worked out in one go
 
 - You can choose the model and the effort of any agent again, the retrievers included. Type `/ladder` to see what runs on what, and tell

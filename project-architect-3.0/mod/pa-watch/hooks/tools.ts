@@ -127,6 +127,10 @@ export function validateInput(name: string, input: unknown): string | null {
       if (o['hold'] === 'batch' && !(Array.isArray(o['tasks']) && o['tasks'].length > 0 && o['tasks'].every(x => typeof x === 'string' && x.trim() !== ''))) {
         return 'tasks must be a non-empty list of task ids'
       }
+      if (o['hold'] === 'window') { // 3.38.0 (GitHub #33): said as what it is, not as an unknown name
+        return "window is the pause at a usage limit: it ends by itself at the reset, and release can't end it. At the weekly limit the developer can " +
+          'have the work go on with Anthropic Usage Credits (`pa_ledger.py limits set --credits yes`), and it then goes on by itself'
+      }
       return ['talk', 'review', 'question', 'close', 'stopped', 'generation', 'session', 'update', 'skip-update', 'batch'].includes(String(o['hold'])) ? field(o, 'note', false) : 'hold must be talk, review, question, close, stopped, generation, session, update, skip-update or batch'
     }
     case 'plan_edit':
@@ -175,6 +179,11 @@ export function requestBody(id: string, kind: string, caller: string, input: unk
  * call; undefined when unread): bfm 2026-12-02, Claude released `question` to resume work, missed `talk`, and nothing ran. */
 export function queuedReply(kind: string, id: string, left?: readonly string[]): string {
   if (kind === 'release' && left !== undefined) {
+    if (left.includes('window')) { // 3.38.0: the one hold no release ends
+      const more = left.filter(h => h !== 'window')
+      return `queued ${kind} ${id}; the work still waits for the usage limit's reset and then goes on by itself` +
+        `${more.length === 0 ? '' : `; holds left beside it: ${more.join(', ')} (release one too if the work should go on then)`} — end your turn now`
+    }
     return left.length === 0
       ? `queued ${kind} ${id}; no hold is left after it; a message follows only if it is refused or changes the outcome — end your turn now`
       : `queued ${kind} ${id}; holds left after it: ${left.join(', ')}; a message follows only if it is refused or changes the outcome — ` +

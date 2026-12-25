@@ -94,7 +94,8 @@ import {
   agentFor, candidateOf, doneInName, leftoverNotice, stallNotice, STALL_NOTICE_MS, CANDIDATE_OPTIONS, CONTINUE_TEXT, editIsDecision, HEARTBEAT_MS, type Install, installOf, lintErrors, LOOP_FILE,
   nextRuleId, ownerProcOf, ownsLoop, parseLoop, plannerIdOf, popHold, proposalOf, pushHold, queuedTo, releaseHold, routeStatus, ruleArgs, ruleCandidateOf, RULE_OPTIONS, runEnded, nextTaskOf,
   serializeLoop, silenceReleases, steerText, stoppedText, stopNotice, type UnreadReport, UNREAD_CHARS, endedWords, BLOCK_CHARS, runEndedNotice, quietReply, liveness, ABSENT_MS, takesOver, WAIT_MAX_MS, WAIT_POLL_MS, waitSpec, windowResumes,
-  LIMIT_SLACK_MS, limitHeldLine, limitKindOf, limitName, limitResumedLine, usageLimit,
+  LIMIT_SLACK_MS, limitHeldLine, limitKindOf, limitName, limitResumedLine, usageLimit, usageRules, limitDocOf, limitHit, limitHoldOf, refusalOf,
+  bufferAskedLine, bufferHeldLine, startHeldLine, bufferText, creditsNotice, type LimitDoc, type LimitHit, type LimitHold, type RateLimit,
   contextLines, CURATE_OPTIONS, curateQuestion, deferredOf, firstRunLine, type Drift, DRIFT_OPTIONS, driftOf, driftQuestion, driftRows, type GenStart,
   genNotice, genStartOf, newGenStart, phaseEndsOf, renewalNotice, type UpdateAsk, updateNotice, updateOf, UPDATE_OPTIONS,
   archiveLines, bandLine, batchDoneNotice, batchOf, CHAIN_STEPS, closeNotice, driveOf, extHealthNotice, extHealthOf, extReviewLine, genEndOf, keepSummary, planPhase, closedLine, recalcSessions, summariesOf, planCounts, withDrive, withPhaseSid,
@@ -240,6 +241,13 @@ let recalc: { phase: string; line: string } | null = null
 let armedAp = { sid: '', gen: 0 }
 let transcriptSeen = { sid: '', path: '' }
 let apRearm: ((sid: string) => Promise<void>) | null = null
+// 3.38.0 (GitHub #33): the last answer of `pa_ledger.py limits rules`; when a hand-over was last tried; a request refused while
+// credits were thought to pay (only a later reading counts again); the task whose Fable request was refused (once per 10 min).
+const LIMIT_POLL_MS = 10 * 60_000 // Anthropic answers a handful of these an hour
+let limitSeen: { at: number; credits: boolean; doc: LimitDoc } | null = null
+let limitAskAt = 0
+let creditsRefusedAt = 0
+let fableRefused: { id: string; at: number } | null = null
 let liftSeen = 0 // 3.33.2: the last liftAtom value this module armed for (a second window's refusal lifted)
 // 3.29.9: the armed session's display trim request (null until armed), and its single flight: a request while one runs
 // is run once more after it.
@@ -822,6 +830,34 @@ export function armAutopilot(on: On): void {
         // 3.32 B9: `intakePending` while the PA3 intake is due: no plan is installed or held for, no generation starts.
         const paNow = await $.fs.read(`${root}/.claude/pa.json`).catch(() => null)
         const coop = driveOf(paNow) === 'coop' // 3.32 B8: read each tick, so a change lands at the next boundary (loop.ts)
+        // 3.38.0 (GitHub #33): the project's buffer and credits, read each tick; the live readings; `limits rules` (the tier's
+        // room for a new task, whether credits can pay, the last known readings).
+        const rules = usageRules(paNow)
+        const readings = async (): Promise<RateLimit[]> => [...((await $.session.usage().catch(() => null))?.rateLimits ?? [])]
+        const limitRules = async (...more: string[]): Promise<LimitDoc> => {
+          const doc = limitDocOf((await run([python, `${pa3}/pa_ledger.py`, 'limits', 'rules', '--project', root, ...more])).stdout)
+          limitSeen = { at: now, credits: rules.credits, doc }
+          return doc
+        }
+        const creditsPay = async (): Promise<boolean> => {
+          if (!rules.credits) {
+            return false
+          }
+          const doc = limitSeen !== null && limitSeen.credits && now - limitSeen.at < LIMIT_POLL_MS ? limitSeen.doc : await limitRules('--poll')
+          return doc.canPay && doc.readAt > creditsRefusedAt
+        }
+        const hitOf = async (limits: RateLimit[], reserve: number): Promise<LimitHit | null> => {
+          const hit = limitHit(limits, rules, { reserve, paying: false }, now)
+          return hit !== null && hit.kind === 'seven_day' && (await creditsPay()) ? limitHit(limits, rules, { reserve, paying: true }, now) : hit
+        }
+        /** The `window` hold: `held` saved under it until the reset plus LIMIT_SLACK_MS, shown on the statusline, one line. */
+        const holdLimit = async (held: LoopState, hold: LimitHold, resetsAt: number, id: string, line: (resumeAt: number) => string, note: string): Promise<void> => {
+          const resumeAt = resetsAt + LIMIT_SLACK_MS
+          await save({ ...pushHold(held, 'window'), resumeAt, limitHold: hold } as LoopState, `limit.${hold.by}`)
+          await journal('mod', 'hold', { task: id }, `${note} (window) until ${new Date(resumeAt).toISOString()}; it goes on by itself then.`)
+          await py('tools/status.py', 'window-gate', '--until', new Date(resumeAt).toISOString())
+          $.ui.log(line(resumeAt), { to: 'transcript' })
+        }
         const firstLine = firstRunLine(paNow, MEMORY_DIR)
         const intakePending = intakeDue(paNow)
         // No phase plan: the loop wakes only for a generation plan, an install in progress or its own requests (T6a1); T6a2:
@@ -1006,7 +1042,17 @@ export function armAutopilot(on: On): void {
             await journal('mod', 'hold', { task: pt.id, agentId: pt.agentId },
               `${pt.id} was paused on the developer's request: not resumed at this session start; Claude asks.`)
           } else {
-            await save({ ...s, task: { ...s.task, recovery: { phase: 'start', at: now } } }, 'recover')
+            // 3.38.0: a session start in the buffer wakes no cut-off expert; the task goes on after the reset
+            const t = s.task
+            const doc = await limitRules()
+            const live = await readings()
+            const hit = await hitOf(live.length > 0 ? live : doc.limits, 0)
+            if (hit !== null) {
+              await holdLimit({ ...s, task: { ...t, stopped: { at: now, status: `limit:${hit.kind}` }, recovery: null } }, { kind: hit.kind, by: 'buffer', reserve: 0 },
+                hit.resetsAt, t.id, at => bufferHeldLine(t.id, hit, at), `${t.id}, cut off when the session ended, is held in the buffer of the ${limitName(hit.kind)}`)
+            } else {
+              await save({ ...s, task: { ...t, recovery: { phase: 'start', at: now } } }, 'recover')
+            }
           }
         }
         loopAgent = s.task?.agentId ?? ''
@@ -1333,7 +1379,32 @@ export function armAutopilot(on: On): void {
           await save({ ...s, task: { ...t0, lastCompleteAt: f0.lastCompleteAt } }, '')
         }
         if (windowResumes(s, now)) {
-          await save({ ...popHold(s, 'window'), resumeAt: 0 }, 'window.resume')
+          await save({ ...popHold(s, 'window'), resumeAt: 0, limitHold: undefined } as LoopState, 'window.resume')
+        } else if (s.holds.includes('window')) {
+          // 3.38.0: the pause ends early when credits carry a used-up week (turned on meanwhile), or when a pause at the buffer has
+          // room again: another login, a smaller buffer. A refused request's pause at the 5-hour limit waits for the reset.
+          const h = limitHoldOf(s)
+          let why = ''
+          if (h !== null && h.kind === 'seven_day' && (await creditsPay())) {
+            why = 'Anthropic Usage Credits can pay'
+          } else if (h !== null && h.by !== 'refused') {
+            const limits = await readings()
+            const seen = limits.some(l => l.kind === h.kind && Date.parse(l.resetsAt ?? '') > now)
+            why = seen && (await hitOf(limits, h.reserve)) === null ? 'there is room again' : ''
+          }
+          if (h !== null && why !== '') {
+            await save({ ...popHold(s, 'window'), resumeAt: 0, limitHold: undefined } as LoopState, 'window.lifted')
+            await journal('mod', 'hold', { task: s.task?.id ?? '' }, `The pause at the ${limitName(h.kind)} ends before the reset: ${why}.`)
+          }
+        }
+        // 3.38.0: credits begin to pay for the work: Claude says so once per limit
+        if (rules.credits && !s.holds.includes('window')) {
+          const lim = usageLimit((await readings()).filter(l => l.kind === 'seven_day'), now)
+          const said = (s as LoopState & { creditsSaid?: number }).creditsSaid ?? 0
+          if (lim !== null && Math.abs(lim.resetsAt - said) > 3_600_000 && (await creditsPay())) {
+            await save({ ...s, creditsSaid: lim.resetsAt } as LoopState, 'credits.said')
+            await notice(creditsNotice(lim.kind, lim.resetsAt))
+          }
         }
         // The hold (T5b2): the hooks' facts land here. A developer prompt while the loop is active pushes `talk`; Claude's
         // answers record whether it asked; silence pops `talk`.
@@ -2024,7 +2095,7 @@ ${REPLAN_NOTICE}`)
           }
           const w = (await read($, stateAtom) as { warmAgents?: Record<string, { lastPingAt: number; waitPings: number; waitCount: number }> } | null)
             ?.warmAgents?.[id]
-          const ttl = cacheTtlOf(role === '' ? null : await $.fs.read(`${root}/.claude/agents/${role}.md`).catch(() => null))
+          const ttl = usageLimit(await readings(), now) !== null ? '5m' : cacheTtlOf(role === '' ? null : await $.fs.read(`${root}/.claude/agents/${role}.md`).catch(() => null))
           const pingsLeft = w === undefined || w.waitCount === 0 || w.waitPings < w.waitCount
           return isCold(Math.max(lastAt, spawnedAt, w?.lastPingAt ?? 0), await $.clock.now(), ttl, pingsLeft)
         }
@@ -2125,13 +2196,29 @@ ${REPLAN_NOTICE}`)
         // lost its coder's report, and the notice blamed a Ctrl+C nobody pressed). `unread`: a child's hand-back the expert
         // never got, carried to Claude (stopNotice).
         const stopHold = async (t: LoopTask, status: string, unread: UnreadReport | null = null): Promise<void> => {
-          const lim = status === 'failed' ? usageLimit((await $.session.usage().catch(() => null))?.rateLimits ?? [], now) : null
+          // 3.38.0: the refused request itself says which limit it met (its reset too); the percentages stand in when it can't be read,
+          // but not for a week that credits carry: 100% is no reason there.
+          const tp = transcriptSeen.sid === sidNow ? transcriptSeen.path : ''
+          const ref = status !== 'failed' || tp === '' ? null
+            : refusalOf(await $.fs.read(subagentTranscript(tp, sidNow, t.agentId)).catch(() => null))
+          if (ref?.kind === 'fable' && !(fableRefused !== null && fableRefused.id === t.id && now - fableRefused.at < LIMIT_POLL_MS)) {
+            // no pause: the ladder gives Opus from here on (pa/limits.py refused_fable), and the limit restart below starts a fresh expert
+            fableRefused = { id: t.id, at: now }
+            await limitRules('--fable-refused')
+            await save({ ...s, task: { ...t, stopped: { at: now, status: 'limit:fable' } } }, 'limit.fable')
+            await journal('mod', 'hold', { task: t.id, agentId: t.agentId }, `${t.agentId} was refused at the Fable limit; ${t.id} goes on with a fresh expert.`)
+            return
+          }
+          const asked = ref !== null && /^(five_hour|seven_day)/.test(ref.kind)
+          if (asked) {
+            creditsRefusedAt = now
+          }
+          const paid = status === 'failed' && !asked && (await creditsPay())
+          const lim = status !== 'failed' ? null : ref !== null && asked && ref.resetsAt > now ? ref
+            : usageLimit((await readings()).filter(l => !(paid && l.kind === 'seven_day')), now)
           if (lim !== null) {
-            const resumeAt = lim.resetsAt + LIMIT_SLACK_MS
-            await save({ ...pushHold({ ...s, task: { ...t, stopped: { at: now, status: `limit:${lim.kind}` } } }, 'window'), resumeAt }, 'limit')
-            await journal('mod', 'hold', { task: t.id, agentId: t.agentId },
-              `${t.agentId} failed with no contract at the ${limitName(lim.kind)}: ${t.id} held (window) until ${new Date(resumeAt).toISOString()}; it restarts then.`)
-            $.ui.log(limitHeldLine(t.id, lim.kind, resumeAt), { to: 'transcript' })
+            await holdLimit({ ...s, task: { ...t, stopped: { at: now, status: `limit:${lim.kind}` } } }, { kind: lim.kind, by: 'refused', reserve: 0 }, lim.resetsAt, t.id,
+              at => limitHeldLine(t.id, lim.kind, at), `${t.agentId} failed with no contract at the ${limitName(lim.kind)}: ${t.id} held`)
             return
           }
           await save(pushHold({ ...s, task: { ...t, stopped: { at: now, status } } }, 'stopped'), 'stopped')
@@ -3110,6 +3197,12 @@ ${REPLAN_NOTICE}`)
         const limitKind = s.task === null ? null : limitKindOf(s.task.stopped?.status)
         if (s.state === 'running' && s.task !== null && limitKind !== null && s.holds.every(h => h === 'talk') && !(await planViewOpen())) {
           const t = s.task
+          const full = await hitOf(await readings(), 0) // 3.38.0: the other limit's buffer may be reached (5 hours over, the week at 98%)
+          if (full !== null) {
+            await holdLimit({ ...s, task: { ...t, stopped: { at: now, status: `limit:${full.kind}` } } }, { kind: full.kind, by: 'buffer', reserve: 0 },
+              full.resetsAt, t.id, at => bufferHeldLine(t.id, full, at), `${t.id} waits on, in the buffer of the ${limitName(full.kind)}: held`)
+            return
+          }
           delete facts[t.agentId]
           const plan = planOf(t)
           if (plan === null) {
@@ -3349,17 +3442,13 @@ ${REPLAN_NOTICE}`)
               return
             }
           }
-          const gate = await py('tools/status.py', 'window-gate')
-          if (gate.exitCode === 3) {
-            const status = jsonOf((await $.fs.read(`${root}/.run/status.json`).catch(() => null)) ?? '')
-            const at = Date.parse(typeof status?.['resume_at'] === 'string' ? status['resume_at'] : '')
-            const resumeAt = Number.isFinite(at) ? at : now + 5 * 60_000
-            await journal('mod', 'hold', { task: plan.id }, `Window gate: held before ${plan.id} until ${new Date(resumeAt).toISOString()}.`)
-            await save({ ...pushHold(s, 'window'), resumeAt }, 'window')
-            return
-          }
-          if (gate.exitCode !== 0) {
-            await block(s, `window-gate exit ${String(gate.exitCode)}: ${clip(gate.stderr || gate.stdout, 200)}`, 'mod', 'hold', '')
+          // 3.38.0 (was status.py's check at 90% of the 5-hour window): room for a new task, from the live readings
+          const doc = await limitRules()
+          const live = await readings()
+          const full = await hitOf(live.length > 0 ? live : doc.limits, doc.reserve)
+          if (full !== null) {
+            await holdLimit(s, { kind: full.kind, by: 'start', reserve: doc.reserve }, full.resetsAt, plan.id, at => startHeldLine(plan.id, full, at),
+              `${plan.id} has no room to start at ${String(full.pct)}% of the ${limitName(full.kind)}: held`)
             return
           }
           if (await planViewOpen()) {
@@ -3574,6 +3663,23 @@ ${REPLAN_NOTICE}`)
               task: { ...cur, contract: cur.pendingContract ?? '', lastRouted: cur.pendingContract ?? '' } }, 'captured:stopped')
             return
           }
+          // 3.38.0: at the edge of the buffer the running task hands over (asked once per window; a refused send is tried again
+          // after a minute). Nothing is stopped: past 100% the refused request's own pause takes over (stopHold).
+          if ((cur.paused ?? null) === null && (cur.recovery ?? null) === null && (cur.pendingContract ?? null) === null &&
+            ((cur as LoopTask & { limitAsk?: number }).limitAsk ?? 0) <= now && now - limitAskAt >= 60_000) {
+            const hit = await hitOf(await readings(), 0)
+            if (hit !== null) {
+              limitAskAt = now
+              const sent = await $.session.send({ to: { agentId: t.agentId }, text: bufferText(hit, hit.resetsAt + LIMIT_SLACK_MS) })
+              await log('limit.ask', { agentId: t.agentId, kind: hit.kind, pct: hit.pct, delivered: sent.isDelivered, reason: sent.reason ?? '' })
+              if (sent.isDelivered) {
+                await save({ ...s, task: { ...cur, steerAt: now, limitAsk: hit.resetsAt } as LoopTask }, 'limit.ask')
+                await journal('mod', 'hold', { task: t.id, agentId: t.agentId }, `${t.id} asked to hand over at ${String(hit.pct)}% of the ${limitName(hit.kind)}.`)
+                $.ui.log(bufferAskedLine(t.id, hit), { to: 'transcript' })
+                return
+              }
+            }
+          }
           // T5d2a.c2: busy → idle is recorded (childIdleAt), so runEnded waits for the hand-back's forward request.
           if ((busy > 0) !== (cur.childBusy ?? false)) {
             cur = { ...cur, childBusy: busy > 0, ...(busy > 0 ? {} : { childIdleAt: now }) }
@@ -3678,6 +3784,14 @@ ${REPLAN_NOTICE}`)
             await holdPaused(t, 'after its hand-back', { agentId: '', formerIds: formerIdsOf(t, t.id), kind: 'handoff', routed: 'handoff' } as Partial<LoopTask>)
             pausedAskedSid = sidNow // this notice asks; the session-start one ("before the last session ended") does not fit
             await notice(pausedHandbackNotice(t.id))
+            return
+          }
+          const full = await hitOf(await readings(), 0) // 3.38.0: in the buffer the fresh expert waits for the reset (the limit restart)
+          if (full !== null) {
+            delete facts[t.agentId]
+            await holdLimit({ ...s, state: 'running', task: { ...t, agentId: '', formerIds: formerIdsOf(t, t.id), kind: 'handoff', contract: null, pendingContract: null,
+              stopped: { at: now, status: `limit:${full.kind}` } } as LoopTask }, { kind: full.kind, by: 'buffer', reserve: 0 }, full.resetsAt, t.id,
+            at => bufferHeldLine(t.id, full, at), `${t.id} handed over in the buffer of the ${limitName(full.kind)}: held`)
             return
           }
           const k = t.attempt + 1

@@ -21,8 +21,11 @@ level and the resolved row's.  No open phase, no field or a bad value leaves the
 type's row with its effort lowered to the level (never raised; ``deep`` with no variant leaves it).  3.37.0:
 an expert or a coder asked for above medium therefore gets its own row.
 
+3.38.0: while the login's Fable limit is used up and no usage credits pay for it (``pa.limits.fable_spent``), a row on Fable
+becomes the ladder's Opus at the same effort, with ``fallback: {"from": <the Fable id>, "until": <epoch>}``.
+
 Public:
-    resolve(agent, project, config_dir=None, effort=None) -> dict
+    resolve(agent, project, config_dir=None, effort=None, poll=False) -> dict
     main(argv=None) -> int
 """
 
@@ -82,8 +85,29 @@ def _frontmatter(project, config_dir, agent):
     return {"model": None, "effort": None}
 
 
-def resolve(agent, project, config_dir=None, effort=None):
-    """The agent's row for the live tier; ``effort``, a spawn hint's level; see the module docstring."""
+def _off_fable(out, pa, poll):
+    """``out`` on Opus when it names Fable and the Fable limit is used up; a limit that can't be read changes nothing."""
+    if "fable" not in str(out["model"] or "").lower():
+        return out
+    try:
+        from . import limits
+        until = limits.fable_spent(pa, poll=poll)
+    except Exception:
+        until = None
+    if until:
+        from .install import ladder
+        out.update(fallback={"from": out["model"], "until": until}, model=ladder._OPUS)
+    return out
+
+
+def resolve(agent, project, config_dir=None, effort=None, poll=False):
+    """The agent's row for the live tier; ``effort``, a spawn hint's level; see the module docstring.  ``poll``: near the
+    Fable limit's end its reading may be asked for again (an agent's start)."""
+    out, pa = _row(agent, project, config_dir, effort)
+    return _off_fable(out, pa, poll)
+
+
+def _row(agent, project, config_dir, effort):
     from . import accounts, fsutil, tiers
     from .install import ladder
     rkey = "%s@%s" % (agent, effort) if effort else agent
@@ -108,14 +132,14 @@ def resolve(agent, project, config_dir=None, effort=None):
     row = ladder.row(rkey, tier, own) if tier and out["managed"] and effort else None
     if row is not None:                                     # the tier's variant row: as it is
         out.update(model=row["model"], effort=row["effort"], source=source)
-        return _capped(out, project, agent)
+        return _capped(out, project, agent), pa
     row = ladder.row(agent, tier, own) if tier and out["managed"] else None
     if row is not None:
         out.update(model=row["model"], effort=row["effort"], source=source)
-        return _capped(_lowered(out, effort), project, agent)
+        return _capped(_lowered(out, effort), project, agent), pa
     got = dict(_frontmatter(project, cdir, agent), **(ladder.setting(agent, own) if out["managed"] else {}))
     out.update(model=got.get("model"), effort=got.get("effort"))
-    return _capped(_lowered(out, effort), project, agent)
+    return _capped(_lowered(out, effort), project, agent), pa
 
 
 def main(argv=None):
@@ -127,7 +151,8 @@ def main(argv=None):
     p.add_argument("--project", default=None, help="project directory (its .claude/pa.json and agents)")
     p.add_argument("--json", action="store_true", help="one JSON line")
     args = p.parse_args(argv)
-    doc = resolve(args.agent, os.path.abspath(args.project) if args.project else None, effort=args.effort)
+    doc = resolve(args.agent, os.path.abspath(args.project) if args.project else None, effort=args.effort,
+                  poll=True)
     if args.json:
         sys.stdout.write(json.dumps(doc, sort_keys=False) + "\n")
     else:

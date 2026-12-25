@@ -14,6 +14,7 @@ Public:
     read_token(config_dir)            -> str | None
     fetch(token, timeout=5.0)         -> (dict, None) | (None, {status, retry_after})
     windows_from(body)                -> {window: {pct, resets_at, severity, is_active}}
+    credits_from(body)                -> {can_pay, enabled, why, used, left, limit, currency} | None
     poll(cfg, now=None, force=False, account=None)  -> dict | None
 """
 
@@ -206,6 +207,47 @@ def windows_from(body):
     return out
 
 
+def _amount(node, places=None):
+    """An amount in whole units: ``{"amount_minor", "exponent"}``, or a plain number of minor units with ``places``."""
+    if isinstance(node, dict):
+        node, places = node.get("amount_minor"), node.get("exponent")
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in (node, places)):
+        return None
+    return node / 10.0 ** places
+
+
+def credits_from(body):
+    """3.38.0: the login's usage credits as Anthropic reports them (``extra_usage`` and ``spend``), or None when it says nothing.
+
+    ``can_pay``: on, with nothing named that stops them; ``used`` is this month's; ``limit`` the monthly spend limit; ``left``
+    the balance, None when it is not reported.  3.38.1: never what the limit still allows: a login with $5 bought and a
+    limit of $40 is reported with ``balance: null`` (seen 2026-12-24), and $40 is not what is left.
+    """
+    extra = body.get("extra_usage") if isinstance(body, dict) else None
+    if not isinstance(extra, dict):
+        return None
+    spend = body.get("spend") if isinstance(body.get("spend"), dict) else {}
+    places = extra.get("decimal_places")
+    used = _amount(spend.get("used"))
+    used = _amount(extra.get("used_credits"), places) if used is None else used
+    limit = _amount(spend.get("limit"))
+    limit = _amount(extra.get("monthly_limit"), places) if limit is None else limit
+    left = _amount(spend.get("balance"))
+    enabled = extra.get("is_enabled") is True
+    why = extra.get("disabled_reason") or spend.get("disabled_reason")
+    if not enabled:
+        why = why or "off in the account"
+    elif extra.get("spend_limit_reached") is True:
+        why = why or "the monthly spend limit is reached"
+    elif left is not None and left <= 0:
+        why = why or "used up"
+    elif extra.get("credits_can_pay") == "no":
+        why = why or "Anthropic says they can't pay"
+    used_node = spend.get("used") if isinstance(spend.get("used"), dict) else {}
+    return {"can_pay": enabled and not why, "enabled": enabled, "why": str(why) if why else None, "used": used, "left": left,
+            "limit": limit, "currency": extra.get("currency") or used_node.get("currency")}
+
+
 def _write_cache(path, data):
     """Write the cache file atomically (never contains the token)."""
     tmp = path + ".tmp"
@@ -334,6 +376,7 @@ def poll(cfg, now=None, force=False, account=None):
     cache["ts"] = now
     cache["account"] = account
     cache["windows"] = windows
+    cache["credits"] = credits_from(body)
     cache["next_poll"] = now + poll_interval
     cache["last_error"] = None
     _write_cache(cache_path, cache)

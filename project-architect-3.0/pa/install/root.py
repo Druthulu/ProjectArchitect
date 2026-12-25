@@ -48,7 +48,8 @@ MOD_TEST_SUFFIXES = (".test.ts", ".test.tsx", ".vectors.ts")
 MOD_SKIP_DIRS = ("__pycache__", "node_modules", "tests", "test", "fixtures", "testdata")
 # 3.24 T7b: the seed rules (with HISTORY.json) and the templates, read by a project's tools/curate.py
 SEED_DIRS = ("rules-seed", "templates")
-PRUNE_DIRS = ("mod",) + SEED_DIRS   # R2 removes a file it no longer ships under these
+WIKI = "wiki"                  # 3.38.0: the wiki's pages, beside the package in the release: Claude answers from them
+PRUNE_DIRS = ("mod", WIKI) + SEED_DIRS   # R2 removes a file it no longer ships under these
 MANIFEST = "MANIFEST.json"     # beside VERSION: {"format", "version", "files": {rel: sha256}}
 FLOOR_FILE = "mod/pa/hooks/activation.ts"   # VERSION_FLOOR: the one source of the mod's Claude Code floor
 GUARD_SCRIPTS = ("ctx_guard.sh", "ctx90.sh")
@@ -374,6 +375,9 @@ def package_files(pkg):
             for name in sorted(filenames):
                 src = os.path.join(dirpath, name)
                 out.append((os.path.relpath(src, pkg).replace("\\", "/"), src))
+    pages = os.path.join(os.path.dirname(os.path.abspath(pkg)), WIKI)
+    if os.path.isdir(pages):
+        out.extend((WIKI + "/" + name, os.path.join(pages, name)) for name in sorted(os.listdir(pages)) if name.endswith(".md"))
     return out
 
 

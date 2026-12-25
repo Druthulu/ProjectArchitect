@@ -217,6 +217,12 @@ def table(root, tier, source):
         row = ladder.row(agent, tier, own) or ladder.row(kind, tier, own) or (ladder._RETRIEVER_ROW if agent in ladder.RETRIEVERS else {})
         out.append("%-18s %-22s %-8s %s" % (agent, ladder.model_name(row.get("model")), row.get("effort") or "",
                                             "you" if ladder.setting(agent, own) else "Project Architect"))
+    from . import limits
+    until = limits.fable_spent(pa)                          # 3.38.0: what runs while the Fable limit is used up
+    if until and any("Fable" in line for line in out):
+        at = time.localtime(until)
+        out += ["", "The Fable limit is used up: agents on Fable start on %s at the same effort until %s %d, %s." % (
+            ladder.model_name(ladder._OPUS), time.strftime("%b", at), at.tm_mday, time.strftime("%H:%M", at))]
     if not own:
         out += ["", "No ladder for %s: every agent runs on the recommended models." % ladder.TITLES[tier]]
     for preset, name in ladder.NAMES.items():

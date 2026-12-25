@@ -1,6 +1,6 @@
 # Installing Project Architect 3.0
 
-Project Architect 3.0, version 3.37.5: PA 3.3 (the version is the phase that published it).
+Project Architect 3.0, version 3.38.1: PA 3.3 (the version is the phase that published it).
 
 PA 3.2 is one session: you open a bare `claude` and talk with Claude, your partner. When you
 approve a plan, the mod (a Claude Code plugin the installer sets up) runs its tasks inside that
@@ -301,6 +301,13 @@ it is, and PA3 makes it findable:
 Save claude.ai chats and other notes as files under `docs/history/` before you install, so the
 index lists them. The
 [wiki page](https://github.com/Druthulu/ProjectArchitect/wiki/Project-past) has the details.
+
+**`usage_buffer` and `anthropic_usage_credits`.** Work pauses at 98 % of the 5-hour and the weekly limit and goes on
+after the reset; `usage_buffer` (`{"5h": 2, "7d": 2}`) says how much is kept for your chat, and
+`anthropic_usage_credits: true` lets work go on past the weekly limit with your account's usage credits
+([Usage limits](https://github.com/Druthulu/ProjectArchitect/wiki/Usage-limits),
+[Usage credits](https://github.com/Druthulu/ProjectArchitect/wiki/Usage-credits)). Tell Claude, or run
+`python ~/.claude/pa3/pa_ledger.py limits set`.
 
 **`drive`.** `.claude/pa.json` `drive` says how work runs. `autopilot`, the default, runs a plan's
 tasks one after another up to the close question. In `coop` nothing runs while you and Claude talk:

@@ -33,7 +33,7 @@ import type { FeedEdit } from './edit'
 import { feedDirOf, feedName, feedPieces, feedRecord, feeds, lastLine, narrationIndexes, startsLine, startText, workOut } from './feed'
 import type { StepBlock } from './feed'
 import { displayWho, entryPath, entryText, filingOf, noteLines, noteWho, partnerIdOf, stamp, stepFactsText, whoOf } from './journal'
-import { asksOther, effortLine, hintOf, keepRow, ladderArgv, ownChoiceLine, PLANNER, retrieverCap, rowKey, rowOf, spawnFields, spawnModel, stepEffort, UNSET } from './ladder'
+import { asksOther, effortLine, fallbackLine, hintOf, keepRow, ladderArgv, ownChoiceLine, PLANNER, retrieverCap, rowKey, rowOf, spawnFields, spawnModel, stepEffort, UNSET } from './ladder'
 import type { LadderRow } from './ladder'
 import { argLine, depthOf, HANDBACK, isPingStep, planningAfter, ctxOf } from './stream'
 import type { StepUsage } from './stream'
@@ -297,6 +297,7 @@ const agents = new Map<string, Who>()
 /** 3.24 T17b: agents spawned in this load whose first request is not journalled yet: their type and row. */
 const spawned = new Map<string, { type: string; row: LadderRow | null }>()
 /** 3.25 T6b: a hinted agent's own spawn row (`<type>@<level>`): its requests get this row's effort, not its type's. */
+let fableSaid = 0 // 3.38.0: the end (epoch s) of the Fable limit the developer was last told of
 const ownRows = new Map<string, LadderRow>()
 
 /** 3.24 T6: the error record pa/health.py reads, for an activation hook that threw; only where the mod would be active
@@ -441,6 +442,11 @@ export const register: Register = on => {
       const line = resumed ? null : ownChoiceLine(type, row)
       if (line !== null) {
         $.ui.log(line, { to: 'transcript' })
+      }
+      const off = resumed || Math.abs((row?.fallback?.until ?? fableSaid) - fableSaid) < 3_600 ? null : fallbackLine(type, row) // 3.38.0: once per limit
+      if (off !== null) {
+        fableSaid = row?.fallback?.until ?? 0
+        $.ui.log(off, { to: 'transcript' })
       }
       const effort = row?.effort ?? ''
       const f = { ...factsOf(id), model: r.model, effort, type, description: desc, parentId: e.parentAgentId ?? '' }

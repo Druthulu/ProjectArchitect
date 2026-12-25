@@ -289,6 +289,10 @@ export type LoopState = {
   waitFor: WaitFor | null
   /** `held(window)` resumes at this ms; 0 none. */
   resumeAt: number
+  /** 3.38.0: the window `held(window)` waits for, and why (loop.limitHoldOf). */
+  limitHold?: { kind: string; by: 'buffer' | 'start' | 'refused'; reserve: number }
+  /** 3.38.0: the weekly reset (ms) Claude was last told of when usage credits began to pay. */
+  creditsSaid?: number
   /** The developer's last message (ms). */
   lastDevAt: number
   /** Claude's (the partner's) last answer (ms). */

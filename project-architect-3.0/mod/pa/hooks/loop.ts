@@ -688,9 +688,12 @@ export function windowResumes(s: LoopState, now: number): boolean {
 /** 3.32.22 (GitHub #17): a usage limit's restart waits this long past the window's reset. */
 export const LIMIT_SLACK_MS = 2 * 60_000
 
-/** The usage limit the account is at (`$.session.usage().rateLimits`): the window at or over 100% whose reset is still
- * ahead (the latest reset when several are), or null. */
-export function usageLimit(limits: readonly { kind: string; percentUsed: number; resetsAt?: string }[], now: number): { kind: string; resetsAt: number } | null {
+/** One reading of a usage window (`$.session.usage().rateLimits`). */
+export type RateLimit = { kind: string; percentUsed: number; resetsAt?: string }
+
+/** The usage limit the account is at: the window at or over 100% whose reset is still ahead (the latest reset when several
+ * are), or null. */
+export function usageLimit(limits: readonly RateLimit[], now: number): { kind: string; resetsAt: number } | null {
   let best: { kind: string; resetsAt: number } | null = null
   for (const l of limits) {
     const at = Date.parse(l.resetsAt ?? '')
@@ -701,27 +704,166 @@ export function usageLimit(limits: readonly { kind: string; percentUsed: number;
   return best
 }
 
+// 3.38.0 (GitHub #33): the buffer. The last percent of the 5-hour and the weekly limit (pa.json `usage_buffer`, 2 each) is
+// kept for the developer's chat: the running task hands over at its edge and goes on after the reset, and no task starts
+// in it. A new task needs more room in the 5-hour limit, by subscription tier (pa/limits.py RESERVE; it was 90% for
+// everyone). With `anthropic_usage_credits` on and credits that can pay, the week has no buffer: work goes on past 100%.
+export type UsageRules = { five: number; week: number; credits: boolean }
+export const BUFFER_PCT = 2
+
+/** pa.json's `usage_buffer` (`{"5h": n, "7d": n}`, or one number for both; 0 to 50) and `anthropic_usage_credits`. A
+ * missing or unusable value is the default (pa/limits.py `settings` reads them the same way). */
+export function usageRules(paText: string | null): UsageRules {
+  type Settings = { usage_buffer?: unknown; anthropic_usage_credits?: unknown } | null
+  const read = (): Settings => {
+    try {
+      return JSON.parse(paText ?? '') as Settings
+    } catch {
+      return null
+    }
+  }
+  const o = read()
+  const raw = o?.usage_buffer
+  const pct = (key: string): number => {
+    const n = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>)[key] : raw
+    return typeof n === 'number' && n >= 0 && n <= 50 ? n : BUFFER_PCT
+  }
+  return { five: pct('5h'), week: pct('7d'), credits: o?.anthropic_usage_credits === true }
+}
+
+/** `pa_ledger.py limits rules`: what a new task needs of the 5-hour limit on top of the buffer, whether credits can pay
+ * (and when Anthropic said so), and the last known readings. An unreadable answer: Max's room, no credits, no readings. */
+export type LimitDoc = { reserve: number; canPay: boolean; readAt: number; limits: RateLimit[] }
+export function limitDocOf(stdout: string): LimitDoc {
+  let o: Record<string, unknown> = {}
+  try {
+    const v: unknown = JSON.parse(stdout)
+    o = typeof v === 'object' && v !== null && !Array.isArray(v) ? v as Record<string, unknown> : {}
+  } catch {
+    o = {}
+  }
+  const rows = Array.isArray(o['limits']) ? o['limits'] as Record<string, unknown>[] : []
+  return {
+    reserve: typeof o['reserve'] === 'number' ? o['reserve'] : 5, canPay: o['can_pay'] === true, readAt: num(o['read_at']) * 1000,
+    limits: rows.flatMap(r => (typeof r?.['kind'] === 'string' && typeof r['pct'] === 'number' && typeof r['resets_at'] === 'number'
+      ? [{ kind: r['kind'], percentUsed: r['pct'], resetsAt: new Date(r['resets_at'] * 1000).toISOString() }] : [])),
+  }
+}
+
+export type LimitHit = { kind: string; pct: number; resetsAt: number }
+
+/** The window whose edge is reached, the latest reset when both are; null none. `reserve`: a new task's room in the 5-hour
+ * limit, 0 for the running one. `paying`: usage credits carry the week past its end. */
+export function limitHit(limits: readonly RateLimit[], rules: UsageRules, o: { reserve: number; paying: boolean }, now: number): LimitHit | null {
+  let best: LimitHit | null = null
+  for (const l of limits) {
+    const line = l.kind === 'five_hour' ? 100 - rules.five - o.reserve : l.kind === 'seven_day' && !o.paying ? 100 - rules.week : Infinity
+    const at = Date.parse(l.resetsAt ?? '')
+    if (l.percentUsed >= line && Number.isFinite(at) && at > now && (best === null || at > best.resetsAt)) {
+      best = { kind: l.kind, pct: l.percentUsed, resetsAt: at }
+    }
+  }
+  return best
+}
+
+/** loop.json's `limitHold` beside the `window` hold: the window it waits for and why: `buffer` (the running task handed over),
+ * `start` (a new task had no room, with the room asked for) or `refused` (a request was refused). */
+export type LimitHold = { kind: string; by: 'buffer' | 'start' | 'refused'; reserve: number }
+export function limitHoldOf(s: LoopState): LimitHold | null {
+  const v = (s as LoopState & { limitHold?: unknown }).limitHold
+  const o = typeof v === 'object' && v !== null ? v as Record<string, unknown> : {}
+  const by = o['by'] === 'buffer' || o['by'] === 'start' || o['by'] === 'refused' ? o['by'] : null
+  return by === null ? null : { kind: str(o['kind']), by, reserve: num(o['reserve']) }
+}
+
+/** What refused a failed agent's last request, from its transcript: a usage window (`five_hour`, `seven_day`, its reset 0 when
+ * the row has none), the `fable` limit, or `other`; null when its last answer is no error, or nothing can be read. */
+export function refusalOf(jsonl: string | null): { kind: string; resetsAt: number } | null {
+  for (const line of (jsonl ?? '').split('\n').reverse()) {
+    if (!line.includes('"assistant"')) {
+      continue
+    }
+    let r: { type?: unknown; isApiErrorMessage?: unknown; error?: unknown; quotaLimits?: Record<string, unknown>; message?: { content?: unknown } }
+    try {
+      r = JSON.parse(line) as typeof r
+    } catch {
+      continue
+    }
+    if (r?.type !== 'assistant') {
+      continue
+    }
+    if (r.isApiErrorMessage !== true) {
+      return null
+    }
+    const kind = str(r.quotaLimits?.['rateLimitType'])
+    if (r.error === 'rate_limit' && kind !== '') {
+      return { kind, resetsAt: num(r.quotaLimits?.['resetsAt']) * 1000 }
+    }
+    return { kind: r.error === 'rate_limit' && /reached your Fable\b.* limit/i.test(JSON.stringify(r.message?.content ?? '')) ? 'fable' : 'other', resetsAt: 0 }
+  }
+  return null
+}
+
 /** A task held at a usage limit carries `stopped.status` `limit:<kind>`; its kind, or null for any other stop. */
 export const limitKindOf = (status: string | undefined): string | null =>
   status !== undefined && status.startsWith('limit:') ? status.slice('limit:'.length) : null
 
-/** The developer's name for a limit window: `5-hour limit`, `weekly limit`, else `usage limit`. */
+/** The developer's name for a limit window: `5-hour limit`, `weekly limit`, `Fable limit`, else `usage limit`. */
 export const limitName = (kind: string): string =>
-  kind === 'five_hour' ? '5-hour limit' : kind.startsWith('seven_day') ? 'weekly limit' : 'usage limit'
+  kind === 'five_hour' ? '5-hour limit' : kind.startsWith('seven_day') ? 'weekly limit' : kind === 'fable' ? 'Fable limit' : 'usage limit'
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const hm = (d: Date): string => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 
-/** The transcript line when a task is held at a usage limit, in local time: `‹pa› T7 paused: 5-hour limit reached.
- * Resumes at 18:52.`; a weekly one with its day, `Resumes Nov 10, 12:02.` */
-export function limitHeldLine(id: string, kind: string, resumeAt: number): string {
+/** When a limit's pause ends, in local time: `at 18:52`; a weekly one with its day, `Nov 10, 12:02`. */
+export function limitWhen(kind: string, resumeAt: number): string {
   const d = new Date(resumeAt)
-  const when = kind === 'five_hour' ? `at ${hm(d)}` : `${MONTHS[d.getMonth()] ?? ''} ${String(d.getDate())}, ${hm(d)}`
-  return `‹pa› ${id} paused: ${limitName(kind)} reached. Resumes ${when}.`
+  return kind === 'five_hour' ? `at ${hm(d)}` : `${MONTHS[d.getMonth()] ?? ''} ${String(d.getDate())}, ${hm(d)}`
 }
 
-/** The transcript line when a task held at a usage limit restarts. */
-export const limitResumedLine = (id: string, kind: string): string => `‹pa› ${id} resumed after the ${limitName(kind)}.`
+/** The transcript line when a task is held at a usage limit: `‹pa› T7 paused: 5-hour limit reached. Resumes at 18:52.`; a
+ * weekly one with its day, `Resumes Nov 10, 12:02.` */
+export const limitHeldLine = (id: string, kind: string, resumeAt: number): string =>
+  `‹pa› ${id} paused: ${limitName(kind)} reached. Resumes ${limitWhen(kind, resumeAt)}.`
+
+const pctText = (n: number): string => `${String(Math.floor(n * 10) / 10)}%`
+
+/** 3.38.0: the lines at the buffer: the running task's hand-over asked for, the task paused, a new one that has no room. */
+export const bufferAskedLine = (id: string, hit: LimitHit): string =>
+  `‹pa› ${pctText(hit.pct)} of the ${limitName(hit.kind)} is used, and the rest is kept for you. ${id} is saving its progress and will pause.`
+export const bufferHeldLine = (id: string, hit: LimitHit, resumeAt: number): string =>
+  `‹pa› ${id} paused with its progress saved: ${pctText(hit.pct)} of the ${limitName(hit.kind)} is used. Resumes ${limitWhen(hit.kind, resumeAt)}.`
+export const startHeldLine = (id: string, hit: LimitHit, resumeAt: number): string =>
+  `‹pa› ${id} waits: ${pctText(hit.pct)} of the ${limitName(hit.kind)} is used. Starts ${limitWhen(hit.kind, resumeAt)}.`
+
+/** The transcript line when a task held at a usage limit restarts; 3.38.0: at the Fable limit it goes on at once. */
+export const limitResumedLine = (id: string, kind: string): string =>
+  kind === 'fable' ? `‹pa› ${id} goes on with a fresh expert: the Fable limit is reached.` : `‹pa› ${id} resumed after the ${limitName(kind)}.`
+
+/** The running-now note while `held(window)`: what waits, for which limit, until when; '' otherwise. */
+export function limitNote(s: LoopState): string {
+  const h = limitHoldOf(s)
+  if (h === null || !s.holds.includes('window')) {
+    return ''
+  }
+  const what = s.task !== null && limitKindOf(s.task.stopped?.status) !== null ? `${s.task.id} is paused` : 'the next task waits'
+  return `‹pa› running now: no task · ${what} at the ${limitName(h.kind)} and goes on by itself ${limitWhen(h.kind, s.resumeAt)}`
+}
+
+/** What the running task's expert gets at the buffer. Nothing is stopped: it and its coder come to a safe point. */
+export function bufferText(hit: LimitHit, resumeAt: number): string {
+  return `‹pa› ${pctText(hit.pct)} of the ${limitName(hit.kind)} is used, and the rest is kept for the developer's chat, so this task pauses now. ` +
+    'Tell your running coder with SendMessage to commit what is good, note where it stands and hand back at its next safe point (never stop it). ' +
+    'A guarded run or an external coder may go on: note its log. Then write your progress and return `handoff`, as at the context threshold. ' +
+    `A fresh expert goes on from it by itself (${limitWhen(hit.kind, resumeAt)}). If the task is a step or two from done, finish it instead.`
+}
+
+/** Claude's notice when credits begin to pay, once per limit. */
+export const EXTERNAL_PAGE = 'https://github.com/Druthulu/ProjectArchitect/wiki/External-coders'
+export const creditsNotice = (kind: string, resetsAt: number): string =>
+  `‹pa› The ${limitName(kind)} is used up, and Anthropic Usage Credits pay for the work from now on, until ${limitWhen('seven_day', resetsAt)}. ` +
+  "Tell the developer in two short sentences: that credits are paying now, as this project's `anthropic_usage_credits` allows, and that external " +
+  `coders cost about 4 to 30 times less in our bench (${EXTERNAL_PAGE}). Work goes on; nothing waits for an answer.`
 
 /** The agent to spawn for a plan entry's column (3.25 T6b: one agent per role): no column, or an old expert type
  * (`expert-opus55`, `expert-fable`, their `-5m` twins), is `pa-expert`; another column passes through, a `-5m` twin as

@@ -1,7 +1,7 @@
 // 3.24 T17b: the ladder's pure helpers (ladder.ts).
 import { describe, expect, test } from 'claude-code/testing'
 
-import { asksOther, EFFORT_PAGE, effortLine, hintOf, keepRow, ladderArgv, ownChoiceLine, retrieverCap, rowKey, rowOf, spawnFields, spawnModel, stepEffort } from './ladder'
+import { asksOther, EFFORT_PAGE, effortLine, fallbackLine, hintOf, keepRow, ladderArgv, ownChoiceLine, retrieverCap, rowKey, rowOf, spawnFields, spawnModel, stepEffort } from './ladder'
 import type { LadderRow } from './ladder'
 
 const ROW: LadderRow = { agent: 'pa-planner', managed: true, model: 'claude-opus-5-5', effort: 'max', tier: 'max20', source: 'credentials', set: false }
@@ -21,6 +21,15 @@ describe('the ladder (3.24 T17b)', () => {
     expect([rowKey('pa-expert', 'high'), rowKey('pa-expert', '')]).toEqual(['pa-expert@high', 'pa-expert'])
     expect(ladderArgv('py', 'L', 'pa-expert', '/r', 'high')).toEqual(['py', 'L', 'ladder-row', '--agent', 'pa-expert', '--effort', 'high', '--project', '/r', '--json'])
     expect(rowOf(JSON.stringify({ ...ROW, agent: 'pa-expert@high' }), 'pa-expert@high')?.agent).toBe('pa-expert@high')
+  })
+  test('3.38.0: a row off Fable: read from the resolver, said once with the way back, never called their choice', async () => {
+    const row = rowOf(JSON.stringify({ ...ROW, agent: 'pa-expert', model: 'claude-opus-5-6[1m]', effort: 'high', set: true, fallback: { from: 'claude-fable-5-2[1m]', until: 1_800_000_000 } }), 'pa-expert')
+    expect(row?.fallback).toEqual({ from: 'claude-fable-5-2[1m]', until: 1_800_000_000 })
+    const line = fallbackLine('pa-expert', row) ?? ''
+    expect(line).toContain('‹pa› The Fable limit is used up, so this pa-expert runs on Opus 5.6 at high. Agents on Fable 5.2 go back to it after Jan 1')
+    expect(ownChoiceLine('pa-expert', row)).toBe(null)
+    expect([fallbackLine('pa-planner', ROW), fallbackLine('pa-planner', null)]).toEqual([null, null])
+    expect(rowOf(JSON.stringify({ ...ROW, fallback: { from: 1 } }), 'pa-planner')).toEqual(ROW)
   })
   test('3.37.0: a level other than medium asked for an agent whose level is fixed; its line; the retrievers\' cap', async () => {
     expect([asksOther('pa-coder', 'high', 'x'), asksOther('retriever-code', 'max', 'x'), asksOther('Explore', 'low', ''), asksOther('pa-coder', undefined, 'fix it [effort high]')]).toEqual([true, true, true, true])

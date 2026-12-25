@@ -221,6 +221,7 @@ def _apply_usage(req, usage):
         req["split"] = False
     req["thinking"] = int(details.get("thinking_tokens")) if details and details.get("thinking_tokens") is not None else None
     req["service_tier"] = usage.get("service_tier")
+    req["speed"] = usage.get("speed")               # 3.38.1: "fast" is billed at prices.FAST
     return req
 
 

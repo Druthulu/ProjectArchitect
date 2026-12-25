@@ -10,7 +10,7 @@ import {
   batchDoneNotice, batchOf, driveOf, talkLine, withDrive, doneInName, STALL_NOTICE_MS, proposalOf,
   stopNotice, UNREAD_CHARS, cardMergeOf, openPhaseOf, finishedTaskDirs, catchUpNotice, runReviewNotice, mergeNotice, mergeText, CATCH_UP_QUESTION, mergeSeenOf, mergeSeenText, unseenMerge,
   expertsOf, formerIdsOf, MAX_FORMER, redirectOf, taskChild, manualUpdate, UPDATE_ENV, endedWords, runEndedNotice, BLOCK_CHARS,
-  offlineNotice, START_NOTICE_MARK, withoutStartNotices,
+  offlineNotice, START_NOTICE_MARK, withoutStartNotices, usageRules, limitDocOf, limitHit, limitNote, refusalOf, bufferText,
 } from './loop'
 
 // 3.32.10: a rules or candidates entry carries the planner's simple-English note under its line (the card's body).
@@ -782,5 +782,62 @@ describe('an expert whose run ended without a report (3.36.7, bfm T22)', () => {
 
   test('a stop notice carries up to BLOCK_CHARS of the text (the T22 report was 1,736 characters)', () => {
     expect(BLOCK_CHARS).toBeGreaterThanOrEqual(1_736)
+  })
+})
+
+describe('the usage limits (3.38.0, GitHub #33)', () => {
+  const NOW = 1_800_000_000_000
+  const read = (kind: string, percentUsed: number, inMs = 3_600_000): { kind: string; percentUsed: number; resetsAt: string } =>
+    ({ kind, percentUsed, resetsAt: new Date(NOW + inMs).toISOString() })
+  const TWO = { five: 2, week: 2, credits: false }
+
+  test('usageRules: the defaults, one number for both, one limit alone, and nothing unusable', () => {
+    for (const text of [null, '{', '[]', 'null', '{}', '{"usage_buffer":"9","anthropic_usage_credits":"yes"}', '{"usage_buffer":{"5h":80,"7d":-1}}']) {
+      expect(usageRules(text)).toEqual(TWO)
+    }
+    expect(usageRules('{"usage_buffer":5}')).toEqual({ five: 5, week: 5, credits: false })
+    expect(usageRules('{"usage_buffer":{"5h":0},"anthropic_usage_credits":true}')).toEqual({ five: 0, week: 2, credits: true })
+  })
+
+  test('limitHit: each tier starts a task until 88, 93 and 96%; a running one stops at 98%; the later reset wins', () => {
+    for (const [reserve, line] of [[10, 88], [5, 93], [2, 96], [0, 98]] as [number, number][]) {
+      expect(limitHit([read('five_hour', line - 0.1)], TWO, { reserve, paying: false }, NOW)).toBe(null)
+      expect(limitHit([read('five_hour', line)], TWO, { reserve, paying: false }, NOW)?.pct).toBe(line)
+    }
+    expect(limitHit([read('seven_day', 97.9)], TWO, { reserve: 10, paying: false }, NOW)).toBe(null) // the week has the buffer only
+    expect(limitHit([read('five_hour', 99), read('seven_day', 98, 9 * 3_600_000)], TWO, { reserve: 0, paying: false }, NOW)?.kind).toBe('seven_day')
+    expect(limitHit([read('five_hour', 99), read('seven_day', 100, 9 * 3_600_000)], TWO, { reserve: 0, paying: true }, NOW)?.kind).toBe('five_hour')
+    expect(limitHit([read('seven_day', 100)], TWO, { reserve: 5, paying: true }, NOW)).toBe(null)
+    expect(limitHit([read('five_hour', 100, -1), read('spend_limit', 100)], TWO, { reserve: 5, paying: false }, NOW)).toBe(null) // past its reset; not ours
+    expect(limitHit([], TWO, { reserve: 5, paying: false }, NOW)).toBe(null) // an account without a 5-hour limit
+  })
+
+  test("limitDocOf: the resolver's answer; an unreadable one is Max's room and no credits", () => {
+    expect(limitDocOf('{"reserve": 2.0, "can_pay": true, "read_at": 5, "limits": [{"kind": "five_hour", "pct": 9, "resets_at": 60}, {"kind": "x"}]}')).toEqual(
+      { reserve: 2, canPay: true, readAt: 5_000, limits: [{ kind: 'five_hour', percentUsed: 9, resetsAt: '1970-01-01T00:01:00.000Z' }] })
+    for (const text of ['', 'Traceback', '[]', 'null']) {
+      expect(limitDocOf(text)).toEqual({ reserve: 5, canPay: false, readAt: 0, limits: [] })
+    }
+  })
+
+  test('refusalOf: the last answer decides; a later answer that got through clears it', () => {
+    const row = (o: object, text = 'x'): string => JSON.stringify({ type: 'assistant', ...o, message: { content: [{ type: 'text', text }] } })
+    const quota = row({ isApiErrorMessage: true, error: 'rate_limit', quotaLimits: { rateLimitType: 'five_hour', resetsAt: 77 } })
+    expect(refusalOf(`${row({})}\n${quota}\n${JSON.stringify({ type: 'user' })}\n`)).toEqual({ kind: 'five_hour', resetsAt: 77_000 })
+    expect(refusalOf(`${quota}\n${row({})}`)).toBe(null)
+    expect(refusalOf(row({ isApiErrorMessage: true, error: 'rate_limit' }, "You've reached your Fable limit. Run /usage-credits"))?.kind).toBe('fable')
+    expect(refusalOf(row({ isApiErrorMessage: true, error: 'server_error' }, 'You reached your Fable limit'))?.kind).toBe('other')
+    expect([refusalOf(null), refusalOf(''), refusalOf('{"type":"assistant"')]).toEqual([null, null, null])
+  })
+
+  test('the note while paused, and what the expert is told', () => {
+    const held = parseLoop(JSON.stringify({ holds: ['window'], state: 'running', resumeAt: NOW, limitHold: { kind: 'seven_day', by: 'buffer', reserve: 0 },
+      task: { id: 'T7', stopped: { at: 1, status: 'limit:seven_day' } } }))
+    expect(limitNote(held)).toContain('no task · T7 is paused at the weekly limit and goes on by itself Jan ')
+    expect(limitNote({ ...held, task: null })).toContain('the next task waits at the weekly limit')
+    expect(limitNote({ ...held, holds: [] })).toBe('')
+    const text = bufferText({ kind: 'five_hour', pct: 98.44, resetsAt: NOW }, NOW)
+    expect(text).toContain('98.4% of the 5-hour limit is used')
+    expect(text).toContain('return `handoff`')
   })
 })

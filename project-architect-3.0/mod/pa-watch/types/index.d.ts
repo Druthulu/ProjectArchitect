@@ -10,6 +10,8 @@ export type Active = boolean
  * 3.37.5: `set` when the project's own `ladder` (pa.json) sets something for the agent. */
 export type LadderRow = {
   agent: string; managed: boolean; model: string; effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | ''; tier: string; source: string; set: boolean
+  /** 3.38.0: the Fable limit is used up, so the row's Fable became Opus until then (epoch s; pa/ladder_row.py). */
+  fallback?: { from: string; until: number }
 }
 
 /** 3.24 T17b: the rows resolved this session, by agent type (one tier: a planner spawn's new tier drops the others). */

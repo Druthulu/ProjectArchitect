@@ -35,6 +35,9 @@ def main(argv=None):
     if args[:1] == ["ladder"]:          # 3.37.5: the developer's own models and efforts, per subscription tier
         from pa.tiers import main as ladder_main
         return ladder_main(args[1:])
+    if args[:1] == ["limits"]:          # 3.38.0: the usage buffer and Anthropic Usage Credits (GitHub #33)
+        from pa.limits import main as limits_main
+        return limits_main(args[1:])
     if args[:1] == ["model-default"]:   # 3.37.1: the user settings' model, kept through the mod's own /model
         from pa.model_default import main as model_main
         return model_main(args[1:])

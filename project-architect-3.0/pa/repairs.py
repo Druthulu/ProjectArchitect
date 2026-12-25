@@ -546,7 +546,7 @@ def apply_turn_accounts(conn, cfg, plan):
     filled = touched = 0
     for sid in sids:
         known = conn.execute("SELECT ts, account FROM turns WHERE session_id=? AND account IS NOT NULL"
-                             " AND account NOT LIKE 'ext:%' ORDER BY ts", (sid,)).fetchall()
+                             " AND account NOT LIKE 'ext:%' AND account NOT LIKE 'credits:%' ORDER BY ts", (sid,)).fetchall()
         row = conn.execute("SELECT account FROM sessions WHERE session_id=?", (sid,)).fetchone()
         own = row[0] if row and row[0] and not str(row[0]).startswith("ext:") else None
         n = 0

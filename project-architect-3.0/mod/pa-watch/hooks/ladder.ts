@@ -51,7 +51,7 @@ export function modelName(id: string): string {
 /** 3.37.5 (developer 2026-12-24): the line shown once for each new coder or expert the project's own `ladder` runs on something
  * other than a 5.6 model at medium or below; null when it runs on what is recommended, or on PA3's own row. */
 export function ownChoiceLine(type: string, row: LadderRow | null): string | null {
-  if (row === null || !row.set || !['pa-coder', 'pa-expert'].includes(type)) {
+  if (row === null || !row.set || row.fallback !== undefined || !['pa-coder', 'pa-expert'].includes(type)) {
     return null
   }
   const recommended = /^(claude-(opus|sonnet)-5-6(?!\d)|opus$|opus\[|sonnet$|sonnet\[)/.test(row.model.trim().toLowerCase())
@@ -60,6 +60,20 @@ export function ownChoiceLine(type: string, row: LadderRow | null): string | nul
   }
   return `‹pa› This ${type} runs on ${modelName(row.model)}${row.effort === '' ? '' : ` at ${row.effort}`}, as you set it. We recommend a 5.6 model at medium: ` +
     `in our tests, higher effort cost more and didn't write better code. Why: ${EFFORT_PAGE}`
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** 3.38.0: the line shown once per Fable limit, at the first agent that starts on Opus in its place; null for any other row. */
+export function fallbackLine(type: string, row: LadderRow | null): string | null {
+  const f = row?.fallback
+  if (row === null || f === undefined) {
+    return null
+  }
+  const d = new Date(f.until * 1000)
+  const two = (n: number): string => String(n).padStart(2, '0')
+  return `‹pa› The Fable limit is used up, so this ${type} runs on ${modelName(row.model)}${row.effort === '' ? '' : ` at ${row.effort}`}. ` +
+    `Agents on ${modelName(f.from)} go back to it after ${MONTHS[d.getMonth()] ?? ''} ${String(d.getDate())}, ${two(d.getHours())}:${two(d.getMinutes())}.`
 }
 
 /** 3.37.0: a retriever's request never goes above medium, whatever its file or its spawn says; 3.37.5: one the project's own
@@ -100,7 +114,11 @@ export function rowOf(stdout: string, agent: string): LadderRow | null {
   if (r['agent'] !== agent || typeof managed !== 'boolean' || model === null || effort === null || tier === null || source === null) {
     return null
   }
-  return { agent, managed, model, effort: EFFORTS.includes(effort) ? effort as LadderRow['effort'] : '', tier, source, set: r['set'] === true }
+  const f = r['fallback'] as { from?: unknown; until?: unknown } | null | undefined
+  return {
+    agent, managed, model, effort: EFFORTS.includes(effort) ? effort as LadderRow['effort'] : '', tier, source, set: r['set'] === true,
+    ...(typeof f?.from === 'string' && typeof f.until === 'number' ? { fallback: { from: f.from, until: f.until } } : {}),
+  }
 }
 
 /** The rows with `row` kept: a row of another tier is dropped (the tier changed), so no stale row outlives it. */

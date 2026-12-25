@@ -17,7 +17,7 @@
      "modules": ["genplan", "task_log", "records", "card", "curate", "discussion", "history", "indexes",
                  "journal_rollup", "phaseend_index", "outline", "status", "audit"]},
     {"key": "tools", "name": "Guard and tools",
-     "modules": ["pa_guard", "run_cleanup", "tools", "launch", "cli", "config", "fsutil", "ladder", "tiers", "model_default", "agent_texts", "ci_features"]},
+     "modules": ["pa_guard", "run_cleanup", "tools", "launch", "cli", "config", "fsutil", "ladder", "limits", "tiers", "model_default", "agent_texts", "ci_features"]},
     {"key": "external", "name": "External coders",
      "modules": ["pa_ext", "ext_child", "sandbox_leftovers"]},
     {"key": "bench", "name": "Bench",

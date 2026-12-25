@@ -44,7 +44,7 @@ import {
   announces, editHead, feedLook, type FeedRecord, feedText, fromLog, missingNs, NUDGE, nudgeName, replyRecord, restartGate, seenBeat, senderOf, shownOf, speakerOf, staleOf, unseenFeed,
   modelName, switchHeldLines,
 } from './feed'
-import { driveOf, EXT_SEEN, EXT_STATUS, extAt, externalReminder, INTAKE_WAITS, intakeDue, LOOP_FILE, loopAgentIds, nextIdOf, ownsLoop, parseLoop, planPhase, projectName, queuedTo, RESTART_LINE, sessionTitle, setupNotice, SHELLS_FILE, shellsOf, shellsOut, statusWord, talkLine } from './loop'
+import { driveOf, EXT_SEEN, EXT_STATUS, extAt, externalReminder, INTAKE_WAITS, intakeDue, LOOP_FILE, loopAgentIds, nextIdOf, ownsLoop, parseLoop, planPhase, projectName, queuedTo, RESTART_LINE, sessionTitle, setupNotice, SHELLS_FILE, shellsOf, shellsOut, statusWord, talkLine, limitNote, usageLimit, usageRules } from './loop'
 import { desktopText, expertsOf, GUARD_TEXT, handoverText, HOOKS_ONLY_TEXT, JOURNAL_ROLLUP_MS, ownerLive, ownerProcOf, PARENTS_FILE, parentsOf, redirectOf, SECOND_WINDOW_TEXT, taskChild, withParents, withoutStartNotices } from './loop'
 import {
   answerLine, APPROVED, askBody, decisionLine, dialogCopy, DIALOG_FILE, dialogJson, FALLBACK_OPTIONS, FALLBACK_QUESTION, fallbackLine, installs, isReplan,
@@ -809,6 +809,10 @@ export const register: Register = (on, options) => {
         return (status === 'idle' || status === 'completed') &&
           isCold(Math.max(p.lastTurnAt, p.spawnedAt, x.warm.lastPingAt), now, '1h', partnerPingsLeft(x), pingAfterMs)
       }
+      // 3.38.0 (GitHub #33): at a used-up limit a request is paid by usage credits, or refused. Claude Code then keeps every agent's
+      // cache 5 minutes, whatever its file says.
+      const limitUsed = async (now: number): Promise<boolean> =>
+        usageLimit([...((await $.session.usage().catch(() => null))?.rateLimits ?? [])], now) !== null
       // The loop's expert `id`, cold (autopilot's coldOf): nothing is sent to it; the loop's `forward` request with the
       // text has the autopilot start a fresh expert with PROGRESS and the text.
       const loopExpertCold = async (x: RouterState, id: string, now: number): Promise<boolean> => {
@@ -817,7 +821,7 @@ export const register: Register = (on, options) => {
           return false
         }
         const w = x.warmAgents[id]
-        const ttl = cacheTtlOf(await $.fs.read(`${root}/.claude/agents/${t.agent}.md`).catch(() => null))
+        const ttl = (await limitUsed(now)) ? '5m' : cacheTtlOf(await $.fs.read(`${root}/.claude/agents/${t.agent}.md`).catch(() => null))
         const pingsLeft = w === undefined || w.waitCount === 0 || w.waitPings < w.waitCount
         return isCold(Math.max(t.lastCompleteAt, t.spawnedAt, w?.lastPingAt ?? 0), now, ttl, pingsLeft)
       }
@@ -1542,10 +1546,12 @@ export const register: Register = (on, options) => {
           return skip(`no wait (${status})`, { childBusy: t.childBusy === true })
         }
         const step = stepFactsOf(await $.fs.read(`${base}/${sidNow}/agents/${id}.json`).catch(() => null))
-        const ttl = cacheTtlOf(await $.fs.read(`${root}/.claude/agents/${t.agent}.md`).catch(() => null))
-        // 3.28.1 T12: the stretch's ping count, from its context at its start (its first tick).
+        const paid = await limitUsed(now)
+        const ttl = paid ? '5m' : cacheTtlOf(await $.fs.read(`${root}/.claude/agents/${t.agent}.md`).catch(() => null))
+        // 3.28.1 T12: the stretch's ping count, from its context at its start (its first tick); 3.38.0: on credits its own work's
+        // wait gets a 5-minute agent's.
         if (((await read($, stateAtom))?.warmAgents[id]?.waitCount ?? 0) === 0) {
-          await saveWarm(id, a => ({ ...a, waitCount: pingCount(step.ctx, 'expert') }), blank)
+          await saveWarm(id, a => ({ ...a, waitCount: pingCount(step.ctx, paid && waitKind !== 'question' ? 'coder' : 'expert') }), blank)
         }
         const w = (await read($, stateAtom))?.warmAgents[id] ?? blank
         const pc = await priceOf(step.model)
@@ -1738,6 +1744,11 @@ export const register: Register = (on, options) => {
           }
           warming = true
           try {
+            // 3.38.0: at a used-up limit nothing is warmed (or filed) unless the project uses credits: a ping would be refused, or billed
+            const paid = await limitUsed(await $.clock.now())
+            if (paid && !usageRules(await $.fs.read(`${root}/.claude/pa.json`).catch(() => null)).credits) {
+              return
+            }
             await warmExpert().catch(async err => log('warm.expert.error', { err: clip(String(err), 300) }))
             await warmCoders().catch(async err => log('warm.coders.error', { err: clip(String(err), 300) }))
             const st = await read($, stateAtom)
@@ -1766,17 +1777,18 @@ export const register: Register = (on, options) => {
             if (await sendFiling(st, p, status, now, count, lastRequestAt, false)) {
               return
             }
-            const d = pingDecision({ status, lastRequestAt, ctx: p.ctx }, now, { ttl: '1h', pings: st.warm.waitPings, count, pingAfterMs })
+            const d = pingDecision({ status, lastRequestAt, ctx: p.ctx }, now, { ttl: paid ? '5m' : '1h', pings: st.warm.waitPings, count, pingAfterMs })
             if (!d.ping) {
               return
             }
             const pc = await priceOf(p.model)
-            const rates = pc === null ? null : ratesFrom(pc.table, pc.lookup, p.ctx)
+            const rates1h = pc === null ? null : ratesFrom(pc.table, pc.lookup, p.ctx)
+            const rates = rates1h !== null && paid ? tierRates(rates1h, '5m') : rates1h
             const usd = rates === null ? 0 : pingUsd(p.ctx, rates)
             const rewrite = rates === null ? 0 : p.ctx * (rates.write_1h - rates.read)
             const n = st.warm.waitPings + 1
             const detail = {
-              run_id: p.agentId, session_id: sidNow, ttl: '1h', idle_s: Math.round((now - lastRequestAt) / 1000), n, via: 'mod',
+              run_id: p.agentId, session_id: sidNow, ttl: paid ? '5m' : '1h', idle_s: Math.round((now - lastRequestAt) / 1000), n, via: 'mod',
               cap: null, cap_inputs: { ctx: p.ctx, model: p.model, rewrite_usd: rewrite, ping_usd: usd },
             }
             if (python !== '' && ledger !== '') {
@@ -2105,7 +2117,10 @@ export const register: Register = (on, options) => {
         // 3.23 T5c: while a task runs, the running-now note (digest.runningNow) from the watcher's facts files.
         let running = ''
         const lt = loop.task
-        if ((loop.state === 'running' || loop.state === 'routing') && lt !== null && lt.agentId !== '') { // 3.26 T2: routing too
+        const paused = limitNote(loop) // 3.38.0: at a usage limit nothing runs, whatever loop.json's task says
+        if (paused !== '') {
+          running = paused
+        } else if ((loop.state === 'running' || loop.state === 'routing') && lt !== null && lt.agentId !== '') { // 3.26 T2: routing too
           const dir = `${root}/.run/mod/${await $.session.id()}/agents`
           const names = (await $.fs.list(dir).catch(() => [])).filter(f => f.kind === 'file' && f.name.endsWith('.json')).map(f => f.name)
           const files: [string, string][] = []

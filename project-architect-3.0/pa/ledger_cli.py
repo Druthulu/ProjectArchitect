@@ -303,7 +303,8 @@ def minimal_summary(conn, cfg):
         rows = conn.execute(
             "SELECT COALESCE(account,'(unknown)') AS account,"
             " COALESCE(SUM(cost_usd),0) AS cost FROM turns"
-            " WHERE COALESCE(account,'') NOT LIKE 'ext:%' GROUP BY 1").fetchall()  # 3.3: ext is cash
+            " WHERE COALESCE(account,'') NOT LIKE 'ext:%' AND COALESCE(account,'') NOT LIKE 'credits:%'"
+            " GROUP BY 1").fetchall()  # 3.3: ext is cash; 3.38.1: so are usage credits
     except sqlite3.DatabaseError:
         rows = []
     for row in rows:
@@ -2155,8 +2156,9 @@ def _cmd_report(args):
         winfo = (win.get("windows") or {}).get(args.window or "", {}) or {}
         entry = {
             "account": acct["account"],
-            # 3.3: an external coder's ext:<config> row is OpenRouter cash, not plan usage
-            "cash": str(acct["account"]).startswith("ext:"),
+            # 3.3: an external coder's ext:<config> row is OpenRouter cash, not plan usage; 3.38.1: credits:<login> is
+            # what Anthropic Usage Credits paid for
+            "cash": str(acct["account"]).startswith(("ext:", "credits:")),
             "cost_used": acct["cost_used"],
             "saved_measured": acct["saved_measured"],
             "saved_modeled": acct["saved_modeled"],

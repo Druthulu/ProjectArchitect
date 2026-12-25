@@ -230,98 +230,33 @@ class AgentAliveTest(unittest.TestCase):
 
 
 class WindowGateTest(unittest.TestCase):
-    """window-gate: exit 0 go / exit 3 pause at five_hour pct >= 90 (T5.c1)."""
+    """window-gate: the mod's pause at a usage limit, recorded for the statusline (3.38.0; was the check at 90%)."""
 
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp(prefix="pa3-status-gate-")
         self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
         self.root = os.path.join(self.tmpdir, "proj")
-        self.ledger = os.path.join(self.tmpdir, "ledger")
         os.makedirs(os.path.join(self.root, ".claude"))
-        os.makedirs(self.ledger)
         with open(os.path.join(self.root, ".claude", "pa.json"), "w") as fh:
             json.dump({"project": "test"}, fh)
-        self.env = {"PA_PROJECT_ROOT": self.root, "PA_LEDGER_DIR": self.ledger}
-
-    def _cache(self, pct, resets_at, ts=None):
-        with open(os.path.join(self.ledger, "usage_api.json"), "w") as fh:
-            json.dump({"ts": time.time() if ts is None else ts, "account": "a",
-                       "windows": {"five_hour": {"pct": pct, "resets_at": resets_at}}}, fh)
+        self.env = {"PA_PROJECT_ROOT": self.root}
 
     def _status(self):
         with open(os.path.join(self.root, ".run", "status.json"), encoding="utf-8") as fh:
             return json.load(fh)
 
-    @staticmethod
-    def _at_minute(minute):  # a future local time with the given minute, as epoch
-        import datetime
-        dt = datetime.datetime.fromtimestamp(time.time() + 7200).replace(minute=minute, second=20)
-        return dt.timestamp(), dt
-
-    def test_below_threshold_goes(self):
-        self._cache(89.4, time.time() + 3600)
-        p = _tool("window-gate", env_extra=self.env)
-        self.assertEqual(p.returncode, 0, p.out)
-        self.assertEqual(p.stdout, "go: five-hour window at 89%\n")
-
-    def test_at_threshold_pauses(self):
-        import datetime
-        epoch, dt = self._at_minute(10)
-        self._cache(90, epoch)
-        p = _tool("window-gate", env_extra=self.env)
-        self.assertEqual(p.returncode, 3, p.out)
-        resume = dt.replace(minute=12, second=0)
-        cron = "12 %d %d %d *" % (resume.hour, resume.day, resume.month)
-        self.assertEqual(p.stdout, "paused: five-hour window at 90%% until %s; resume scheduled %s; cron: %s\n"
-                         % (dt.strftime("%H:%M"), resume.strftime("%H:%M"), cron))
+    def test_a_pause_is_recorded_and_cleared(self):
+        p = _tool("window-gate", "--until", "2026-12-28T19:02:00.000Z", env_extra=self.env)
+        self.assertEqual((p.returncode, p.stdout), (0, "paused until 2026-12-28T19:02:00Z\n"), p.out)
         st = self._status()
-        self.assertEqual(st["kind"], "paused")
-        self.assertEqual(st["resume_cron"], cron)
-        utc = lambda d: datetime.datetime.fromtimestamp(d.timestamp(), datetime.timezone.utc).strftime(
-            "%Y-%m-%dT%H:%M:%SZ")
-        self.assertEqual(st["resume_at"], utc(resume))
-        self.assertEqual(st["resets_at"], utc(dt))
-
-    def test_half_hour_edge_adds_three(self):
-        for minute, want in ((58, "01"), (28, "31")):
-            epoch, dt = self._at_minute(minute)
-            self._cache(95.2, epoch)
-            p = _tool("window-gate", env_extra=self.env)
-            self.assertEqual(p.returncode, 3, p.out)
-            import datetime
-            resume = datetime.datetime.fromtimestamp(epoch - 20 + 180)
-            self.assertEqual(resume.strftime("%M"), want)
-            self.assertIn("resume scheduled %s; cron: %d %d %d %d *\n"
-                          % (resume.strftime("%H:%M"), resume.minute, resume.hour, resume.day,
-                             resume.month), p.stdout)
-
-    def test_missing_cache_goes(self):
-        p = _tool("window-gate", env_extra=self.env)
-        self.assertEqual(p.returncode, 0, p.out)
-        self.assertEqual(p.stdout, "go: no fresh usage data\n")
-
-    def test_stale_cache_goes(self):
-        self._cache(99, time.time() + 3600, ts=time.time() - 31 * 60)
-        p = _tool("window-gate", env_extra=self.env)
-        self.assertEqual(p.returncode, 0, p.out)
-        self.assertEqual(p.stdout, "go: no fresh usage data\n")
-
-    def test_reset_past_goes(self):
-        self._cache(99, time.time() - 5)
-        p = _tool("window-gate", env_extra=self.env)
-        self.assertEqual(p.returncode, 0, p.out)
-        self.assertEqual(p.stdout, "go: no fresh usage data\n")
-
-    def test_go_after_pause_clears(self):
-        epoch, _dt = self._at_minute(10)
-        self._cache(92, epoch)
-        self.assertEqual(_tool("window-gate", env_extra=self.env).returncode, 3)
-        self._cache(12, epoch)
-        p = _tool("window-gate", env_extra=self.env)
-        self.assertEqual(p.returncode, 0, p.out)
+        self.assertEqual((st["kind"], st["resume_at"]), ("paused", "2026-12-28T19:02:00Z"))
+        p = _tool("window-gate", env_extra=self.env)            # a mod from before 3.38.0
+        self.assertEqual((p.returncode, p.stdout), (0, "go\n"), p.out)
         st = self._status()
-        for k in ("kind", "resets_at", "resume_at", "resume_cron"):
-            self.assertIsNone(st[k], k)
+        self.assertEqual((st["kind"], st["resume_at"]), (None, None))
+
+    def test_a_bad_time_is_refused(self):
+        self.assertEqual(_tool("window-gate", "--until", "soon", env_extra=self.env).returncode, 2)
 
 
 if __name__ == "__main__":

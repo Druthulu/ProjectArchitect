@@ -272,7 +272,7 @@ describe('autopilot loop', () => {
     await $.session.start(START)
     await clock.advance(2_000)
     expect(w.runs.map(r => r.slice(1, 3).join(' '))).toEqual([
-      'tools/launch.py --state-json', 'tools/managed.py drift', 'tools/plan_edit.py next', 'tools/status.py window-gate', 'tools/status.py set', 'rev-parse HEAD',
+      'tools/launch.py --state-json', 'tools/managed.py drift', 'tools/plan_edit.py next', '/.claude/pa3/pa_ledger.py limits', 'tools/status.py set', 'rev-parse HEAD',
       'tools/card.py slice', 'tools/records.py inforce', 'tools/plan_edit.py show',
     ])
     // 3.31 T4: the in-force outcomes that bind work, asked beside the card; none printed: no block.
@@ -667,25 +667,6 @@ RECOMMENDED: A`))
     const end = w.files.get(entries(w, 'T1-end')[0] ?? '') ?? ''
     expect(end).toContain('Finished the parser; the gate passes.')
     expect(end).not.toContain('no contract')
-  })
-
-  test('the window hold: exit 3 holds until status.json resume_at, then the spawn', async ($, on) => {
-    const clock = mock.clock(on, { now: 1_000 })
-    const w = world(on, { [`${ROOT}/.run/status.json`]: JSON.stringify({ kind: 'paused', resume_at: '1970-01-01T00:01:00Z' }) })
-    let pct = 95
-    w.answer = argv => (argv[1] === 'tools/status.py' && argv[2] === 'window-gate' && pct >= 90 ? { exitCode: 3, stdout: 'pause', stderr: '' } : defaultAnswer(argv))
-    await $.session.start(START)
-    await clock.advance(2_000)
-    let l = loopOf(w)
-    expect([l.holds, l.resumeAt]).toEqual([['window'], 60_000])
-    expect(w.spawns.length).toBe(0)
-    pct = 50
-    await clock.advance(30_000)
-    expect(w.spawns.length).toBe(0)
-    await clock.advance(30_000)
-    await clock.advance(2_000)
-    l = loopOf(w)
-    expect([l.holds, l.resumeAt, l.task?.agentId]).toEqual([[], 0, 'E1'])
   })
 
   test('another session owning a fresh heartbeat keeps this one out', async ($, on) => {
@@ -2204,6 +2185,229 @@ describe('plan install (T6a1)', () => {
     w.files.set(DIALOG, JSON.stringify({ open: false, id: 'x', at: NOW, kind: 'plan' }))
     await clock.advance(2_000)
     expect(w.spawns.length).toBe(1)
+  })
+})
+
+// 3.38.0 (GitHub #33): the usage buffer, the room a new task needs, Anthropic Usage Credits, and a refused request read from its row.
+type Reading = { kind: string; percentUsed: number; resetsAt: string }
+describe('the usage buffer and credits (3.38.0)', () => {
+  const HOUR = 3_600_000
+  const at = (ms: number): string => new Date(ms).toISOString()
+  const five = (pct: number, reset = NOW + HOUR): Reading => ({ kind: 'five_hour', percentUsed: pct, resetsAt: at(reset) })
+  const week = (pct: number, reset = NOW + 48 * HOUR): Reading => ({ kind: 'seven_day', percentUsed: pct, resetsAt: at(reset) })
+  const paText = (o: Record<string, unknown>): string => JSON.stringify({ ...JSON.parse(PA) as object, ...o })
+  type L = Loop & { limitHold?: { kind: string; by: string }; creditsSaid?: number }
+  /** A world whose live readings, `limits rules` answer and transcript lines the test sets. */
+  const limited = (on: On, files: Record<string, string>, readings: Reading[], rules: Record<string, unknown> = {}): { w: W; logs: string[]; set: (r: Reading[]) => void; rules: Record<string, unknown> } => {
+    const w = world(on, files)
+    w.spawns.push({ type: 'seeded', prompt: '', description: 'the expert at work' }) // the next one is E2, as the engine never reuses an id
+    const logs: string[] = []
+    let now = readings
+    on('session.usage', async () => ({ value: { startedAt: 0, context: {}, rateLimits: now } as never }))
+    on('ui.log', async ($, e) => {
+      logs.push(e.text)
+      return { value: undefined }
+    })
+    const doc: Record<string, unknown> = { reserve: 5, can_pay: false, why: '', read_at: NOW / 1000, limits: [], ...rules }
+    w.answer = argv => (argv[2] === 'limits' ? ok(`${JSON.stringify(doc)}\n`) : defaultAnswer(argv))
+    return { w, logs, set: r => { now = r }, rules: doc }
+  }
+  const l3 = (w: W): L => JSON.parse(w.files.get(LOOP) ?? '{}') as L
+  const asks = (w: W): string[] => w.sends.filter(t => t.includes('so this task pauses now'))
+  const handoff = 'Wrote the progress file.\n\nSTATUS: handoff\nLOG: logs/T1.md'
+
+  test('a new task with too little room waits for the reset, says so once, then starts', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { w, logs, set } = limited(on, {}, [five(93), week(40)])
+    await $.session.start(START)
+    await clock.advance(2_000)
+    expect([l3(w).holds, l3(w).resumeAt, l3(w).limitHold]).toEqual([['window'], NOW + HOUR + 120_000, { kind: 'five_hour', by: 'start', reserve: 5 }])
+    expect(logs.length).toBe(1)
+    expect(logs[0]).toContain('T1 waits: 93% of the 5-hour limit is used. Starts at ')
+    expect(ran(w, 'tools/status.py window-gate')[0]).toEqual(['py', 'tools/status.py', 'window-gate', '--until', at(NOW + HOUR + 120_000)])
+    await clock.advance(60_000)
+    expect(experts(w).length).toBe(0)
+    set([five(1, NOW + 6 * HOUR), week(40)])
+    await clock.advance(4_000)
+    expect([l3(w).holds, experts(w).length, l3(w).limitHold]).toEqual([[], 1, undefined])
+  })
+
+  test('room by tier: 92% starts on Max, 95.9% on Ultra; with no live reading the last known one counts', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { w, set, rules } = limited(on, {}, [], { limits: [{ kind: 'five_hour', pct: 93, resets_at: (NOW + HOUR) / 1000 }] })
+    await $.session.start(START)
+    await clock.advance(2_000)
+    expect([l3(w).holds, l3(w).limitHold?.kind]).toEqual([['window'], 'five_hour'])
+    set([five(92)])
+    rules['reserve'] = 2
+    await clock.advance(4_000)
+    expect([l3(w).holds, experts(w).length]).toEqual([[], 1])
+  })
+
+  for (const [name, limits, kind] of [['5-hour', [five(98), week(40)], 'five_hour'], ['weekly', [five(10), week(98)], 'seven_day']] as [string, Reading[], string][]) {
+    test(`at 98% of the ${name} limit the running task is asked once to hand over; its hand-off waits, then a fresh expert goes on`, async ($, on) => {
+      const clock = mock.clock(on, { now: NOW })
+      const { w, logs, set } = limited(on, { [LOOP]: running() }, [five(97.9), week(97.9)])
+      setStatus(w, 'E1', 'running')
+      await $.session.start(START)
+      await clock.advance(4_000)
+      expect(asks(w).length).toBe(0)
+      set(limits)
+      await clock.advance(200_000)
+      expect(asks(w).length).toBe(1)
+      expect(asks(w)[0]).toContain(`98% of the ${name} limit is used`)
+      expect(asks(w)[0]).toContain('never stop it')
+      expect(logs[0]).toContain('T1 is saving its progress and will pause')
+      expect([l3(w).holds, l3(w).task?.agentId]).toEqual([[], 'E1'])
+      await $.turn.complete(complete('E1', handoff))
+      await clock.advance(60_000)
+      const reset = Date.parse(limits.find(x => x.kind === kind)?.resetsAt ?? '')
+      expect([l3(w).holds, l3(w).resumeAt, l3(w).limitHold, experts(w).length]).toEqual([['window'], reset + 120_000, { kind, by: 'buffer', reserve: 0 }, 0])
+      expect(logs[1]).toContain(`T1 paused with its progress saved: 98% of the ${name} limit is used. Resumes `)
+      set([])
+      w.files.set(LOOP, JSON.stringify({ ...JSON.parse(w.files.get(LOOP) ?? '{}') as object, resumeAt: NOW }))
+      await clock.advance(6_000)
+      expect(experts(w).length).toBe(1)
+      expect(experts(w)[0]?.prompt).toContain('PROGRESS: phase-ends/current/TASK_PROGRESS.md')
+      expect([l3(w).holds, l3(w).task?.attempt, notices(w).length]).toEqual([[], 2, 0])
+    })
+  }
+
+  test('a refused send is tried again after a minute; the buffer of pa.json counts', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { w } = limited(on, { [LOOP]: running(), [`${ROOT}/.claude/pa.json`]: paText({ usage_buffer: { '5h': 10, '7d': 2 } }) }, [five(90)])
+    setStatus(w, 'E1', 'running')
+    w.deliver = false
+    await $.session.start(START)
+    await clock.advance(30_000)
+    expect(asks(w).length).toBe(1)
+    await clock.advance(40_000)
+    expect(asks(w).length).toBe(2)
+  })
+
+  const CREDITS = { [`${ROOT}/.claude/pa.json`]: paText({ anthropic_usage_credits: true }) }
+  test('credits that can pay: the week has no buffer, work goes on at 100%, Claude is told once; the 5-hour buffer still pauses', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { w, set } = limited(on, { ...CREDITS, [LOOP]: running() }, [five(10), week(99)], { can_pay: true })
+    setStatus(w, 'E1', 'running')
+    await $.session.start(START)
+    await clock.advance(60_000)
+    expect([asks(w).length, notices(w).length]).toEqual([0, 0])
+    set([five(12), week(100)])
+    await clock.advance(120_000)
+    expect(asks(w).length).toBe(0)
+    expect(notices(w).length).toBe(1)
+    expect(notices(w)[0]?.input.text).toContain('Anthropic Usage Credits pay for the work from now on')
+    expect(notices(w)[0]?.input.text).toContain('about 4 to 30 times less')
+    expect(ran(w, '/.claude/pa3/pa_ledger.py limits rules').length).toBeLessThan(4) // Anthropic is not asked at every tick
+    set([five(98), week(100)])
+    await clock.advance(4_000)
+    expect(asks(w).length).toBe(1)
+    expect(asks(w)[0]).toContain('5-hour limit')
+  })
+
+  test("credits on but off or empty in the account: the weekly buffer counts", async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { w } = limited(on, { ...CREDITS, [LOOP]: running() }, [week(98)], { can_pay: false })
+    setStatus(w, 'E1', 'running')
+    await $.session.start(START)
+    await clock.advance(4_000)
+    expect(asks(w).length).toBe(1)
+  })
+
+  const paused = (by: string): string => running({ holds: ['window'], resumeAt: NOW + 48 * HOUR, limitHold: { kind: 'seven_day', by, reserve: 0 },
+    task: { ...(JSON.parse(running()) as { task: object }).task, agentId: '', stopped: { at: NOW, status: 'limit:seven_day' } } })
+  for (const by of ['buffer', 'refused']) {
+    test(`credits turned on during a weekly pause (${by}): the work goes on at once`, async ($, on) => {
+      const clock = mock.clock(on, { now: NOW })
+      const { w, rules } = limited(on, { [LOOP]: paused(by) }, [week(100)])
+      await $.session.start(START)
+      await clock.advance(30_000)
+      expect([l3(w).holds, experts(w).length]).toEqual([['window'], 0])
+      rules['can_pay'] = true
+      w.files.set(`${ROOT}/.claude/pa.json`, CREDITS[`${ROOT}/.claude/pa.json`] ?? '')
+      await clock.advance(6_000)
+      expect([l3(w).holds, experts(w).length]).toEqual([[], 1])
+    })
+  }
+
+  test('a smaller buffer ends a pause at the buffer, never one of a refused request', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { w } = limited(on, { [LOOP]: paused('refused'), [`${ROOT}/.claude/pa.json`]: paText({ usage_buffer: 0 }) }, [week(98)])
+    await $.session.start(START)
+    await clock.advance(6_000)
+    expect([l3(w).holds, experts(w).length]).toEqual([['window'], 0])
+    w.files.set(LOOP, paused('buffer'))
+    await clock.advance(6_000)
+    expect([l3(w).holds, experts(w).length]).toEqual([[], 1])
+  })
+
+  test('the 5-hour pause over, the week at 98%: the task waits on for the week, and nothing starts in between', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const held = JSON.parse(paused('buffer')) as { task: object }
+    const { w, logs } = limited(on, { [LOOP]: JSON.stringify({ ...held, resumeAt: NOW + 4_000, limitHold: { kind: 'five_hour', by: 'buffer', reserve: 0 } }) }, [five(98, NOW + 1_000), week(98)])
+    await $.session.start(START)
+    await clock.advance(12_000)
+    expect([l3(w).holds, l3(w).limitHold?.kind, l3(w).resumeAt, experts(w).length]).toEqual([['window'], 'seven_day', NOW + 48 * HOUR + 120_000, 0])
+    expect(logs.length).toBe(1)
+  })
+
+  test('a session start in the buffer wakes no cut-off expert: the task waits for the reset', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { w } = limited(on, { [LOOP]: running({ ownerSid: 'S0', heartbeatAt: NOW - 120_000 }) }, [], { limits: [{ kind: 'seven_day', pct: 98, resets_at: (NOW + HOUR) / 1000 }] })
+    w.list = []
+    await $.session.start(START)
+    await clock.advance(6_000)
+    expect([l3(w).holds, l3(w).limitHold?.by, w.sends.length, experts(w).length]).toEqual([['window'], 'buffer', 0, 0])
+  })
+
+  // The rows as Claude Code writes them (2.1.328 and 2.1.296, seen in real transcripts).
+  const row = (o: object, text: string): string => JSON.stringify({ type: 'assistant', isApiErrorMessage: true, ...o, message: { model: '<synthetic>', content: [{ type: 'text', text }] } })
+  const TP = '/p/S1/subagents/agent-E1.jsonl'
+  const failed = async ($: { classic: { SessionStart: (e: never) => Promise<unknown> }; session: { start: (e: typeof START) => Promise<unknown> } }, w: W, line: string): Promise<void> => {
+    w.files.set(TP, `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'working' }] } })}\n${line}\n`)
+    setStatus(w, 'E1', 'failed')
+    await $.classic.SessionStart({ source: 'startup', session_id: 'S1', transcript_path: '/p/S1.jsonl' } as never)
+    await $.session.start(START)
+  }
+  const QUOTA = (type: string, reset: number): object => ({ error: 'rate_limit', apiErrorStatus: 429, quotaLimits: { status: 'rejected', rateLimitType: type, resetsAt: reset / 1000, overageDisabledReason: 'org_level_disabled' } })
+
+  test('a refused request names its limit and its reset, whatever the percentage says', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { w } = limited(on, { [LOOP]: running() }, [five(99), week(97)])
+    await failed($ as never, w, row(QUOTA('seven_day', NOW + 5 * HOUR), "You've hit your weekly limit"))
+    await clock.advance(2_000)
+    expect([l3(w).holds, l3(w).resumeAt, l3(w).limitHold]).toEqual([['window'], NOW + 5 * HOUR + 120_000, { kind: 'seven_day', by: 'refused', reserve: 0 }])
+  })
+
+  test('while credits pay, a failure for another reason is no limit: the stopped hold and its notice', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { w } = limited(on, { ...CREDITS, [LOOP]: running() }, [five(10), week(100)], { can_pay: true })
+    await failed($ as never, w, row({ error: 'server_error' }, 'API Error: No response from API'))
+    await clock.advance(2_000)
+    expect(l3(w).holds).toEqual(['stopped'])
+  })
+
+  test('refused while credits were thought to pay: the pause holds until a newer reading says they do', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { w, rules } = limited(on, { ...CREDITS, [LOOP]: running() }, [five(10), week(100)], { can_pay: true, read_at: (NOW - HOUR) / 1000 })
+    await failed($ as never, w, row(QUOTA('seven_day', NOW + 5 * HOUR), "You've hit your weekly limit"))
+    await clock.advance(60_000)
+    expect([l3(w).holds, experts(w).length]).toEqual([['window'], 0])
+    rules['read_at'] = (NOW + 700_000) / 1000
+    await clock.advance(540_000) // the next question to Anthropic, 10 minutes after the last
+    await clock.advance(6_000)
+    expect([l3(w).holds, experts(w).length]).toEqual([[], 1])
+  })
+
+  test('refused at the Fable limit: no pause and no "reason unknown"; the refusal is filed and a fresh expert goes on', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { w, logs } = limited(on, { [LOOP]: running() }, [five(10), week(40)])
+    await failed($ as never, w, row({ error: 'rate_limit', apiErrorStatus: 429 }, "You've reached your Fable limit. Run /usage-credits to continue or switch models with /model."))
+    await clock.advance(6_000)
+    expect(ran(w, '/.claude/pa3/pa_ledger.py limits rules').some(r => r.includes('--fable-refused'))).toBe(true)
+    expect([l3(w).holds, experts(w).length, notices(w).length]).toEqual([[], 1, 0])
+    expect(logs).toContain('‹pa› T1 goes on with a fresh expert: the Fable limit is reached.')
   })
 })
 

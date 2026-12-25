@@ -610,8 +610,11 @@ def _gather(payload, cfg):
         pass
     # 3.3: the external coders' totals the launcher writes (tools/pa_ext.py); bad or missing -> None
     ext = _read_json(os.path.join(project, ".run", "mod", sid, "ext.json"), None) if sid else None
+    # 3.38.0: what Anthropic Usage Credits paid for since a limit was used up (pa/limits.py write_spent)
+    credits = _read_json(os.path.join(paths.ledger_dir(), "credits.json"), None)
     return {
         "ext": ext if isinstance(ext, dict) else None,
+        "credits": credits if isinstance(credits, dict) else None,
         "sid": sid, "project": project, "paths": pj, "pa_json": pa_json,
         "phase_plan": phase_plan, "summary": summary, "running": running,
         "status": status if isinstance(status, dict) else None, "account": account,
@@ -1023,8 +1026,10 @@ def _line2(payload, ctx, cfg, sl, now):
     # window-gate pause (status.py window-gate): shown until the scheduled resume passes
     resume = parse_epoch(status.get("resume_at")) if _text(status.get("kind")) == "paused" else None
     if resume is not None and now < resume:
-        segments.append(_seg("paused until %s" % time.strftime("%H:%M", time.localtime(resume)),
-                             YELLOW, colors))
+        # 3.38.0: a pause at the weekly limit names its day
+        at, today = time.localtime(resume), time.localtime(now)
+        day = "" if at[:3] == today[:3] else "%s %d, " % (time.strftime("%b", at), at.tm_mday)
+        segments.append(_seg("paused until %s%s" % (day, time.strftime("%H:%M", at)), YELLOW, colors))
 
     warm = _warm_pings(ctx.get("project"), now, run_id)
     if warm:
@@ -1610,6 +1615,35 @@ def _line_external(ext, cfg, now=None):
         text = "no cap" if any(v is None for v in left) else "%s left" % fmt_money(sum(left))
         segments.append(_seg(text, None, colors))
     return _join(segments, colors)
+
+
+EXTERNAL_PAGE = "https://github.com/Druthulu/ProjectArchitect/wiki/External-coders"
+
+
+def _lines_credits(ctx, cfg, now):
+    """3.38.0 (GitHub #33): ``Anthropic Usage Credits · 3.1M tokens · $4.20 spent · $40.00 monthly limit`` while credits pay, and under
+    it, unless this session has external coders already, where the same coding costs less.
+
+    The cost is ours, from API prices, since the limit was used up.  ``$15.80 left`` stands in place of the monthly limit when
+    Anthropic reports a balance (3.38.1)."""
+    doc = ctx.get("credits") or {}
+    if not (_num(doc.get("until"), 0) or 0) > now or not (_num(doc.get("usd"), 0) or 0) > 0 \
+            or _account_key(doc.get("account")) != _account_key(ctx.get("account")):
+        return []
+    colors = cfg["colors"]
+    segments = [_seg("Anthropic Usage Credits", YELLOW, colors),
+                _seg("%s tokens" % fmt_tokens(doc.get("tokens") or 0), None, colors),
+                _seg("%s spent" % fmt_money(doc["usd"]), None, colors)]
+    money = _text(doc.get("currency")) or "USD"
+    for key, word in (("left", "left"), ("limit", "monthly limit")):
+        amount = _num(doc.get(key), None)
+        if amount is not None:
+            segments.append(_seg("%s %s" % (fmt_money(amount) if money == "USD" else "%.2f %s" % (amount, money), word), None, colors))
+            break
+    out = [_join(segments, colors)]
+    if not _line_external(ctx.get("ext"), cfg, now):
+        out.append(_paint("External coders cost about 4 to 30 times less in our bench: %s" % EXTERNAL_PAGE, DIM, colors))
+    return out
 
 
 # --------------------------------------------------------------------------- line 4
@@ -2464,6 +2498,7 @@ def render(payload, cfg=None):
         line = _line_external(ctx.get("ext"), sl)
         if line:
             lines.append(line)
+        lines.extend(_lines_credits(ctx, sl, now))
     if sl["lines"] >= 4 and sl["show"].get("project_line", True):
         line = _line_project(payload, ctx, cfg, sl, now)
         if line:
@@ -2822,12 +2857,28 @@ def _run_jobs(jobs, cfg):
                 usage_api.poll(cfg, account=account)
         except Exception:
             pass
+        _write_credits(account)
         # finished agents that missed their SubagentStop (T1.c6, at most once per 60 s)
         try:
             from . import liveness
             liveness.sweep_if_due(sid, cfg)
         except Exception:
             pass
+
+
+def _write_credits(account):
+    """3.38.0: ``credits.json`` for the credits line; nothing is opened while the login has no credits on."""
+    try:
+        from . import db, limits
+        if not (limits.credits() or {}).get("enabled") and not os.path.exists(limits._ledger(limits.SPENT)):
+            return
+        conn = db.connect()
+        try:
+            limits.write_spent(conn, account)
+        finally:
+            db.close(conn)
+    except Exception as exc:
+        _log("statusline.credits_failed", err=repr(exc))
 
 
 def run_background():

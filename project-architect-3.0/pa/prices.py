@@ -278,6 +278,11 @@ def tokenizer_for(model, at=None):
     return p["tokenizer"] if p else None
 
 
+# 3.38.1: fast mode is billed at twice every rate (Fable 5.2 16/80, Opus 5.5 8/40, Opus 5 10/50; seen 2026-12-24: a message of
+# 42,481 tokens into the 1-hour cache took $0.68 off a balance)
+FAST = 2.0
+
+
 def _num(*vals):
     for v in vals:
         if isinstance(v, bool):
@@ -360,6 +365,8 @@ def cost_of(usage, model, ttl_default="1h", at=None, ctx=None):
     if ctx is None:
         ctx = f["input"] + f["cache_write"] + f["cache_read"]
     r, tier = rates_for(p, ctx)
+    if isinstance(usage, dict) and usage.get("speed") == "fast":
+        r = {k: v * FAST if k in ("input", "write_5m", "write_1h", "read", "output") else v for k, v in dict(r).items()}
     parts["prompt_tier"] = tier == "prompt"
     parts["input"] = f["input"] * r["input"] / 1e6
     parts["write_5m"] = w5 * r["write_5m"] / 1e6
