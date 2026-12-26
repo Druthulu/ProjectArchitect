@@ -73,6 +73,11 @@ class TestRender(unittest.TestCase):
                           ["pa-expert@high", "pa-claude", "auditor", "pa-planner model", "pa-planner x", "y"]))
         both = {"pro": {"pa-coder": planner}, "ultra": {"auditor": planner}}
         self.assertEqual(ladder.tidy(both, "max5"), (both, []))
+        # 3.39.0: a retriever's inherit sets nothing (its effort still does); a coder's is kept
+        self.assertEqual(ladder.tidy({"max": {"retriever-code": {"model": "inherit"}, "retriever-web": {"model": " Inherit ", "effort": "low"},
+                                              "pa-coder": {"model": "inherit"}}}, "max5"),
+                         ({"max": {"retriever-web": {"effort": "low"}, "pa-coder": {"model": "inherit"}}},
+                          ["retriever-code", "retriever-web model"]))
         self.assertEqual(ladder.tidy({"Max 20x": {"auditor": planner}, "max5": {}, "pa-coder": coder, "pro": {"pa-coder": planner}}, "pro"),
                          (both, []))                                    # under a tier wins over one without
         for raw in (None, [], "x", {}):

@@ -273,6 +273,9 @@ def main(argv=None):
     if [x for x in agents if x not in ladder.SLOTS]:
         sys.stderr.write("ladder: no such agent: %s. One of: %s\n" % (a.agent, ", ".join(ladder.SLOTS)))
         return 2
+    if a.do == "set" and ladder.inherits(a.model) and [x for x in agents if x in ladder.RETRIEVERS]:   # 3.39.0
+        sys.stderr.write("ladder: retrievers don't inherit the session's model; they run on Haiku. Nothing changed.\n")
+        return 2
     ladders, _dropped = ladder.tidy(pa.get("ladder"), live)
     mine = ladders.setdefault(ladder.NAMES[tier], {})
     if a.do == "set":

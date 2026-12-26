@@ -1,6 +1,6 @@
 # Installing Project Architect 3.0
 
-Project Architect 3.0, version 3.38.1: PA 3.3 (the version is the phase that published it).
+Project Architect 3.0, version 3.39.0: PA 3.3 (the version is the phase that published it).
 
 PA 3.2 is one session: you open a bare `claude` and talk with Claude, your partner. When you
 approve a plan, the mod (a Claude Code plugin the installer sets up) runs its tasks inside that
@@ -221,7 +221,8 @@ The deep row is the thinker spawned with `[effort deep]`.
   one of the tier you are on counts: `"ladder": {"pro": {"pa-coder": {"model": "claude-opus-5-6[1m]"}}, "max": {"pa-planner":
   {"model": "claude-fable-5-2[1m]", "effort": "xhigh"}}}`. `/ladder` shows it, Claude changes it when you ask, and
   `pa_ledger.py ladder show|set|clear` does the same by hand. It can set the six agents, the three retrievers and
-  `pa-thinker@deep` (the deep row): a model, an effort (`low`, `medium`, `high`, `xhigh`, `max`) or both. It wins over the preset,
+  `pa-thinker@deep` (the deep row): a model, an effort (`low`, `medium`, `high`, `xhigh`, `max`) or both; a retriever never
+  `inherit` (3.39.0). It wins over the preset,
   survives updates and counts from the next agent on; an agent at work keeps what it started with. PA3 recommends a 5.6
   model at medium for experts and coders and says so once for each new one that runs on something else.
 - **Another subscription tier** is seen at the start of a session and of every agent. Claude says so once, the ladder of that tier
@@ -308,6 +309,11 @@ after the reset; `usage_buffer` (`{"5h": 2, "7d": 2}`) says how much is kept for
 ([Usage limits](https://github.com/Druthulu/ProjectArchitect/wiki/Usage-limits),
 [Usage credits](https://github.com/Druthulu/ProjectArchitect/wiki/Usage-credits)). Tell Claude, or run
 `python ~/.claude/pa3/pa_ledger.py limits set`.
+
+**`gateway_limits`.** Off by default. `true` when a gateway in front of Claude Code handles the usage limits itself: no
+buffer, no check of a new task's room and no switch from Fable to Opus; a limit an agent really hits still pauses its task
+([Using a gateway](https://github.com/Druthulu/ProjectArchitect/wiki/Using-a-gateway)). Tell Claude "my gateway handles usage
+limits", or run `python ~/.claude/pa3/pa_ledger.py limits set --gateway on`.
 
 **`drive`.** `.claude/pa.json` `drive` says how work runs. `autopilot`, the default, runs a plan's
 tasks one after another up to the close question. In `coop` nothing runs while you and Claude talk:

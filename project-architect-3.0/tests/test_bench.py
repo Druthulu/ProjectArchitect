@@ -159,7 +159,7 @@ class BenchRun(unittest.TestCase):
         self.assertEqual((t["turns"], t["turns_source"], t["cache_write"]), (2, "transcript", 40))
         self.assertEqual((coder["model"], coder["effort"], coder["w5h_before"]), ("claude-opus-5-6", "medium", 10.0))
         self.assertEqual(doc["claude_code"], "2.1.282")
-        self.assertEqual(doc["harness_version"], "3.38.1")        # I11: the package VERSION
+        self.assertEqual(doc["harness_version"], "3.39.0")        # I11: the package VERSION
         self.assertIn("coder pa-coder claude-opus-5-6/medium pass 4/4", text)   # 3.25 T6a: was coder-opus55
         readme = (SCRATCH / "README.md").read_text(encoding="utf-8")
         self.assertIn("| canary | max20 | coder | pa-coder |", readme)   # 3.10.6 T6: preset column
@@ -656,6 +656,19 @@ class BenchRun(unittest.TestCase):
         rc, text = self.run_bench("canary", "--force", "--no-stop")
         self.assertEqual(rc, 0, text)
         self.assertEqual(len(self.calls()), 7)   # 3.27 T6: was 6 (+ partner p04)
+
+    def test_a_gateway_that_handles_the_limits_skips_the_window(self):
+        """3.39.0 (GitHub #32): pa.json gateway_limits on: no window poll, no refusal, as an external run."""
+        (SCRATCH / ".claude").mkdir(exist_ok=True)
+        (SCRATCH / ".claude" / "pa.json").write_text(json.dumps({"gateway_limits": True}), encoding="utf-8")
+        self.addCleanup((SCRATCH / ".claude" / "pa.json").unlink)
+        self.no_poll()
+        rc, text = self.run_bench("canary")
+        self.assertEqual(rc, 0, text)
+        self.assertIn("window: not used (your gateway handles usage limits)", text)
+        self.assertEqual(bench._env().get("ANTHROPIC_API_KEY"), "must-not-leak")    # the gateway's key, kept for its runs
+        (SCRATCH / ".claude" / "pa.json").write_text(json.dumps({"gateway_limits": False}), encoding="utf-8")
+        self.assertNotIn("ANTHROPIC_API_KEY", bench._env())                         # off: the subscription, as always
 
     def test_repeat_two_attempts(self):
         """T5 (3.9.7): --repeat 2 clones <id>/a1, a2; records id-major with attempt 1/2; first task's attempt 1

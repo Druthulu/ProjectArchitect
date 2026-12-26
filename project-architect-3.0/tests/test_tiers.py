@@ -167,6 +167,16 @@ class TiersTest(unittest.TestCase):
             self.assertIn(why, out)
         self.assertIsNone(self.ladder())
 
+    def test_a_retriever_never_inherits(self):
+        """3.39.0: a retriever is small on purpose: `inherit` is refused, for one or all three; the others may inherit."""
+        for who in ("retriever-code", "retrievers"):
+            rc, out = self.run_cli("set", who, "--model", "inherit")
+            self.assertEqual(rc, 2)
+            self.assertIn("retrievers don't inherit the session's model; they run on Haiku. Nothing changed.", out)
+        self.assertIsNone(self.ladder())
+        self.assertEqual(self.run_cli("set", "retriever-code", "--model", "claude-sonnet-5-6")[0], 0)
+        self.assertEqual(self.run_cli("set", "coder", "--model", "inherit")[0], 0)
+
     def test_model_names(self):
         self.assertEqual([tiers._model(w) for w in ("opus", "Fable 5.2", "claude-sonnet-5-6", "Claude Opus 5.5", "claude-haiku-5-5[1m]", "group/astra")],
                          [OPUS, FABLE, "claude-sonnet-5-6[1m]", "claude-opus-5-5[1m]", "claude-haiku-5-5[1m]", "group/astra"])

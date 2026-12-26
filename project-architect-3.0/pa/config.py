@@ -9,7 +9,7 @@ Public:
     save(cfg, path=None)            atomic write of slim(cfg) (user-set keys and overrides only)
     slim(cfg, dropped=None)         cfg minus current/past defaults; USER_KEYS and the full
                                     statusline.show block always kept (issue #10)
-    show_block(show)                statusline.show in full: the four row switches
+    show_block(show)                statusline.show in full: the row switches (seven since 3.39.0)
     audit(raw)                      raw config.json -> [(kind, dotted, value, detail)]
                                     kinds past_default | retired_model | unknown_key
     enabled(cfg=None)               False when config.enabled is off or PA_LEDGER_OFF=1
@@ -118,7 +118,9 @@ DEFAULTS = {
         "pace_left_green": 14, "pace_left_yellow": 10,
         # issue #10: one switch per row; every other part always shows. config.json always
         # carries this block in full (slim). Was a key per part and "fewer_numbers": False.
-        "show": {"pace_line": True, "session_line": True, "project_line": True, "account_line": True},
+        # 3.39.0: the External, Anthropic Usage Credits and Gateway lines have one too.
+        "show": {"pace_line": True, "session_line": True, "project_line": True, "account_line": True,
+                 "external_line": True, "credits_line": True, "gateway_line": True},
     },
     "ledger": {"lock_inline_max_bytes": 20000000, "disk_min_free_mb": 50,
                "wal_size_limit": 4194304, "retain_samples_days": 120},
@@ -195,7 +197,7 @@ SUPERSEDED = {
     "seed.growth_pct": [20],                 # retired key: the seed alert keeps only its cap (3.28 T4e)
 }
 
-# issue #10: the per-part statusline switches, retired; only the four row switches remain
+# issue #10: the per-part statusline switches, retired; only the row switches remain
 RETIRED_SHOW = ("model", "effort", "ctx", "five_hour", "five_hour_pace", "seven_day_meter", "fable",
                 "generation", "phase", "task", "agent", "progress", "next_task",
                 "session_cost", "session_saved", "session_window_saved", "session_usage",
@@ -287,7 +289,7 @@ def user_layer(path=None):
 
 
 def show_block(show):
-    """``statusline.show`` in full (issue #10): the four row switches in the defaults' order,
+    """``statusline.show`` in full (issue #10): the row switches in the defaults' order,
     the given values over the defaults; any other key left out."""
     show = show if isinstance(show, dict) else {}
     return dict((k, bool(show.get(k, v))) for k, v in DEFAULTS["statusline"]["show"].items())
@@ -297,7 +299,7 @@ def save(cfg, path=None):
     """Write ``slim(cfg)`` atomically (installer / ``pa-ledger``); cache the full merged cfg.
 
     config.json holds only user-set keys and overrides; defaults live in the package.
-    The one exception is ``statusline.show``, always written in full so the four row
+    The one exception is ``statusline.show``, always written in full so the row
     switches are listed there (issue #10).
     """
     p = os.path.abspath(path or paths.config_path())

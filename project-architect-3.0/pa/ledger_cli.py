@@ -300,11 +300,12 @@ def minimal_summary(conn, cfg):
     labels = cfg.get("accounts") or {}
     rows = []
     try:
+        from . import limits
         rows = conn.execute(
             "SELECT COALESCE(account,'(unknown)') AS account,"
             " COALESCE(SUM(cost_usd),0) AS cost FROM turns"
-            " WHERE COALESCE(account,'') NOT LIKE 'ext:%' AND COALESCE(account,'') NOT LIKE 'credits:%'"
-            " GROUP BY 1").fetchall()  # 3.3: ext is cash; 3.38.1: so are usage credits
+            " WHERE " + limits.apart_sql() +
+            " GROUP BY 1").fetchall()  # 3.3: ext is cash; 3.38.1: so are usage credits; 3.39.0: and a gateway's models
     except sqlite3.DatabaseError:
         rows = []
     for row in rows:
@@ -2151,14 +2152,15 @@ def _cmd_report(args):
     cost_basis = "all turn kinds" if all_kinds else "priced api turns"
     doc = {"version": __version__, "window": label, "since": since, "by": args.by,
            "cost_basis": cost_basis, "accounts": []}
+    from . import limits
     for acct in sorted(accounts.values(), key=lambda a: -a["cost_used"]):
         win = ((summary_doc.get("accounts") or {}).get(acct["account"]) or {})
         winfo = (win.get("windows") or {}).get(args.window or "", {}) or {}
         entry = {
             "account": acct["account"],
             # 3.3: an external coder's ext:<config> row is OpenRouter cash, not plan usage; 3.38.1: credits:<login> is
-            # what Anthropic Usage Credits paid for
-            "cash": str(acct["account"]).startswith(("ext:", "credits:")),
+            # what Anthropic Usage Credits paid for; 3.39.0: gateway:<login>, replies under a model that isn't Claude
+            "cash": str(acct["account"]).startswith(limits.APART),
             "cost_used": acct["cost_used"],
             "saved_measured": acct["saved_measured"],
             "saved_modeled": acct["saved_modeled"],
@@ -2344,7 +2346,8 @@ def _cmd_report(args):
         ratio = entry["ratio"]
         headers = ["account", "cost used", "saved meas.", "ratio", "pct/$",
                    "quality", "method", "requests", "avg ctx"]
-        values = [entry["account"] + (" (cash)" if entry.get("cash") else ""),
+        values = [entry["account"] + ("" if not entry.get("cash") else " (a gateway's other models)"
+                                      if str(entry["account"]).startswith("gateway:") else " (cash)"),
                   usd(entry["cost_used"]), usd(entry["saved_measured"]),
                   "-" if ratio is None else "%.2fx" % ratio,
                   "-" if entry["pct_per_dollar"] is None else "%.5f" % entry["pct_per_dollar"],

@@ -2285,6 +2285,25 @@ describe('the usage buffer and credits (3.38.0)', () => {
     expect(asks(w).length).toBe(2)
   })
 
+  // 3.39.0 (GitHub #32): a gateway that handles the limits: a new task starts and a running one goes on at 100%, and a failed
+  // expert is held as stopped, not at the Claude limit's percentages
+  const GATEWAY = { [`${ROOT}/.claude/pa.json`]: paText({ gateway_limits: true }) }
+  test('3.39.0: gateway_limits: no room check, no hand-over at 98%, and a failure is no limit hold', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { w, logs, set } = limited(on, GATEWAY, [five(100), week(100)])
+    await $.session.start(START)
+    await clock.advance(2_000)
+    expect([l3(w).holds, experts(w).length, logs]).toEqual([[], 1, []])
+    setStatus(w, 'E2', 'running')
+    set([five(99), week(100)])
+    await clock.advance(200_000)
+    expect(asks(w).length).toBe(0)
+    setStatus(w, 'E2', 'failed')
+    await clock.advance(4_000)
+    expect(l3(w).holds).toEqual(['stopped'])
+    expect(notices(w)[0]?.input.text).toContain("T1's expert failed: reason unknown")
+  })
+
   const CREDITS = { [`${ROOT}/.claude/pa.json`]: paText({ anthropic_usage_credits: true }) }
   test('credits that can pay: the week has no buffer, work goes on at 100%, Claude is told once; the 5-hour buffer still pauses', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })

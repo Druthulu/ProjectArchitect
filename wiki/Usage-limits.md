@@ -63,3 +63,8 @@ If your account has Anthropic Usage Credits, a project can go on with them when 
 Max and Ultra have a weekly limit of their own for Fable. When it is used up, new agents that run on Fable start on Opus 5.6 instead, at
 the same effort. One line says so, and they go back to Fable after the reset. A task whose expert was on Fable goes on with a fresh one.
 With [usage credits](Usage-credits) turned on, agents stay on Fable and the credits pay.
+
+## Behind a gateway
+
+A gateway in front of Claude Code that handles the limits itself can turn the buffer and the switch from Fable off for a project:
+[Using a gateway](Using-a-gateway).

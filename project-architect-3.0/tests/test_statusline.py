@@ -3618,3 +3618,54 @@ class ExternalLineTest(LedgerCase):
         cfg["statusline"]["lines"] = 6
         self.assertEqual(self.external(cfg), [])
         self.assertEqual(len(self.external()), 1)
+
+    def test_its_switch_hides_it(self):
+        """3.39.0: statusline.show.external_line, as the four older rows have."""
+        self.make_project()
+        self.ext(self.EXT)
+        cfg = plain_cfg()
+        cfg["statusline"]["show"]["external_line"] = False
+        self.assertEqual(self.external(cfg), [])
+        self.assertEqual(len(self.external()), 1)
+
+
+class GatewayLineTest(LedgerCase):
+    """3.39.0 (GitHub #32): the Gateway line: this session's replies under a model that isn't Claude, tokens alone, from
+    the child's work file (_write_work), after External; its own switch."""
+
+    def work(self, gateway):
+        write_json(statusline._work_path(self.sid), {"sid": self.sid, "work": 1000, "gateway": gateway, "ts": time.time()})
+
+    def gateway(self, cfg=None):
+        return [l for l in self.lines(cfg) if l.startswith("Gateway")]
+
+    def test_the_line_and_none_without_such_work(self):
+        self.make_project()
+        self.assertEqual(self.gateway(), [])
+        self.work(0)
+        self.assertEqual(self.gateway(), [])
+        self.work(2400000)
+        self.assertEqual(self.gateway(), ["Gateway · 2.4M tokens"])
+
+    def test_its_switch_and_the_credits_switch(self):
+        self.make_project()
+        self.work(2400000)
+        cfg = plain_cfg()
+        cfg["statusline"]["show"]["gateway_line"] = False
+        self.assertEqual(self.gateway(cfg), [])
+        cfg["statusline"]["show"]["credits_line"] = False      # the credits line's own test is in test_limits
+        self.assertEqual(statusline.sl_config(cfg)["show"]["credits_line"], False)
+
+    def test_the_work_file_carries_the_sum(self):
+        from pa import db
+        conn = db.connect()
+        db.migrate(conn)
+        for i, (model, account) in enumerate((("codex/gpt-6.3-astra", "a@example.com"), ("claude-opus-5-6", "a@example.com"),
+                                              ("deepseek/deepseek-v4", "a@example.com"))):
+            db.upsert_turn(conn, {"msg_id": "g%d" % i, "run_id": "r", "session_id": self.sid, "account": account, "model": model,
+                                  "ts": "2026-12-25T10:00:0%dZ" % i, "input": 100, "output": 10, "cost_usd": 0.0, "kind": "api"})
+        conn.commit()
+        db.close(conn)
+        statusline._write_work(self.sid)
+        with open(statusline._work_path(self.sid), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["gateway"], 220)

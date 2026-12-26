@@ -608,9 +608,10 @@ def upsert_turn(conn, row):
     """turns: INSERT OR REPLACE on ``msg_id`` -- keep-LAST semantics.
 
     3.38.1: the one place every turn is written, so a request usage credits paid for is booked under ``credits:<login>``
-    here (``limits.paid_account``), and again when its transcript is read again."""
+    here (``limits.paid_account``), and again when its transcript is read again. 3.39.0: and one whose reply names a
+    model that isn't Claude under ``gateway:<login>`` (``limits.booked_account``)."""
     from . import limits
-    return upsert(conn, "turns", dict(row, account=limits.paid_account(conn, row)), mode="replace")
+    return upsert(conn, "turns", dict(row, account=limits.booked_account(conn, row)), mode="replace")
 
 
 def upsert_turns(conn, rows):

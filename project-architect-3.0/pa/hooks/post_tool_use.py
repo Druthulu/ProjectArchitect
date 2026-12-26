@@ -139,8 +139,11 @@ def _kind(agent_type, cfg):
 
 
 def mismatch(pinned, seen):
-    """True when ``seen`` is not the pinned model (fallback, or a lost ``[1m]``)."""
-    if not pinned or not seen:
+    """True when ``seen`` is not the pinned model (fallback, or a lost ``[1m]``). 3.39.0: never for a Claude pin answered
+    under a model that isn't Claude: a gateway's own choice, booked on its Gateway line (pa/limits.py ``is_claude``); an
+    external coder's own pin is held to as before."""
+    from .. import limits
+    if not pinned or not seen or limits.is_claude(pinned) and not limits.is_claude(seen):
         return False
     p, s = str(pinned), str(seen)
     if prices.normalize_model(p) != prices.normalize_model(s):

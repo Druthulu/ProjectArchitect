@@ -17,7 +17,8 @@ Public:
     NAMES, TITLES, tier_of(word)        a tier's key in pa.json's ``ladder`` (pro, max, ultra), its name, its preset
     tidy(raw, preset)                   pa.json's ``ladder`` in its present shape, and what was dropped from it
     own(raw, preset)                    the ladder of one tier: the ``override`` every function below takes
-    setting(agent, override)            what that ladder sets for the agent
+    setting(agent, override)            what that ladder sets for the agent (a retriever's ``inherit`` nothing, 3.39.0)
+    inherits(model)                     whether a model is Claude Code's ``inherit``
     managed(agent, override=None)       whether the ladder gives the agent a row
     row(agent, preset, override=None)   the agent's row, None when absent or unmanaged;
                                         ``agent`` may be ``<type>@<level>`` (managed when its type is)
@@ -147,14 +148,20 @@ def describe(entries):
                      for agent, v in entries.items())
 
 
+def inherits(model):
+    """Whether ``model`` is Claude Code's ``inherit`` (the parent's model)."""
+    return isinstance(model, str) and model.strip().lower() == "inherit"
+
+
 def setting(agent, override):
     """The ``{"model"?, "effort"?}`` that ``override``, one tier's ladder (:func:`own`), sets for ``agent``: a model is
-    any name, an effort one of EFFORTS; anything else sets nothing."""
+    any name, an effort one of EFFORTS; anything else sets nothing. 3.39.0: a retriever's ``inherit`` sets nothing, so
+    :func:`tidy` drops it and names it (a retriever is small on purpose; ``ladder set`` refuses it)."""
     own = override.get(agent) if isinstance(override, dict) else None
     out = {}
     if isinstance(own, dict):
         model, effort = own.get("model"), own.get("effort")
-        if isinstance(model, str) and model.strip():
+        if isinstance(model, str) and model.strip() and not (inherits(model) and agent.split("@", 1)[0] in RETRIEVERS):
             out["model"] = model.strip()
         if isinstance(effort, str) and effort.strip().lower() in EFFORTS:
             out["effort"] = effort.strip().lower()

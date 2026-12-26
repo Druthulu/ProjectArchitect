@@ -508,6 +508,23 @@ class LadderReconcileTest(unittest.TestCase):
         with open(auditor, encoding="utf-8") as fh:
             self.assertIn("effort: medium\n", fh.read())
 
+    def test_what_sets_nothing_is_cleared_and_named_once(self):
+        """3.39.0: a retriever's `inherit` typed into pa.json goes, said once; the rest of the ladder stays."""
+        self._install("max20", pa_preset="max20")
+        self._stamp("max20")
+        pa = self._pa()
+        pa["ladder"] = {"ultra": {"retriever-code": {"model": "inherit"}, "auditor": {"effort": "high"}}}
+        with open(os.path.join(self.root, ".claude", "pa.json"), "w") as fh:
+            json.dump(pa, fh)
+        self._reconcile()
+        self.assertEqual(self._pa()["ladder"], {"ultra": {"auditor": {"effort": "high"}}})
+        with open(os.path.join(self.root, ".run", "mod", "ladder-note.json"), encoding="utf-8") as fh:
+            notes = json.load(fh)["notes"]
+        self.assertEqual([n["text"] for n in notes], ["Left out of your ladder, because it sets nothing: retriever-code."])
+        self._reconcile()
+        with open(os.path.join(self.root, ".run", "mod", "ladder-note.json"), encoding="utf-8") as fh:
+            self.assertEqual(len(json.load(fh)["notes"]), 1)
+
     def test_subagent_writes_nothing(self):
         self._install("max20", pa_preset="max20")
         self._stamp("pro")

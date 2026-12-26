@@ -8,7 +8,7 @@ import {
   markerOf, modFilesKey, shellsOf, externalReminder, setupNotice, runRunning, runToReport, RUN_REPORT_MS, RUN_STALE_MS, updateDoneNotice, updateKind, updateOutcome, UPDATE_LOG, UPGRADE_MD,
   extHealthOf, extHealthNotice, generalizableCount, bankQuestion, bankTask, bankNotice, startCheckOffline, startCheckState,
   batchDoneNotice, batchOf, driveOf, talkLine, withDrive, doneInName, STALL_NOTICE_MS, proposalOf,
-  stopNotice, UNREAD_CHARS, cardMergeOf, openPhaseOf, finishedTaskDirs, catchUpNotice, runReviewNotice, mergeNotice, mergeText, CATCH_UP_QUESTION, mergeSeenOf, mergeSeenText, unseenMerge,
+  stopNotice, failedText, UNREAD_CHARS, cardMergeOf, openPhaseOf, finishedTaskDirs, catchUpNotice, runReviewNotice, mergeNotice, mergeText, CATCH_UP_QUESTION, mergeSeenOf, mergeSeenText, unseenMerge,
   expertsOf, formerIdsOf, MAX_FORMER, redirectOf, taskChild, manualUpdate, UPDATE_ENV, endedWords, runEndedNotice, BLOCK_CHARS,
   offlineNotice, START_NOTICE_MARK, withoutStartNotices, usageRules, limitDocOf, limitHit, limitNote, refusalOf, bufferText,
 } from './loop'
@@ -789,14 +789,24 @@ describe('the usage limits (3.38.0, GitHub #33)', () => {
   const NOW = 1_800_000_000_000
   const read = (kind: string, percentUsed: number, inMs = 3_600_000): { kind: string; percentUsed: number; resetsAt: string } =>
     ({ kind, percentUsed, resetsAt: new Date(NOW + inMs).toISOString() })
-  const TWO = { five: 2, week: 2, credits: false }
+  const TWO = { five: 2, week: 2, credits: false, gateway: false }
 
   test('usageRules: the defaults, one number for both, one limit alone, and nothing unusable', () => {
     for (const text of [null, '{', '[]', 'null', '{}', '{"usage_buffer":"9","anthropic_usage_credits":"yes"}', '{"usage_buffer":{"5h":80,"7d":-1}}']) {
       expect(usageRules(text)).toEqual(TWO)
     }
-    expect(usageRules('{"usage_buffer":5}')).toEqual({ five: 5, week: 5, credits: false })
-    expect(usageRules('{"usage_buffer":{"5h":0},"anthropic_usage_credits":true}')).toEqual({ five: 0, week: 2, credits: true })
+    expect(usageRules('{"usage_buffer":5}')).toEqual({ five: 5, week: 5, credits: false, gateway: false })
+    expect(usageRules('{"usage_buffer":{"5h":0},"anthropic_usage_credits":true}')).toEqual({ five: 0, week: 2, credits: true, gateway: false })
+  })
+
+  test('3.39.0 (GitHub #32): gateway_limits on means no buffer and no room check; only a plain true turns it on', () => {
+    expect(usageRules('{"gateway_limits":true}')).toEqual({ ...TWO, gateway: true })
+    for (const v of ['"yes"', '1', 'null', 'false', '"true"']) {
+      expect(usageRules(`{"gateway_limits":${v}}`).gateway).toBe(false)
+    }
+    const GW = usageRules('{"gateway_limits":true,"usage_buffer":10}')
+    expect(limitHit([read('five_hour', 100), read('seven_day', 100, 9 * 3_600_000)], GW, { reserve: 10, paying: false }, NOW)).toBe(null)
+    expect(limitHit([read('five_hour', 99)], { ...GW, gateway: false }, { reserve: 0, paying: false }, NOW)?.kind).toBe('five_hour') // off: as before
   })
 
   test('limitHit: each tier starts a task until 88, 93 and 96%; a running one stops at 98%; the later reset wins', () => {
@@ -828,6 +838,21 @@ describe('the usage limits (3.38.0, GitHub #33)', () => {
     expect(refusalOf(row({ isApiErrorMessage: true, error: 'rate_limit' }, "You've reached your Fable limit. Run /usage-credits"))?.kind).toBe('fable')
     expect(refusalOf(row({ isApiErrorMessage: true, error: 'server_error' }, 'You reached your Fable limit'))?.kind).toBe('other')
     expect([refusalOf(null), refusalOf(''), refusalOf('{"type":"assistant"')]).toEqual([null, null, null])
+  })
+
+  test('3.39.0 (GitHub #32): a refused model and any other error are named, with whether a resume can help', () => {
+    const said = "There's an issue with the selected model (claude-opus-5-6). It may not exist or you may not have access to it. Run --model to pick a different model."
+    const refused = JSON.stringify({ type: 'assistant', isApiErrorMessage: true, error: 'model_not_found', message: { content: [{ type: 'text', text: said }] } })
+    const ref = refusalOf(refused)
+    expect(ref).toEqual({ kind: 'other', resetsAt: 0, error: 'model_not_found', text: said })
+    expect(stopNotice('T3', 'E1', 'failed', null, 0, ref)).toBe(
+      `T3's expert couldn't start: the API refused its model, claude-opus-5-6 ("${said}"). The task is paused; resuming won't help until the model is changed: tell the developer.`)
+    expect(failedText('T3', { error: 'authentication_failed', text: 'Invalid API key' })).toContain("resuming won't help until that is fixed")
+    expect(failedText('T3', { error: 'overloaded', text: 'Overloaded' })).toBe(
+      'T3\'s expert stopped on an error: "Overloaded". The task is paused; you may resume it yourself once that has passed.')
+    expect(failedText('T3', { error: 'server_error', text: 'x'.repeat(300) })).toContain(`${'x'.repeat(240)} …`)
+    expect(failedText('T3', { error: '', text: '' })).toBe('')
+    expect(stopNotice('T3', 'E1', 'failed', null, 0, null)).toContain('reason unknown')     // nothing read: as before
   })
 
   test('the note while paused, and what the expert is told', () => {

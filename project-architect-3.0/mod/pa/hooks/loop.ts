@@ -375,7 +375,31 @@ export function endedWords(note: string, last: string): string {
  * away without a report. bfm-decomp 2026-11-23: on a full disk its coder's report ("the disk is full") was lost on the
  * way, and the notice blamed a Ctrl+C nobody pressed. `unread`, a child's report the expert never got, rides along.
  */
-export function stopNotice(task: string, agentId: string, status: string, unread: UnreadReport | null, now: number): string {
+/** 3.39.0 (GitHub #32): Claude Code's error kinds a resume can't get past; any other (`overloaded`, `server_error`, ...) may. */
+export const FIXED_ERRORS: readonly string[] = ['model_not_found', 'invalid_request', 'authentication_failed', 'billing_error',
+  'oauth_org_not_allowed', 'account_on_hold', 'verification_required', 'cloud_credential_error']
+const ERROR_CHARS = 240
+
+/** `T3's expert couldn't start: the API refused its model, claude-opus-5-6 ("There's an issue ...").` and whether a resume can
+ * help, for a failed expert whose last request was refused (refusalOf); '' when nothing was read. */
+export function failedText(task: string, ref: { error?: string; text?: string } | null): string {
+  const error = ref?.error ?? ''
+  if (error === '' && (ref?.text ?? '') === '') {
+    return ''
+  }
+  const said = (ref?.text ?? '').replace(/\s+/g, ' ').trim()
+  const quote = said === '' ? error : said.length > ERROR_CHARS ? `${said.slice(0, ERROR_CHARS)} …` : said
+  if (error === 'model_not_found') {
+    const model = /selected model \(([^)]+)\)/.exec(said)?.[1] ?? ''
+    return `${task}'s expert couldn't start: the API refused its model${model === '' ? '' : `, ${model}`} ("${quote}"). ` +
+      'The task is paused; resuming won\'t help until the model is changed: tell the developer.'
+  }
+  return FIXED_ERRORS.includes(error)
+    ? `${task}'s expert stopped on an error: "${quote}". The task is paused; resuming won't help until that is fixed: tell the developer.`
+    : `${task}'s expert stopped on an error: "${quote}". The task is paused; you may resume it yourself once that has passed.`
+}
+
+export function stopNotice(task: string, agentId: string, status: string, unread: UnreadReport | null, now: number, ref: { error?: string; text?: string } | null = null): string {
   const who = `${task}'s expert`
   const mins = unread === null ? 0 : Math.round((now - unread.at) / 60_000)
   const when = mins < 1 ? 'moments' : `${String(mins)} min`
@@ -383,7 +407,9 @@ export function stopNotice(task: string, agentId: string, status: string, unread
   const report = unread === null ? '' : ` Its ${unread.type || 'helper'} ${unread.id} handed back ${when} ago, and that ` +
     `report never reached the expert:\n${text}\n`
   if (status === 'failed') {
-    return `${who} failed: reason unknown (an error, not the developer).${report} The task is paused; you may resume it yourself.`
+    const known = failedText(task, ref)
+    return known !== '' ? `${known}${report}`
+      : `${who} failed: reason unknown (an error, not the developer).${report} The task is paused; you may resume it yourself.`
   }
   const go = 'A go they already gave counts: if their latest message asked for this task or the work to go on'
   if (status === 'killed') {
@@ -708,13 +734,15 @@ export function usageLimit(limits: readonly RateLimit[], now: number): { kind: s
 // kept for the developer's chat: the running task hands over at its edge and goes on after the reset, and no task starts
 // in it. A new task needs more room in the 5-hour limit, by subscription tier (pa/limits.py RESERVE; it was 90% for
 // everyone). With `anthropic_usage_credits` on and credits that can pay, the week has no buffer: work goes on past 100%.
-export type UsageRules = { five: number; week: number; credits: boolean }
+// 3.39.0 (GitHub #32): with `gateway_limits` on, a gateway in front of Claude Code handles the limits: no buffer, no room
+// check (limitHit is null); a limit an agent really hits still stops its task (refusalOf, usageLimit).
+export type UsageRules = { five: number; week: number; credits: boolean; gateway?: boolean }
 export const BUFFER_PCT = 2
 
-/** pa.json's `usage_buffer` (`{"5h": n, "7d": n}`, or one number for both; 0 to 50) and `anthropic_usage_credits`. A
- * missing or unusable value is the default (pa/limits.py `settings` reads them the same way). */
+/** pa.json's `usage_buffer` (`{"5h": n, "7d": n}`, or one number for both; 0 to 50), `anthropic_usage_credits` and
+ * `gateway_limits`. A missing or unusable value is the default (pa/limits.py `settings` reads them the same way). */
 export function usageRules(paText: string | null): UsageRules {
-  type Settings = { usage_buffer?: unknown; anthropic_usage_credits?: unknown } | null
+  type Settings = { usage_buffer?: unknown; anthropic_usage_credits?: unknown; gateway_limits?: unknown } | null
   const read = (): Settings => {
     try {
       return JSON.parse(paText ?? '') as Settings
@@ -728,7 +756,7 @@ export function usageRules(paText: string | null): UsageRules {
     const n = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>)[key] : raw
     return typeof n === 'number' && n >= 0 && n <= 50 ? n : BUFFER_PCT
   }
-  return { five: pct('5h'), week: pct('7d'), credits: o?.anthropic_usage_credits === true }
+  return { five: pct('5h'), week: pct('7d'), credits: o?.anthropic_usage_credits === true, gateway: o?.gateway_limits === true }
 }
 
 /** `pa_ledger.py limits rules`: what a new task needs of the 5-hour limit on top of the buffer, whether credits can pay
@@ -752,9 +780,13 @@ export function limitDocOf(stdout: string): LimitDoc {
 
 export type LimitHit = { kind: string; pct: number; resetsAt: number }
 
-/** The window whose edge is reached, the latest reset when both are; null none. `reserve`: a new task's room in the 5-hour
- * limit, 0 for the running one. `paying`: usage credits carry the week past its end. */
+/** The window whose edge is reached, the latest reset when both are; null none, and always null while a gateway handles the
+ * limits (3.39.0). `reserve`: a new task's room in the 5-hour limit, 0 for the running one. `paying`: usage credits carry
+ * the week past its end. */
 export function limitHit(limits: readonly RateLimit[], rules: UsageRules, o: { reserve: number; paying: boolean }, now: number): LimitHit | null {
+  if (rules.gateway === true) {
+    return null
+  }
   let best: LimitHit | null = null
   for (const l of limits) {
     const line = l.kind === 'five_hour' ? 100 - rules.five - o.reserve : l.kind === 'seven_day' && !o.paying ? 100 - rules.week : Infinity
@@ -777,8 +809,10 @@ export function limitHoldOf(s: LoopState): LimitHold | null {
 }
 
 /** What refused a failed agent's last request, from its transcript: a usage window (`five_hour`, `seven_day`, its reset 0 when
- * the row has none), the `fable` limit, or `other`; null when its last answer is no error, or nothing can be read. */
-export function refusalOf(jsonl: string | null): { kind: string; resetsAt: number } | null {
+ * the row has none), the `fable` limit, or `other`; null when its last answer is no error, or nothing can be read. 3.39.0
+ * (GitHub #32): `other` carries Claude Code's error kind (`model_not_found`, `overloaded`, ...) and its text, for stopNotice. */
+export type Refusal = { kind: string; resetsAt: number; error?: string; text?: string }
+export function refusalOf(jsonl: string | null): Refusal | null {
   for (const line of (jsonl ?? '').split('\n').reverse()) {
     if (!line.includes('"assistant"')) {
       continue
@@ -799,7 +833,13 @@ export function refusalOf(jsonl: string | null): { kind: string; resetsAt: numbe
     if (r.error === 'rate_limit' && kind !== '') {
       return { kind, resetsAt: num(r.quotaLimits?.['resetsAt']) * 1000 }
     }
-    return { kind: r.error === 'rate_limit' && /reached your Fable\b.* limit/i.test(JSON.stringify(r.message?.content ?? '')) ? 'fable' : 'other', resetsAt: 0 }
+    const c: unknown = r.message?.content
+    const textOf = (x: unknown): string => (typeof x === 'object' && x !== null && typeof (x as { text?: unknown }).text === 'string' ? (x as { text: string }).text : '')
+    const said = Array.isArray(c) ? c.map(textOf).join(' ').trim() : typeof c === 'string' ? c.trim() : ''
+    if (r.error === 'rate_limit' && /reached your Fable\b.* limit/i.test(JSON.stringify(r.message?.content ?? ''))) {
+      return { kind: 'fable', resetsAt: 0 }
+    }
+    return { kind: 'other', resetsAt: 0, error: str(r.error), text: said }
   }
   return null
 }

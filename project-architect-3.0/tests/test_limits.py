@@ -109,7 +109,7 @@ class Settings(Base):
     def test_defaults_and_odd_values(self):
         two = {"five_hour": 2.0, "seven_day": 2.0}
         for pa in (None, {}, {"usage_buffer": "5"}, {"usage_buffer": {"5h": 80, "7d": True}}, {"anthropic_usage_credits": "yes"}):
-            self.assertEqual(limits.settings(pa), {"buffer": two, "credits": False})
+            self.assertEqual(limits.settings(pa), {"buffer": two, "credits": False, "gateway": False})
         self.assertEqual(limits.settings({"usage_buffer": {"5h": 5}})["buffer"], {"five_hour": 5.0, "seven_day": 2.0})
         self.assertEqual(limits.settings({"usage_buffer": 0})["buffer"], {"five_hour": 0.0, "seven_day": 0.0})
 
@@ -124,10 +124,26 @@ class Settings(Base):
         self.assertIn("A new task starts until:      90% of the 5-hour limit (Max)", out)
         self.assertIn("yes: work goes on with them", out)
 
+    def test_gateway_on_and_off(self):
+        """3.39.0 (GitHub #32): a gateway handles the limits: said by show, kept in pa.json, the rest of the file kept."""
+        self.pa(drive="coop")
+        for v in ("yes", 1, "true", None):
+            self.assertFalse(limits.settings({"gateway_limits": v})["gateway"])
+        code, out = self.run_("set", "--gateway", "on")
+        self.assertEqual(code, 0)
+        self.assertEqual(tiers.read_pa(self.root), {"project": "t", "preset": "max5", "drive": "coop", "gateway_limits": True})
+        self.assertIn("Your gateway handles usage limits: yes.", out)
+        self.assertNotIn("Buffer, kept for chat", out)
+        code, out = self.run_("set", "--gateway", "off")
+        self.assertIs(tiers.read_pa(self.root)["gateway_limits"], False)
+        self.assertIn("Buffer, kept for chat", out)
+
     def test_set_refuses_nonsense(self):
         self.pa()
         for argv in (("set",), ("set", "--5h", "70"), ("set", "--7d", "-1")):
             self.assertEqual(self.run_(*argv)[0], 2)
+        with self.assertRaises(SystemExit):
+            self.run_("set", "--gateway", "yes")
         self.assertNotIn("usage_buffer", tiers.read_pa(self.root))
 
     def test_rules_per_tier(self):
@@ -171,6 +187,15 @@ class Fable(Base):
         self.assertIn("The Fable limit is used up: agents on Fable start on Opus 5.6", "\n".join(tiers.table(self.root, "max5", "preset")))
         with mock.patch.object(limits.time, "time", return_value=self.now + 7300):
             self.assertEqual(self.row()["model"], "claude-fable-5-2[1m]")
+
+    def test_a_gateway_that_handles_the_limits_keeps_fable(self):
+        """3.39.0: the gateway fails over by itself; no switch, and the ladder's table says none."""
+        self.pa(ladder=self.ON_FABLE, gateway_limits=True)
+        self.reading(fable=100)
+        limits.refused_fable()
+        self.assertEqual((self.row()["model"], "fallback" in self.row()), ("claude-fable-5-2[1m]", False))
+        self.assertIsNone(limits.fable_spent(tiers.read_pa(self.root)))
+        self.assertNotIn("The Fable limit is used up", "\n".join(tiers.table(self.root, "max5", "preset")))
 
     def test_an_agent_not_on_fable_is_left_alone(self):
         self.pa()
@@ -294,6 +319,33 @@ class Spent(Base):
         self.assertAlmostEqual(db.turn_row_from_request(dict(req, speed="standard"))["cost_usd"], 0.3426, 4)
         db.upsert_turn(self.conn, dict(row, msg_id="console", account="key@example.com"))        # a Console key pays for itself
         self.assertEqual(self.accounts()["console"], "key@example.com")
+
+    def test_a_gateway_reply_under_another_model_is_booked_apart(self):
+        """3.39.0 (GitHub #32): the reply's name alone decides; Claude names stay the login's; external and credits rows stay."""
+        for name in ("claude-opus-5-6", "claude-opus-5-6[1m]", "claude/claude-opus-5-6", "us.anthropic.claude-haiku-5-5-v1:0",
+                     "opus", "haiku[1m]", "<synthetic>", "", None):
+            self.assertTrue(limits.is_claude(name), name)
+        for name in ("codex/gpt-6.3-astra", "group/astra-test", "deepseek-v4", "gpt-6.2-sol"):
+            self.assertFalse(limits.is_claude(name), name)
+        self.assertEqual(self.turn("g1", -10, model="codex/gpt-6.3-astra", cost_usd=0.0), "gateway:" + ME)
+        self.assertEqual(self.turn("g2", -10, model="claude/claude-opus-5-6"), ME)
+        self.assertEqual(self.turn("g3", -10, model="deepseek/deepseek-v4", account="ext:openrouter"), "ext:openrouter")
+        self.assertEqual(self.turn("g4", -10, model="gpt-6.2-sol", account="gateway:" + ME), "gateway:" + ME)   # read again
+        self.assertEqual(limits.session_gateway(self.conn, "s"), 30)
+        self.assertEqual(limits.session_gateway(self.conn, "nobody"), 0)
+
+    def test_gateway_rows_are_in_no_subscription_figure_and_never_credits(self):
+        from pa import config, summary, price_learn
+        self.turn("g1", -100, model="codex/gpt-6.3-astra", cost_usd=0.0)
+        self.reading(seven_day=100, body=on())
+        limits.write_spent(self.conn, ME)
+        self.assertEqual(self.accounts()["g1"], "gateway:" + ME)
+        self.conn.execute("INSERT INTO accounts(email, tier) VALUES (?, 'max5')", (ME,))
+        self.conn.commit()
+        self.assertEqual([a for a in summary.accounts_block(self.conn, config.load()) if a.startswith("gateway:")], [])
+        self.assertNotIn("codex/gpt-6.3-astra", price_learn.seen_models(self.conn, days=100000))
+        n = self.conn.execute("SELECT COUNT(*) FROM turns WHERE " + limits.apart_sql()).fetchone()[0]
+        self.assertEqual(n, len(self.accounts()) - sum(1 for a in self.accounts().values() if a.startswith(limits.APART)))
 
     def test_the_lookup_and_no_subscription_figure_has_it(self):
         from pa import config, summary

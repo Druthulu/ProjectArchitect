@@ -129,3 +129,8 @@ It refuses an agent or an effort that doesn't exist, so a typing mistake can't g
 Versions 3.37.0 to 3.37.4 didn't read it. The update to 3.37.5 brings it back by itself, under the tier you are on. Entries that no
 longer do anything, such as `pa-expert@high`, are left out: a phase plan can't ask for an effort any more. One line says
 what came back and what was left out.
+
+## Behind a gateway
+
+A gateway routes by the model names the ladder gives. Which names to give a route, and what changes: [Using a gateway](Using-a-gateway).
+Retrievers stay small: `ladder set` refuses `inherit` for them, and one typed into `.claude/pa.json` by hand is left out, said once.

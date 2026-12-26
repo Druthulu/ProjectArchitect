@@ -323,8 +323,9 @@ def accounts_block(conn, cfg=None, readers=None):
         if acct and acct not in emails:
             emails.append(acct)
     # 3.3: an external coder's ext:<config> is OpenRouter cash, never a subscription account
-    # 3.38.1: nor is credits:<login>, what usage credits paid for
-    emails = [e for e in emails if not str(e).startswith(("ext:", "credits:"))]
+    # 3.38.1: nor is credits:<login>, what usage credits paid for; 3.39.0: nor gateway:<login>, a gateway's other models
+    from . import limits
+    emails = [e for e in emails if not str(e).startswith(limits.APART)]
     era_iso = era_start(conn, cfg)
     for email in emails:
         pstart = period_start(cfg, account=email)

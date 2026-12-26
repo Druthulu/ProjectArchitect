@@ -72,8 +72,10 @@ STATUSLINE_DEFAULTS = {
     "pace_yellow": 1.25, "pace_red": 1.75,  # was 1.0  # was 1.2
     "pace_left_green": 14, "pace_left_yellow": 10,
     # issue #10: one switch per row; every other part always shows (was a key per part, and
-    # fewer_numbers, a preset of them; both retired: config.SUPERSEDED)
-    "show": {"pace_line": True, "session_line": True, "project_line": True, "account_line": True},
+    # fewer_numbers, a preset of them; both retired: config.SUPERSEDED). 3.39.0: the External, Anthropic Usage
+    # Credits and Gateway lines have one too
+    "show": {"pace_line": True, "session_line": True, "project_line": True, "account_line": True,
+             "external_line": True, "credits_line": True, "gateway_line": True},
 }
 HEARTBEAT_S = 600
 WARM_FRESH_S = 3300  # warmer.fire_1h_s: a last_ping older than this is stale (was 330: the retired loop's state file)
@@ -277,7 +279,7 @@ def utc_stamp(now=None):
 
 def sl_config(cfg):
     """``config.statusline`` merged over :data:`STATUSLINE_DEFAULTS`; ``show`` holds only the
-    four row switches (issue #10), any other show key is ignored."""
+    row switches (issue #10; seven since 3.39.0), any other show key is ignored."""
     node = cfg.get("statusline") if isinstance(cfg, dict) else None
     out = dict(STATUSLINE_DEFAULTS)
     out["show"] = dict(STATUSLINE_DEFAULTS["show"])
@@ -612,7 +614,10 @@ def _gather(payload, cfg):
     ext = _read_json(os.path.join(project, ".run", "mod", sid, "ext.json"), None) if sid else None
     # 3.38.0: what Anthropic Usage Credits paid for since a limit was used up (pa/limits.py write_spent)
     credits = _read_json(os.path.join(paths.ledger_dir(), "credits.json"), None)
+    # 3.39.0: the tokens this session's replies under a model that isn't Claude used (the child's work file, _write_work)
+    gateway = _num(_dig(_read_json(_work_path(sid), None), "gateway"), 0) if sid else 0
     return {
+        "gateway": gateway or 0,
         "ext": ext if isinstance(ext, dict) else None,
         "credits": credits if isinstance(credits, dict) else None,
         "sid": sid, "project": project, "paths": pj, "pa_json": pa_json,
@@ -813,19 +818,21 @@ def session_work(conn, sid):
 
 def _write_work(sid):
     """The child's job (3.28.7 T20): :func:`session_work` from the ledger into ``state/sampler/work/<sid>.json``."""
-    from . import db
-    # a failure keeps the last figure and is written anyway, so it is not re-queued on every refresh
-    work = _dig(_read_json(_work_path(sid), None), "work")
+    from . import db, limits
+    # a failure keeps the last figures and is written anyway, so it is not re-queued on every refresh
+    last = _read_json(_work_path(sid), None)
+    work, gateway = _dig(last, "work"), _dig(last, "gateway")
     try:
         conn = db.connect(readonly=True)
         try:
             work = session_work(conn, sid)
+            gateway = limits.session_gateway(conn, sid)     # 3.39.0: the Gateway line's running total
         finally:
             db.close(conn)
     except Exception as exc:
         _log("statusline.work_failed", sid=sid, err=repr(exc))
     try:
-        fsutil.atomic_write_json(_work_path(sid), {"sid": sid, "work": work, "ts": time.time()})
+        fsutil.atomic_write_json(_work_path(sid), {"sid": sid, "work": work, "gateway": gateway, "ts": time.time()})
     except OSError as exc:
         _log("statusline.work_failed", sid=sid, err=repr(exc))
 
@@ -1618,6 +1625,17 @@ def _line_external(ext, cfg, now=None):
 
 
 EXTERNAL_PAGE = "https://github.com/Druthulu/ProjectArchitect/wiki/External-coders"
+
+
+def _line_gateway(ctx, cfg):
+    """3.39.0 (GitHub #32): ``Gateway · 2.4M tokens``: what this session's replies under a model that isn't Claude used, its
+    agents' too, from the start of the session (as External's).  Tokens alone: such a model's price and limits are the
+    gateway's own.  ``""`` with none."""
+    tokens = _num(ctx.get("gateway"), 0) or 0
+    if not tokens > 0:
+        return ""
+    colors = cfg["colors"]
+    return _join([_seg("Gateway", BRIGHT_MAGENTA, colors), _seg("%s tokens" % fmt_tokens(tokens), None, colors)], colors)
 
 
 def _lines_credits(ctx, cfg, now):
@@ -2495,10 +2513,14 @@ def render(payload, cfg=None):
         if line:
             lines.append(line)
     if governed and sl["lines"] >= 7:      # 3.3: external coders' tokens and cash, after Session
-        line = _line_external(ctx.get("ext"), sl)
+        line = _line_external(ctx.get("ext"), sl) if sl["show"].get("external_line", True) else ""
         if line:
             lines.append(line)
-        lines.extend(_lines_credits(ctx, sl, now))
+        if sl["show"].get("credits_line", True):
+            lines.extend(_lines_credits(ctx, sl, now))
+        line = _line_gateway(ctx, sl) if sl["show"].get("gateway_line", True) else ""   # 3.39.0
+        if line:
+            lines.append(line)
     if sl["lines"] >= 4 and sl["show"].get("project_line", True):
         line = _line_project(payload, ctx, cfg, sl, now)
         if line:

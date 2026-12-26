@@ -27,7 +27,8 @@
       agent file in its .claude/agents/, `claude -p --agent …` with the prompt on stdin, graded by _bench_grade.
       Cache order: per arm the first task's attempt 1 alone, then <= --jobs attempts in flight. Window: refuses (exit 2, one line)
       when five-hour pct + estimate > bench.window_max_pct (80) unless --force; re-polls after each arm and
-      after a task when >= 60 s since the last poll, clean-stops over the cap (--no-stop: never). Writes the
+      after a task when >= 60 s since the last poll, clean-stops over the cap (--no-stop: never); none of it for an
+      external run or while pa.json's gateway_limits is on (3.39.0). Writes the
       results JSON (docs/pa3-build/design/bench.md ## Results format; --out, else ./bench/results/<date>.json), the
       README.md beside a results/ dir, else inside it, then `pa_ledger.py bench import <json>`. --no-rubric is
       accepted and ignored (3.24: the rubric side score left with the planner, critic and review arms; old
@@ -203,6 +204,15 @@ def _window_cap():
         return float(_pa().config.DEFAULTS["bench"]["window_max_pct"])
     except Exception:
         return 80.0
+
+
+def _gateway_limits():
+    """3.39.0 (GitHub #32): the project's pa.json ``gateway_limits``: a gateway handles the usage limits, so the five-hour
+    window is not this bench's to watch (as an external run's)."""
+    try:
+        return json.loads(Path(".claude/pa.json").read_text(encoding="utf-8")).get("gateway_limits") is True
+    except Exception:
+        return False
 
 
 def _preset(arg):
@@ -457,7 +467,10 @@ def _clone(root, task, clone, hooks=None):
 
 
 def _env(hooks=None):
-    env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "PA_HOOKS_OFF")}
+    # the subscription, never a Console key (3.27 T6); 3.39.0 (GitHub #32): behind a gateway that handles the limits
+    # (pa.json gateway_limits) the key is the gateway's own, so it stays
+    drop = ("PA_HOOKS_OFF",) if _gateway_limits() else ("ANTHROPIC_API_KEY", "PA_HOOKS_OFF")
+    env = {k: v for k, v in os.environ.items() if k not in drop}
     env.update(PYTHONIOENCODING="utf-8")
     if hooks:   # 3.27 T6: hooks on, their config and ledger in <work>/_ledger
         env["PA_LEDGER_DIR"] = str(hooks)
@@ -834,9 +847,12 @@ def cmd_run(args):
     per_task = _median_cost(rdir, suite) * POINTS_PER_USD
     cap = _window_cap()
     total = sum(len(t) for _, t, _ in plan) * k   # attempts
-    pct = None if ext else window_pct()
+    gateway = not ext and _gateway_limits()
+    pct = None if ext or gateway else window_pct()
     if ext:   # no subscription window: no estimate refusal, no mid-run polls
         print(f"window: not used (external {ext[0]})")
+    elif gateway:   # 3.39.0: the same while a gateway handles the limits
+        print("window: not used (your gateway handles usage limits)")
     elif pct is None:
         print("window: unknown")
     elif pct + total * per_task > cap and not args.force:
@@ -877,7 +893,7 @@ def cmd_run(args):
 
     def check(force_poll):
         """Re-poll (after an arm, or >= POLL_EVERY_S since the last poll); set stop when over the cap."""
-        if ext:
+        if ext or gateway:
             return
         with lock:
             if not force_poll and (args.no_stop or time.monotonic() - state["last"] < POLL_EVERY_S):

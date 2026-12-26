@@ -4,22 +4,29 @@ used-up Fable limit.
 ``pa_ledger.py limits`` is asked by the mod (``rules``, before a task and near a limit) and by Claude (``show``, ``set``).
 Read-only and fast unless ``--poll`` asks Anthropic again.
 
-pa.json, per project, both optional:
+pa.json, per project, all optional:
     "usage_buffer": {"5h": 2, "7d": 2}      the last percent of each limit, kept for chat (the mod reads it: loop.ts usageRules)
     "anthropic_usage_credits": false        true: work goes on with the account's usage credits once the weekly limit is
                                             used up.  Amounts and refills are the account's own settings, never PA3's.
+    "gateway_limits": false                 3.39.0 (GitHub #32): true when a gateway in front of Claude Code handles the usage
+                                            limits: no buffer, no new task's room check, no Fable swap; a limit an agent
+                                            really hits still stops its task.
 
 What Anthropic says comes from the usage poll's cache (``usage_api.json``, 15 min): ``credits`` and the Fable limit's window.
 
 Public:
     BUFFER, RESERVE         the default buffer; what a new task needs of the five-hour limit on top of it, per tier
-    settings(pa)            ``{"buffer": {"five_hour", "seven_day"}, "credits": bool}``
+    settings(pa)            ``{"buffer": {"five_hour", "seven_day"}, "credits": bool, "gateway": bool}``
     credits(now=None)       the poll's reading of the login's credits, or None (none, stale, another login's)
     refresh(min_age=60)     polls again when the reading is older; keeps to a 429's wait
     fable_spent(pa, now=None, poll=False)   until when (epoch) the login's Fable limit is used up with nothing paying, else None
+                            (always None while a gateway handles the limits)
     refused_fable(now=None) files a request refused at the Fable limit, whatever the reading says
     PAID, paid_account(conn, row)   a request credits paid for is booked under ``credits:<login>``, as an external coder's is
                             under ``ext:<config>``: kept for good, and in no figure of the subscription (3.38.1)
+    GATEWAY, APART, is_claude(model), booked_account(conn, row)   3.39.0: a reply naming a model that isn't Claude (a
+                            gateway's) is booked under ``gateway:<login>``, the same way; APART, every such prefix
+    session_gateway(conn, sid)  the tokens a session's replies under such models used, for the statusline's Gateway line
     book(conn, account, now=None)   files the spans in which credits pay (``events``, kept) and moves their requests there
     spent(conn)             what credits paid for, by month and project
     write_spent(conn, account, now=None)    ``credits.json``: the same since the limit was used up, for the statusline
@@ -38,6 +45,9 @@ WINDOWS = {"5h": "five_hour", "7d": "seven_day"}
 FRESH_S = 1800                                          # two polls: pa/statusline.py's freshness rule
 SPENT = "credits.json"
 PAID = "credits:"
+GATEWAY = "gateway:"                                    # 3.39.0 (GitHub #32): a reply a gateway gave under a model that isn't Claude
+APART = ("ext:", PAID, GATEWAY)                         # booked apart and kept for good: in no figure of the subscription
+CLAUDE_ALIASES = ("default", "best", "opus", "sonnet", "haiku", "fable", "opusplan")
 SPAN = "credits_span"                                   # events: ts = the reading at 100%, detail {window, until}
 REFUSED = "fable_refused.json"
 
@@ -64,13 +74,13 @@ def _login():
 
 
 def settings(pa):
-    """The project's two settings; a missing or unusable one is the default (loop.ts usageRules reads the buffer the same way)."""
+    """The project's settings; a missing or unusable one is the default (loop.ts usageRules reads them the same way)."""
     pa = pa if isinstance(pa, dict) else {}
     raw, out = pa.get("usage_buffer"), {}
     for short, window in WINDOWS.items():
         n = _num(raw.get(short) if isinstance(raw, dict) else raw)
         out[window] = n if n is not None and 0 <= n <= 50 else BUFFER
-    return {"buffer": out, "credits": pa.get("anthropic_usage_credits") is True}
+    return {"buffer": out, "credits": pa.get("anthropic_usage_credits") is True, "gateway": pa.get("gateway_limits") is True}
 
 
 def _cache(now):
@@ -111,6 +121,8 @@ def _fable(cache):
 
 
 def fable_spent(pa, now=None, poll=False):
+    if settings(pa)["gateway"]:                         # 3.39.0: a gateway handles the limits; nothing is switched
+        return None
     now = time.time() if now is None else now
     mark = _read(_ledger(REFUSED))
     if mark and str(mark.get("account") or "") == _login() and (_num(mark.get("until")) or 0) > now:
@@ -158,12 +170,41 @@ def _fable_only(window):
     return window.startswith("model_scoped:")
 
 
+def is_claude(model):
+    """Whether ``model`` is a Claude model as a reply names it: ``claude`` in the name (``claude-opus-5-6``, a cloud's
+    ``us.anthropic.claude-...``, a gateway's ``claude/claude-opus-5-6``), one of Claude Code's aliases, Claude Code's own
+    ``<synthetic>``, or no name at all (nothing to go by)."""
+    name = str(model or "").strip().lower()
+    base = name.split("[", 1)[0]
+    return not name or "claude" in name or name == "<synthetic>" or base in CLAUDE_ALIASES
+
+
+def booked_account(conn, row):
+    """The account ``row``, a request, is booked under: ``gateway:<login>`` when its reply names a model that isn't Claude
+    (3.39.0), else :func:`paid_account`'s."""
+    account = row.get("account")
+    if account and not str(account).startswith(APART) and not is_claude(row.get("model")):
+        return GATEWAY + account
+    return paid_account(conn, row)
+
+
+def apart_sql(column="account"):
+    """SQL that leaves every APART account out: ``COALESCE(account,'') NOT LIKE 'ext:%' AND ...``."""
+    return " AND ".join("COALESCE(%s,'') NOT LIKE '%s%%'" % (column, p) for p in APART)
+
+
+def session_gateway(conn, sid):
+    """The tokens the session's replies under a model that isn't Claude used, its subagents' too; 0 for none."""
+    got = conn.execute("SELECT SUM(" + _TOKENS + ") FROM turns t WHERE t.session_id=? AND t.account LIKE ?", (sid, GATEWAY + "%")).fetchone()
+    return int(got[0] or 0) if got else 0
+
+
 def paid_account(conn, row):
     """The account ``row``, a request, is booked under: ``credits:<login>`` when usage credits paid for it, else its own.
 
     They pay for fast mode on a subscription always, and for what gets through while a limit is used up (a span)."""
     account = row.get("account")
-    if not account or str(account).startswith(("ext:", PAID)) or (row.get("kind") or "api") != "api" or not (row.get("cost_usd") or 0) > 0:
+    if not account or str(account).startswith(APART) or (row.get("kind") or "api") != "api" or not (row.get("cost_usd") or 0) > 0:
         return account
     if row.get("fast"):
         plan = conn.execute("SELECT 1 FROM accounts WHERE email=? AND (tier IS NOT NULL OR subscription IS NOT NULL)", (account,)).fetchone()
@@ -260,6 +301,9 @@ def table(pa, tier):
     from .install import ladder
     s, got = settings(pa), credits() or {}
     five, week, need = s["buffer"]["five_hour"], s["buffer"]["seven_day"], RESERVE.get(tier, RESERVE["max5"])
+    if s["gateway"]:            # 3.39.0: the gateway's own limits count, not these
+        return ["Your gateway handles usage limits: yes. No buffer, no check of a new task's room, no switch from Fable to Opus;",
+                "                              a task still stops when one of its agents really hits a limit"]
     out = ["Buffer, kept for chat:        the last %s of the 5-hour limit, the last %s of the weekly limit" % (_percent(five), _percent(week)),
            "A running task stops at:      %s of the 5-hour limit, %s of the weekly limit" % (_percent(100 - five), _percent(100 - week)),
            "A new task starts until:      %s of the 5-hour limit (%s)" % (_percent(100 - five - need), ladder.TITLES.get(tier, "Max")),
@@ -292,10 +336,10 @@ def main(argv=None):
     import argparse
     from . import tiers
     from .hooks import find_project_root
-    ap = argparse.ArgumentParser(prog="pa-ledger limits", description="The usage buffer and Anthropic Usage Credits of a project (pa.json).")
+    ap = argparse.ArgumentParser(prog="pa-ledger limits", description="The usage buffer, Anthropic Usage Credits and a gateway's limits of a project (pa.json).")
     sub = ap.add_subparsers(dest="do", required=True)
     for name, text in (("show", "the buffer, when a task starts and stops, and whether credits are used"),
-                       ("set", "the buffer of either limit, or whether credits are used"),
+                       ("set", "the buffer of either limit, whether credits are used, or whether a gateway handles the limits"),
                        ("spent", "what usage credits paid for on this computer, by month and project"),
                        ("rules", "one JSON line for the mod")):
         p = sub.add_parser(name, help=text, description=text)
@@ -304,6 +348,8 @@ def main(argv=None):
             p.add_argument("--5h", dest="five", type=float, default=None, help="percent of the 5-hour limit kept for chat, 0 to 50")
             p.add_argument("--7d", dest="week", type=float, default=None, help="percent of the weekly limit kept for chat, 0 to 50")
             p.add_argument("--credits", choices=("yes", "no"), default=None, help="go on with Anthropic Usage Credits past the weekly limit")
+            p.add_argument("--gateway", choices=("on", "off"), default=None,
+                           help="on: a gateway in front of Claude Code handles the usage limits (no buffer, no Fable swap)")
         if name == "rules":
             p.add_argument("--poll", action="store_true", help="ask Anthropic again when the reading is over a minute old")
             p.add_argument("--fable-refused", action="store_true", help="a request was refused at the Fable limit")
@@ -330,8 +376,8 @@ def main(argv=None):
         sys.stdout.write(json.dumps(rules(pa, tier)) + "\n")
         return 0
     if a.do == "set":
-        if a.five is None and a.week is None and a.credits is None:
-            sys.stderr.write("limits: give --5h, --7d or --credits\n")
+        if a.five is None and a.week is None and a.credits is None and a.gateway is None:
+            sys.stderr.write("limits: give --5h, --7d, --credits or --gateway\n")
             return 2
         if any(n is not None and not 0 <= n <= 50 for n in (a.five, a.week)):
             sys.stderr.write("limits: a buffer is a percentage from 0 to 50\n")
@@ -344,6 +390,8 @@ def main(argv=None):
             pa["anthropic_usage_credits"] = a.credits == "yes"
             if pa["anthropic_usage_credits"]:
                 refresh()
+        if a.gateway is not None:
+            pa["gateway_limits"] = a.gateway == "on"
         tiers.write_pa(root, pa)
         print("OK: it counts from now on.\n")
     print("\n".join(table(pa, tier)))

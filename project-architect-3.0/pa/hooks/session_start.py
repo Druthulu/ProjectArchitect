@@ -344,6 +344,11 @@ def _reconcile_ladder(inp, conn, email):
         if isinstance(pa.get("ladder"), dict) and ladders != pa["ladder"] and [k for k in pa["ladder"] if not ladder.tier_of(k)]:
             tiers.write_pa(root, dict(tiers.read_pa(root), ladder=ladders))
             tiers.add_note(root, "back", tiers.filed_text(ladders, dropped, preset))
+        elif isinstance(pa.get("ladder"), dict) and dropped:
+            # 3.39.0: what sets nothing (a retriever's `inherit`, a misspelled effort) is cleared and named once
+            kept = {k: v for k, v in tiers.read_pa(root).items() if k != "ladder"}
+            tiers.write_pa(root, dict(kept, ladder=ladders) if ladders else kept)
+            tiers.add_note(root, "back", tiers.filed_text({}, dropped, preset))
         with open(pa_path, "r", encoding="utf-8", newline="") as fh:
             pa_text = fh.read()
         pa = _json.loads(pa_text)

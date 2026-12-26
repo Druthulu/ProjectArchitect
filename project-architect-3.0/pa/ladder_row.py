@@ -22,7 +22,8 @@ type's row with its effort lowered to the level (never raised; ``deep`` with no 
 an expert or a coder asked for above medium therefore gets its own row.
 
 3.38.0: while the login's Fable limit is used up and no usage credits pay for it (``pa.limits.fable_spent``), a row on Fable
-becomes the ladder's Opus at the same effort, with ``fallback: {"from": <the Fable id>, "until": <epoch>}``.
+becomes the ladder's Opus at the same effort, with ``fallback: {"from": <the Fable id>, "until": <epoch>}``.  3.39.0: never while
+pa.json's ``gateway_limits`` is on: the gateway handles the limits.
 
 Public:
     resolve(agent, project, config_dir=None, effort=None, poll=False) -> dict
@@ -86,7 +87,8 @@ def _frontmatter(project, config_dir, agent):
 
 
 def _off_fable(out, pa, poll):
-    """``out`` on Opus when it names Fable and the Fable limit is used up; a limit that can't be read changes nothing."""
+    """``out`` on Opus when it names Fable and the Fable limit is used up; a limit that can't be read changes nothing, nor does
+    one a gateway handles (pa.json ``gateway_limits``, 3.39.0: ``limits.fable_spent`` is None then)."""
     if "fable" not in str(out["model"] or "").lower():
         return out
     try:

@@ -1141,6 +1141,9 @@ class ModelMismatchTest(LedgerCase):
 
     def test_lost_long_context_pin_counts_as_a_mismatch(self):
         self.assertTrue(post_tool_use.mismatch("claude-fable-5-1[1m]", "claude-fable-5-1"))
+        # 3.39.0 (GitHub #32): a gateway's other model is its own choice, not a fallback; an external coder's pin holds
+        self.assertFalse(post_tool_use.mismatch("claude-opus-5-6[1m]", "codex/gpt-6.3-astra"))
+        self.assertTrue(post_tool_use.mismatch("deepseek/deepseek-v4", "qwen/qwen-4"))
         self.assertFalse(post_tool_use.mismatch("claude-fable-5-1", "claude-fable-5-1[1m]"))
         self.assertFalse(post_tool_use.mismatch(None, "claude-opus-5"))
 

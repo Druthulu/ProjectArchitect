@@ -35,6 +35,7 @@ stated assumption). Modeled figures are never added to each other (spec D39).
 | Account | `x of 5h`, `y of 7d`, weeks, fewer, lasts | as above | the same definitions at account scope, every project of this account. |
 | Anthropic Usage Credits | `N tokens`, `$X spent` | ledger price | the turns on this machine that credits paid for since a 5-hour, weekly or Fable window was first read at 100% (`pa/limits.py` `book`, `write_spent`), at API prices, fast mode at twice them; a turn counts once its agent's transcript is read. They are booked under `credits:<login>`, so no other line has them. |
 | Anthropic Usage Credits | `$X monthly limit`, or `$X left` | reported | Anthropic's usage reading (15 min): the monthly spend limit; the balance in its place when it is reported. |
+| Gateway | `N tokens` | ledger | 3.39.0 (GitHub #32): input, cache writes, cache reads and output of the session's turns (its agents' too) whose reply names a model that isn't Claude (`pa/limits.py` `is_claude`, `session_gateway`), from the session's start; the child's work file carries it (`_write_work`). They are booked under `gateway:<login>`, so no other line has them. |
 | Session | cost, saved | ledger price, modeled | the session's ledger cost; its measured saving from the per-run rows; the window pair converts the saving through points per dollar. |
 
 ## `pa_ledger.py report`

@@ -244,8 +244,9 @@ def reprice(conn, model):
 def seen_models(conn, days=SEEN_DAYS):
     since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
     try:
-        rows = conn.execute("SELECT DISTINCT model FROM turns WHERE ts >= ? AND model IS NOT NULL AND model != ''",
-                            (since,)).fetchall()
+        # 3.39.0: a gateway's other models are tokens only, never priced (pa/limits.py GATEWAY)
+        rows = conn.execute("SELECT DISTINCT model FROM turns WHERE ts >= ? AND model IS NOT NULL AND model != ''"
+                            " AND COALESCE(account, '') NOT LIKE 'gateway:%'", (since,)).fetchall()
     except Exception:
         return []
     return sorted({r[0] for r in rows if r[0] and r[0] != "<synthetic>"})

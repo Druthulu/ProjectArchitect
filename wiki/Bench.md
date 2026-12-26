@@ -22,7 +22,8 @@ runs the light suite every week and the full suite every fourth week, and publis
 `/bench` reads that series first and compares each installed agent with it: `match`, `update`, `run-offered`,
 `lightly-altered` or `no-series`. It suggests a run only for an agent the series cannot speak for, one you edited or
 wrote yourself, and runs only when you say so, within a budget of your five-hour window: the light suite stays under
-4 % of it and the full suite under 10 %. Your own runs stay on your machine.
+4 % of it and the full suite under 10 %. Your own runs stay on your machine. Behind a [gateway](Using-a-gateway) that handles the
+limits, the bench doesn't watch the window, and it is the way to see how your gateway's models do on Project Architect's tasks.
 
 ## Benchmarking a new model
 

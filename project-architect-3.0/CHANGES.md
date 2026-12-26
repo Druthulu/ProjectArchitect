@@ -2,6 +2,20 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.39.0 — Working behind a gateway
+
+- **If a gateway sits between Claude Code and the model providers** and handles your usage limits itself, tell Claude "my gateway handles
+  usage limits". Project Architect then keeps out of its way: no buffer at 98 %, no check for a new task's room, no switch from Fable to
+  Opus, and the bench doesn't watch your five-hour window. A limit an agent really hits still pauses its task. It's off by default.
+  ([how](https://github.com/Druthulu/ProjectArchitect/wiki/Using-a-gateway)) (GitHub #32)
+- **Work a gateway sends to a model that isn't Claude gets a statusline line of its own,** `Gateway · 2.4M tokens`, and counts in no
+  Claude usage or savings figure. It shows only when a reply names such a model.
+- **A task whose expert stopped on an error now says what the error was,** and whether resuming can help, instead of "failed: reason
+  unknown". A refused model says so: resuming won't help until the model is changed.
+- **The External, Anthropic Usage Credits and Gateway lines can be hidden now,** as the Pace, Session, Project and Account lines can.
+  ([how](https://github.com/Druthulu/ProjectArchitect/wiki/Statusline-and-savings#turning-lines-off))
+- **Retrievers stay small:** the ladder no longer takes `inherit` for them, and one typed into `.claude/pa.json` by hand is left out, said once.
+
 ## 3.38.1 — What usage credits cost you is kept for good
 
 - Every request that Anthropic Usage Credits pay for is now booked on its own in the ledger, as external coders are. The count stays after a limit

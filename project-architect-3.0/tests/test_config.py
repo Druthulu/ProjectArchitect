@@ -260,7 +260,8 @@ class LoadTest(unittest.TestCase):
         with open(self.path, encoding="utf-8") as fh:
             sl = json.load(fh)["statusline"]
         self.assertEqual(sl, {"show": {"pace_line": True, "session_line": True,
-                                       "project_line": True, "account_line": False}})
+                                       "project_line": True, "account_line": False,
+                                       "external_line": True, "credits_line": True, "gateway_line": True}})
 
     def test_retired_show_key_is_not_a_problem(self):
         cfg = config.defaults()
@@ -514,11 +515,14 @@ class TierRegimeTest(unittest.TestCase):
 class StatuslineShowTest(unittest.TestCase):
     """T10: statusline.show dict and pace thresholds in config."""
 
-    def test_show_is_the_four_row_switches(self):
-        """issue #10: one switch per row, all on; every other part always shows."""
+    def test_show_is_the_row_switches(self):
+        """issue #10: one switch per row, all on; every other part always shows. 3.39.0: External, Anthropic Usage
+        Credits and Gateway too, the same list as the statusline's own."""
+        from pa import statusline
         self.assertEqual(config.defaults()["statusline"]["show"],
                          {"pace_line": True, "session_line": True, "project_line": True,
-                          "account_line": True})
+                          "account_line": True, "external_line": True, "credits_line": True, "gateway_line": True})
+        self.assertEqual(config.defaults()["statusline"]["show"], statusline.STATUSLINE_DEFAULTS["show"])
 
     def test_pace_thresholds_defaults(self):
         cfg = config.defaults()

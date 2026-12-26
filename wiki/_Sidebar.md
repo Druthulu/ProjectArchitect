@@ -17,6 +17,7 @@
 - [Keeping caches warm](Warming)
 - [When Project Architect needs you](Notifications)
 - [External coders](External-coders)
+- [Using a gateway](Using-a-gateway)
 - [Team and Enterprise](Team-and-Enterprise)
 - [The bench](Bench)
 - [Tests](Tests)

@@ -71,6 +71,9 @@ a session that has run one.
 [usage credits](Usage-credits) pay for the work, after a limit is used up. Under it is a reminder that
 [external coders](External-coders) cost much less.
 
+**`Gateway · 2.4M tokens`**: shown only behind a [gateway](Using-a-gateway) whose replies name a model that isn't Claude: the
+tokens this session's work used on such models, from the start of the session. Tokens alone; they count in no other figure.
+
 **`Project: 0%/0% of 5h · 14%/24% of 7d · month ~0.7w/2.5w · lifetime ~1.2w/3.5w · 75% fewer · lasts 4.1x longer · 2 accounts`**:
 this project, as your account sees it: nothing of the five-hour window yet; 14 % of the week used and 24 % saved.
 `month ~0.7w/2.5w` counts weeks of allowance: this billing month the project used about 0.7 weeks' worth and its
@@ -95,12 +98,13 @@ figure is defined in
 
 ## Turning lines off
 
-The Pace, Session, Project and Account lines each have a switch under `statusline.show` in
-`~/.claude/usage-ledger/config.json`, where Project Architect lists all four:
+The Pace, Session, External, Anthropic Usage Credits, Gateway, Project and Account lines each have a switch under
+`statusline.show` in `~/.claude/usage-ledger/config.json`, where Project Architect lists all seven:
 
 ```json
 "statusline": {
-  "show": {"pace_line": true, "session_line": true, "project_line": true, "account_line": true}
+  "show": {"pace_line": true, "session_line": true, "project_line": true, "account_line": true,
+           "external_line": true, "credits_line": true, "gateway_line": true}
 }
 ```
 

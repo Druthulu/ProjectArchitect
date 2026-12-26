@@ -540,15 +540,15 @@ def _account_at(known, ts):
 
 def apply_turn_accounts(conn, cfg, plan):
     """Give each account-less turn its session's account (above), then rebuild the summary."""
-    from . import summary
+    from . import limits, summary
 
     sids = [r[0] for r in conn.execute("SELECT DISTINCT session_id" + _NO_ACCOUNT_SQL).fetchall()]
     filled = touched = 0
     for sid in sids:
         known = conn.execute("SELECT ts, account FROM turns WHERE session_id=? AND account IS NOT NULL"
-                             " AND account NOT LIKE 'ext:%' AND account NOT LIKE 'credits:%' ORDER BY ts", (sid,)).fetchall()
+                             " AND " + limits.apart_sql() + " ORDER BY ts", (sid,)).fetchall()
         row = conn.execute("SELECT account FROM sessions WHERE session_id=?", (sid,)).fetchone()
-        own = row[0] if row and row[0] and not str(row[0]).startswith("ext:") else None
+        own = row[0] if row and row[0] and not str(row[0]).startswith(limits.APART) else None
         n = 0
         for rowid, ts in conn.execute("SELECT rowid, ts FROM turns WHERE session_id=? AND account IS NULL",
                                       (sid,)).fetchall():

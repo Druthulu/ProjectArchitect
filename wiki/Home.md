@@ -9,7 +9,7 @@ closes on your yes. What the work produces (plans, task summaries, decisions, ru
 your repository, so every later session starts cold from them instead of replaying a transcript.
 
 Version 3 is a rebuild for token economy: each role runs in its own small context, and a local usage ledger prices
-every request and shows on the statusline what the structure saved. This wiki describes version 3.38.1.
+every request and shows on the statusline what the structure saved. This wiki describes version 3.39.0.
 
 ![A new project from claude to the phase close](https://raw.githubusercontent.com/Druthulu/ProjectArchitect/main/project-architect-3.0/docs/images/pa3-new-project-run-demo.gif)
 

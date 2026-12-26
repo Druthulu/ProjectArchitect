@@ -2214,7 +2214,8 @@ ${REPLAN_NOTICE}`)
             creditsRefusedAt = now
           }
           const paid = status === 'failed' && !asked && (await creditsPay())
-          const lim = status !== 'failed' ? null : ref !== null && asked && ref.resetsAt > now ? ref
+          // 3.39.0: under a gateway that handles the limits only the refusal itself says a limit was met, never the percentages
+          const lim = status !== 'failed' ? null : ref !== null && asked && ref.resetsAt > now ? ref : rules.gateway === true ? null
             : usageLimit((await readings()).filter(l => !(paid && l.kind === 'seven_day')), now)
           if (lim !== null) {
             await holdLimit({ ...s, task: { ...t, stopped: { at: now, status: `limit:${lim.kind}` } } }, { kind: lim.kind, by: 'refused', reserve: 0 }, lim.resetsAt, t.id,
@@ -2225,7 +2226,7 @@ ${REPLAN_NOTICE}`)
           const kid = unread === null ? '' : `; its ${unread.type || 'child'} ${unread.id} handed back at ` +
             `${new Date(unread.at).toISOString()} and that report never reached the expert`
           await journal('mod', 'hold', { task: t.id, agentId: t.agentId }, `${t.agentId} ${status} with no contract: ${t.id} held (stopped)${kid}.`)
-          await notice(`‹pa› ${stopNotice(t.id, t.agentId, status, unread, now)}`)
+          await notice(`‹pa› ${stopNotice(t.id, t.agentId, status, unread, now, ref)}`)
         }
 
         // Recovery after a takeover (T5d1), a step a tick, each journaled (`mod/recover`): launch.py's view; a stale
