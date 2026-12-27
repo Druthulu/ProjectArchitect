@@ -273,7 +273,7 @@ describe('autopilot loop', () => {
     await clock.advance(2_000)
     expect(w.runs.map(r => r.slice(1, 3).join(' '))).toEqual([
       'tools/launch.py --state-json', 'tools/managed.py drift', 'tools/plan_edit.py next', '/.claude/pa3/pa_ledger.py limits', 'tools/status.py set', 'rev-parse HEAD',
-      'tools/card.py slice', 'tools/records.py inforce', 'tools/plan_edit.py show',
+      'tools/card.py slice', 'tools/records.py inforce',
     ])
     // 3.31 T4: the in-force outcomes that bind work, asked beside the card; none printed: no block.
     expect(ran(w, 'tools/records.py')[0]).toEqual(['py', 'tools/records.py', 'inforce', '--binds-work', '--max-tokens', '4000'])
@@ -1265,7 +1265,7 @@ const PRIOR = JSON.stringify({ v: 1, gen: 1, sid: 'S1', partner: { agentId: 'P1'
 const loopAt = (o: Record<string, unknown>): string =>
   JSON.stringify({ v: 1, ownerSid: 'S1', heartbeatAt: NOW, state: 'boundary', holds: [], task: null, ...o })
 const running = (o: Record<string, unknown> = {}): string => loopAt({
-  state: 'running', nextId: 'T2',
+  state: 'running',
   task: { id: 'T1', title: 'add function', agent: 'pa-expert', coder: 'opus55', attempt: 1, kind: 'task',
     agentId: 'E1', startSha: 'abc', spawnedAt: NOW - 60_000, lastCompleteAt: 0, contract: null, plan: T1 },
   ...o,
@@ -1273,6 +1273,8 @@ const running = (o: Record<string, unknown> = {}): string => loopAt({
 type Loop2 = Loop & { queuedEdits: unknown[]; lastDevAt: number; lastAnswerAt: number; lastAnswerAsked: boolean }
 const loop2 = (w: W): Loop2 => JSON.parse(w.files.get(LOOP) ?? '{}') as Loop2
 const commits = (w: W): string[][] => w.runs.filter(r => r[1] === 'tools/commit_task.sh')
+/** 3.39.3: the next task is read from the plan at each message. */
+const TALK_PLAN = { [`${ROOT}/${PLAN}`]: '# plan\n## Tasks\n- T2 | queued | title: b\n- T1 | next | title: add function\n' }
 const TALK = '‹pa› the queue is held while you talk (T1 running; next: T2). ' +
   'Call release({hold: "talk"}) when the conversation is done or does not touch the plan.'
 
@@ -1318,9 +1320,41 @@ describe('queued edits and the talk hold (T5b2)', () => {
     expect(ran(w, 'tools/plan_edit.py append-change').length).toBe(0)
   })
 
+  // 3.39.3: the plan holds the order that runs, also while a task runs.
+  test('3.39.3: a task added, moved or marked while another runs is in the plan at once, committed at the boundary', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { [LOOP]: running({ queuedEdits: [{ command: 'append-change "x"', why: '', at: 1, caller: 'P1' }] }) })
+    const ask = (n: number, command: string): void => {
+      const id = `${String(NOW)}-${String(n)}-plan_edit`
+      w.files.set(`${INBOX}/${id}.json`, JSON.stringify({ id, kind: 'plan_edit', caller: 'P1', input: { command, why: 'w' }, at: NOW }))
+    }
+    ask(1, 'move T3 --after T1')
+    ask(2, 'set-status T1 queued')
+    ask(3, 'tools/plan_edit.py add-task --title "sub" --done-when d --after T1')
+    await $.session.start(START)
+    await clock.advance(6_000)
+    expect(ran(w, 'tools/plan_edit.py move').map(r => r.slice(2))).toEqual([['move', 'T3', '--after', 'T1']])
+    expect(ran(w, 'tools/plan_edit.py add-task').length).toBe(1)
+    expect(ran(w, 'tools/plan_edit.py set-status').length).toBe(0)
+    expect(loop2(w).queuedEdits.map(q => (q as { command: string }).command)).toEqual(['append-change "x"', 'set-status T1 queued'])
+    expect(commits(w)).toEqual([])
+    expect(notices(w)).toEqual([])
+  })
+
+  test('3.39.3: one that could name what a waiting change makes waits behind it', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const w = world(on, { [LOOP]: running({ queuedEdits: [{ command: 'reopen T1 --title x --done-when d', why: '', at: 1, caller: 'P1' }] }) })
+    const id = `${String(NOW)}-1-plan_edit`
+    w.files.set(`${INBOX}/${id}.json`, JSON.stringify({ id, kind: 'plan_edit', caller: 'P1', input: { command: 'move T3 --after T2', why: '' }, at: NOW }))
+    await $.session.start(START)
+    await clock.advance(4_000)
+    expect(ran(w, 'tools/plan_edit.py move').length).toBe(0)
+    expect(loop2(w).queuedEdits.length).toBe(2)
+  })
+
   test('a developer prompt while the loop runs pushes talk; the first reaches Claude after the talk line', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
-    const w = world(on, { [LOOP]: running(), [`${BASE}/S1/state.json`]: PRIOR })
+    const w = world(on, { ...TALK_PLAN, [LOOP]: running(), [`${BASE}/S1/state.json`]: PRIOR })
     w.list = [{ id: 'P1', status: 'idle', type: 'pa-claude' }, { id: 'E1', status: 'running', type: 'pa-expert' }]
     await $.session.start(ISTART)
     await clock.advance(2_000)
@@ -1468,7 +1502,7 @@ const facts = (o: Record<string, unknown>): string => JSON.stringify({ model: 'c
 describe('visible and steerable (T5c)', () => {
   test('a developer message while T1 runs carries the running-now note: the expert and its descendants only', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
-    const w = world(on, {
+    const w = world(on, { ...TALK_PLAN,
       [LOOP]: running(), [`${BASE}/S1/state.json`]: PRIOR,
       [`${BASE}/S1/agents/E1.json`]: facts({ type: 'pa-expert', description: 'T1 add function', note: 'Brief a coder for plus.\nThen verify.', steps: ['Read plan', 'Agent coder'] }),
       [`${BASE}/S1/agents/C1.json`]: facts({ type: 'pa-coder', parentId: 'E1', steps: ['Edit calc.py'] }),
@@ -1631,7 +1665,7 @@ describe('visible and steerable (T5c)', () => {
 const PROGRESS_FILE = `${ROOT}/phase-ends/current/TASK_PROGRESS.md`
 /** A task T1 running under S0 (expert E0, dead with its session), heartbeat `beat`. */
 const orphan = (beat: number, spawnedAt = NOW - 120_000): string => JSON.stringify({
-  v: 1, ownerSid: 'S0', heartbeatAt: beat, state: 'running', holds: [], nextId: 'T2',
+  v: 1, ownerSid: 'S0', heartbeatAt: beat, state: 'running', holds: [],
   task: { id: 'T1', title: 'add function', agent: 'pa-expert', coder: 'opus55', attempt: 1, kind: 'task',
     agentId: 'E0', startSha: 'abc', spawnedAt, lastCompleteAt: spawnedAt + 30_000, contract: null, plan: T1 },
 })
@@ -5985,7 +6019,7 @@ describe('the drive (3.32 B8)', () => {
 
   test('coop: a session start holds nothing, and the developer\'s messages carry no hold, waiting or idle line', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
-    const w = world(on, { [PAJ]: PAC, [LOOP]: closeLoop({ lastDone: { id: 'T1', at: NOW - 1 }, nextId: 'T2' }), [`${BASE}/S1/state.json`]: PRIOR })
+    const w = world(on, { [PAJ]: PAC, [LOOP]: closeLoop({ lastDone: { id: 'T1', at: NOW - 1 } }), [`${BASE}/S1/state.json`]: PRIOR })
     twoTasks(w)
     w.list = [{ id: 'P1', status: 'idle', type: 'pa-claude' }]
     await $.session.start(ISTART)

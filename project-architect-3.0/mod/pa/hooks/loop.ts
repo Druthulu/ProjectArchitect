@@ -555,6 +555,26 @@ export function editIsDecision(s: LoopState): boolean {
   return s.holds.includes('review') || s.holds.includes('question') || s.holds.includes('stopped')
 }
 
+/**
+ * 3.39.3: a `tools/plan_edit.py` call (its arguments) that adds a task, or moves or marks one other than the running one. It
+ * goes into the plan while the task runs: the running task's own row stays as it is, and what the statusline and Claude read
+ * is the order that runs (bfm: T38 and T39, put first at 00:45, stood behind T36 until T34 ended at 03:19).
+ */
+export function ordersPlan(args: readonly string[], running: string): boolean {
+  const [sub = '', ...rest] = args
+  if (sub === 'add-task') {
+    return true
+  }
+  for (let i = 0; (sub === 'move' || sub === 'set-status') && i < rest.length; i += 1) {
+    const word = rest[i] ?? ''
+    if (!word.startsWith('--')) {
+      return word !== running && !word.startsWith(`${running}.`)
+    }
+    i += word.includes('=') ? 0 : 1 // an option's value
+  }
+  return false
+}
+
 /** 3.30.1: the plan statuses that set a held or cut-off task back: it is not resumed but set aside (Terrain T9: `blocked`). */
 export const SET_BACK: readonly string[] = ['queued', 'blocked', 'superseded', 'done']
 
@@ -590,24 +610,19 @@ export function silenceReleases(s: LoopState, now: number): boolean {
   return topHold(s) === 'talk' && !s.lastAnswerAsked && now - Math.max(s.lastDevAt, s.talkAnswerAt) >= TALK_SILENCE_MS
 }
 
-/** The task after `running` from `plan_edit.py show --tasks` rows (`T3 | next | agent | …`): the first next or queued one; '' none. */
-export function nextTaskOf(rows: string, running: string): string {
+/** An open task from `plan_edit.py show --tasks` rows (`T3 | next | agent | …`), whatever it waits for: the first next or queued
+ * one; '' none. The close asks it. */
+export function openTaskOf(rows: string): string {
   for (const line of rows.split(/\r?\n/)) {
     const [id = '', status = ''] = line.split('|').map(c => c.trim())
-    if (/^T\d/.test(id) && id !== running && (status === 'next' || status === 'queued')) {
+    if (/^T\d/.test(id) && (status === 'next' || status === 'queued')) {
       return id
     }
   }
   return ''
 }
 
-/** The `nextId` the loop keeps in loop.json (an extra field, set at each spawn); '' none. */
-export const nextIdOf = (s: LoopState): string => {
-  const n = (s as LoopState & { nextId?: unknown }).nextId
-  return typeof n === 'string' ? n : ''
-}
-
-/** The `taskCount` the loop keeps in loop.json (an extra field, set at each spawn like `nextId`, 3.34): `[done, total]`
+/** The `taskCount` the loop keeps in loop.json (an extra field, set at each spawn, 3.34): `[done, total]`
  * of the plan's non-superseded tasks (planCounts, the statusline's count); null none. An older mod's `taskPos` (the row
  * among all plan rows, 3.23 T13) is never read. */
 export const taskCountIn = (s: LoopState): [number, number] | null => {
@@ -640,7 +655,7 @@ export function bandLine(s: LoopState, phase: string): string {
  * null otherwise. 3.23 T13d.c11: while `session` is held (a session start; nothing has started since), the waiting line
  * instead, on each developer message until the release. 3.32 B8: in `coop` neither: nothing to repeat to the developer.
  */
-export function talkLine(s: LoopState, coop = false): string | null {
+export function talkLine(s: LoopState, coop = false, next = ''): string | null {
   if (coop) {
     return null
   }
@@ -655,7 +670,7 @@ export function talkLine(s: LoopState, coop = false): string | null {
     return null
   }
   const running = s.task === null ? 'no task' : s.task.id
-  return `‹pa› the queue is held while you talk (${running} running; next: ${nextIdOf(s) || 'none listed'}). ` +
+  return `‹pa› the queue is held while you talk (${running} running; next: ${next || 'none listed'}). ` +
     'Call release({hold: "talk"}) when the conversation is done or does not touch the plan.'
 }
 
@@ -1845,26 +1860,61 @@ export function planPhase(text: string): { phase: string; gen: string; name: str
 /** A title's short name (3.34 C5): the text before its first `:`, trimmed. */
 export const shortName = (title: string): string => (title.split(':')[0] ?? '').trim()
 
-/** The phase plan's task rows, counted as the status line counts them (pa/statusline.py scan_phase_plan): a row
- * `- T<digits/dots> | <status> | …` (plan_edit TASK_RE); `superseded` is not in the total, `done` is done (3.23 T13d.c2). */
-export function planCounts(text: string): { rows: number; done: number; total: number } {
-  const out = { rows: 0, done: 0, total: 0 }
+type PlanRow = { id: string; status: string; deps: string[] }
+
+/** The phase plan's task rows as the status line reads them (pa/statusline.py scan_phase_plan): `- T<digits/dots> | <status> | …`
+ * (plan_edit TASK_RE); a row whose second field is a `key: value` names no status and is `queued`. */
+function planRows(text: string): PlanRow[] {
+  const out: PlanRow[] = []
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim()
     if (!line.startsWith('- T') || !line.includes('|')) {
       continue
     }
-    const fields = line.split('|')
-    const id = (fields[0] ?? '').trim().slice(2).trim()
+    const fields = line.split('|').map(f => f.trim())
+    const id = (fields[0] ?? '').slice(2).trim()
     if (!/^T[0-9]+(\.[0-9]+)*$/.test(id)) { // plan_edit TASK_RE: `T<digits/dots> |`, never a Context bullet (3.24 T13f)
       continue
     }
-    const status = (fields[1] ?? '').trim().toLowerCase()
-    out.rows += 1
-    out.total += status === 'superseded' ? 0 : 1
-    out.done += status === 'done' ? 1 : 0
+    const second = (fields[1] ?? '').toLowerCase()
+    const deps = (fields.find(f => f.startsWith('deps:')) ?? '').slice(5).split(',').map(d => d.trim())
+    out.push({ id, status: second === '' || /^[a-z][\w-]*\s*:/.test(second) ? 'queued' : second,
+      deps: deps.filter(d => !['', '-', '—', 'none'].includes(d)) })
   }
   return out
+}
+
+/** The phase plan's task rows, counted as the status line counts them: `superseded` is not in the total, `done` is done
+ * (3.23 T13d.c2). */
+export function planCounts(text: string): { rows: number; done: number; total: number } {
+  const rows = planRows(text)
+  return { rows: rows.length, done: rows.filter(r => r.status === 'done').length, total: rows.filter(r => r.status !== 'superseded').length }
+}
+
+/**
+ * 3.39.3: the tasks that can still run, in the order they will (tools/plan_edit.py `run_order`, whose rule this is: top to
+ * bottom, `next` before `queued`, each once its deps are done), as if every one before it, and `running`, ends done. Read
+ * from the plan each time: it was kept from the running task's start, by another rule than the pick's.
+ */
+export function runOrder(plan: string, running = ''): string[] {
+  const rows = planRows(plan)
+  const status = new Map(rows.map(r => [r.id, r.id === running ? 'done' : r.status]))
+  const met = (dep: string): boolean => {
+    if (status.get(dep) !== 'superseded') {
+      return status.get(dep) === 'done'
+    }
+    const live = rows.filter(r => r.id.startsWith(`${dep.split('.')[0] ?? ''}.`) && status.get(r.id) !== 'superseded')
+    return live.length > 0 && live.every(r => status.get(r.id) === 'done')
+  }
+  const out: string[] = []
+  for (;;) {
+    const row = ['next', 'queued'].flatMap(st => rows.filter(r => status.get(r.id) === st)).find(r => r.deps.every(met))
+    if (row === undefined) {
+      return out
+    }
+    status.set(row.id, 'done')
+    out.push(row.id)
+  }
 }
 
 /** The project's name for the session title: pa.json's `"project"`, else the root folder's name. */

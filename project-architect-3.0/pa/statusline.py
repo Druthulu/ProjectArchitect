@@ -455,7 +455,6 @@ def scan_phase_plan(path):
     """
     out = {"phase": None, "phase_name": None, "done": 0, "total": 0,
            "next": None, "titles": {}, "tasks": []}
-    first_queued = None
     try:
         handle = open(path, "r", encoding="utf-8", errors="replace")
     except OSError:
@@ -491,26 +490,46 @@ def scan_phase_plan(path):
                 status = ""                     # a `key: value` field (plan_edit KEY_RE): no status (3.25)
             if status != "superseded":          # a reopened or moved task's parent is not work left
                 out["total"] += 1
-            title = ""
+            title, deps = "", []
             for field in fields[1:]:
                 stripped = field.strip()
-                if stripped[:6].lower() == "title:":
+                if stripped[:6].lower() == "title:" and not title:
                     title = stripped[6:].strip()
                     out["titles"][task_id] = title
-                    break
-            out["tasks"].append({"id": task_id, "status": status, "title": title})
+                elif stripped[:5] == "deps:":
+                    deps = [d.strip() for d in stripped[5:].split(",") if d.strip() not in ("", "-", "—", "none")]
+            out["tasks"].append({"id": task_id, "status": status, "title": title, "deps": deps})
             if status == "done":
                 out["done"] += 1
-            elif status == "next" and out["next"] is None:
-                out["next"] = task_id
-            elif status in ("queued", "") and first_queued is None:
-                first_queued = task_id
     except (OSError, ValueError):
         pass
     finally:
         handle.close()
-    if out["next"] is None:
-        out["next"] = first_queued
+    out["next"] = (_run_order(out["tasks"], most=1) or [None])[0]
+    return out
+
+
+def _run_order(tasks, running="", most=0):
+    """3.39.3: the ids of the tasks that can still run, in the order they will (tools/plan_edit.py ``run_order``, whose rule
+    this is: top to bottom, ``next`` before ``queued``, each once its deps are done). The rows were listed as they stand,
+    blocked ones included, while the lowest task number ran."""
+    status = {t["id"]: "done" if t["id"] == running else t["status"] or "queued" for t in tasks}
+
+    def met(dep):
+        if status.get(dep) != "superseded":
+            return status.get(dep) == "done"
+        root = dep.split(".")[0] + "."      # a reopened task: every version still standing is done
+        live = [st for tid, st in status.items() if tid.startswith(root) and st != "superseded"]
+        return bool(live) and all(st == "done" for st in live)
+
+    out = []
+    while not most or len(out) < most:
+        tid = next((t["id"] for st in ("next", "queued") for t in tasks
+                    if status[t["id"]] == st and all(met(d) for d in t.get("deps") or [])), None)
+        if tid is None:
+            break
+        status[tid] = "done"
+        out.append(tid)
     return out
 
 
@@ -1044,8 +1063,9 @@ def _line2(payload, ctx, cfg, sl, now):
 
     if plan["total"]:
         segments.append(_seg("%d/%d" % (plan["done"], plan["total"]), None, colors))
-    if plan["next"]:
-        segments.append(_seg("next %s" % plan["next"], DIM, colors))
+    after = _run_order(plan["tasks"], task, most=1)       # 3.39.3: never the running task itself
+    if after:
+        segments.append(_seg("next %s" % after[0], DIM, colors))
 
     waiting = _text(status.get("waiting"))
     note = _text(status.get("note"))
@@ -2018,7 +2038,9 @@ def _task_block(payload, ctx, cfg, sl, now):
     window_size = min(3, len(tasks))
     active = next((t for t in tasks if t["id"] == current_task), None) if current_task else None
     block_tasks = [active] if active is not None else []
-    for t in tasks:
+    # 3.39.3: what runs next, in that order; then the open rows nothing can start yet (blocked), as they stand
+    order = _run_order(tasks, current_task, most=window_size)
+    for t in sorted(tasks, key=lambda t: order.index(t["id"]) if t["id"] in order else len(order)):
         if active is not None and t["id"] == active["id"]:
             continue
         if t["status"] in ("done", "superseded"):   # 3.32.18: superseded is not work left (bfm: a replan's T3, T9)
@@ -2077,9 +2099,32 @@ def _task_block(payload, ctx, cfg, sl, now):
 SHELL_SPINNER = ("◐", "◓", "◑", "◒")
 RED_ROW_S = 120     # 3.32.14: as the mod's band (card.ts RED_ROW_MS): a red shell goes 2 minutes after it ended
 SHELL_TEXT_MAX = 40     # 3.34 (C3): a shell row's progress or last-line text
+STEP_TEXT_MAX = 72      # 3.39.2: a count that says what the run does now: room to read it
 SHELL_TAIL_BYTES = 4096     # 3.34 (C3): an unguarded shell's log is read from its last 4 KB only
 GUARD_REASONS = {"stalled": "no CPU and no output for 10 min"}     # 3.34.2: a stall is the guard's only stop
 QUIET_S = 300       # 3.36.11: a guarded run with no new count for 5 minutes reads "no progress for <t>", yellow
+
+
+def _counts_full(guard):
+    """3.39.1: every count of a guarded run is at its end, the newest one included (it may have no level of its own).
+    A level with neither a pair nor a `left` (a guard from before 3.39.1 writes no `left`) may still be under way."""
+    prog = guard.get("progress") if isinstance(guard.get("progress"), dict) else {}
+    counts = [lv for lv in guard.get("levels") or [] if isinstance(lv, dict)] + [prog]
+    seen = False
+    for c in counts:
+        n, m, left = _num(c.get("n"), None), _num(c.get("m"), None), _num(c.get("left"), None)
+        if n is not None and m is not None:
+            full = n >= m
+        elif left is not None:
+            full = left == 0
+        elif "left" in c or not c:
+            continue            # words only: no count
+        else:
+            return False
+        if not full:
+            return False
+        seen = True
+    return seen
 
 
 SHELL_WORD_END = " \t\n;&|()<>"     # 3.34.3: what ends an unquoted shell word
@@ -2155,10 +2200,25 @@ def _shell_path(project, value, cmd=None):
     return value if os.path.isabs(value) else os.path.join(project, value)
 
 
-def _shell_text(text):
-    """One display line: the last ``\\r`` frame, control characters dropped, at most SHELL_TEXT_MAX."""
+def _shell_text(text, most=SHELL_TEXT_MAX):
+    """One display line: the last ``\\r`` frame, control characters dropped, at most ``most`` characters."""
     text = "".join(c for c in _text(text).rstrip("\r\n").split("\r")[-1] if c >= " ").strip()
-    return text[:SHELL_TEXT_MAX - 1] + "…" if len(text) > SHELL_TEXT_MAX else text
+    return text[:most - 1] + "…" if len(text) > most else text
+
+
+def _count_text(text):
+    """3.39.2 (the developer: a bare ``checks 3/20`` "doesn't convey whats happening"): a count that names its step,
+    ``final 13/22: checking the cookbook index``, reads ``13/22 checking the cookbook index``, up to STEP_TEXT_MAX;
+    any other as it is. No ``re`` on this path."""
+    text = _text(text)
+    at = text.find(": ")
+    while at >= 0:
+        count, now = text[:at].rsplit(" ", 1)[-1], text[at + 2:].strip()
+        n, slash, m = count.partition("/")
+        if slash and now and n.replace(",", "").isdigit() and m.replace(",", "").isdigit():
+            return _shell_text("%s %s" % (count, now), STEP_TEXT_MAX)
+        at = text.find(": ", at + 2)
+    return _shell_text(text)
 
 
 SHELL_TITLE_MAX = 60    # 3.34.1: a shell row's title (its call's description)
@@ -2193,7 +2253,7 @@ def _log_tail_text(path):
     for row in reversed(rows):
         frame = row.rstrip("\r").split("\r")[-1].strip()     # a progress bar's last frame
         if frame.startswith("PROGRESS:"):
-            return _shell_text(frame[9:])
+            return _count_text(frame[9:])
     return ""
 
 
@@ -2264,7 +2324,15 @@ def _shell_lines(ctx, now, max_w, colors):
     3.36.11 (the developer: "instead of blind days long work"): a guarded run whose counts have not changed for
     ``QUIET_S`` (the guard's ``progress_new``, else its start), or that has printed none, reads
     ``◐ <title> · running <t> · no progress for <q> · …`` in yellow. A guard from before 3.36.11 (no
-    ``progress_new``) is read by its progress's ``at``."""
+    ``progress_new``) is read by its progress's ``at``.
+
+    3.39.1 (bfm: 12 yellow rows in 3 days, each with its counts full and the run at work on what follows them): with
+    every count full the row stays dim and reads ``… · <counts> · counts done · still working <q> · …``; yellow, as
+    ``no output for <t>``, only when the log has had nothing new for ``QUIET_S`` either (the guard's ``output_new``;
+    a guard from before 3.39.1 has none, and its row stays dim).
+
+    3.39.2: a count that names its step shows the step: ``… · 13/22 checking the cookbook index · ~4m left · …``
+    (``_count_text``)."""
     sid, project = ctx.get("sid") or "", ctx.get("project") or ""
     if not sid or not project:
         return []
@@ -2314,19 +2382,26 @@ def _shell_lines(ctx, now, max_w, colors):
                 color = DIM
                 if guard:           # 3.34 (C3): the guard's status file
                     prog = guard.get("progress")
-                    pieces = [_shell_text(prog.get("text")) if isinstance(prog, dict) else ""]   # 3.34.1: no last_line
+                    pieces = [_count_text(prog.get("text")) if isinstance(prog, dict) else ""]   # 3.34.1: no last_line
                     # 3.34.4 (bfm: `batches 0/3` for 18 h): nested counts show the outermost and the innermost level
                     levels = [lv for lv in guard.get("levels") or [] if isinstance(lv, dict) and _text(lv.get("text"))]
                     if len(levels) >= 2:
-                        pieces = [_shell_text(levels[0].get("text")), _shell_text(levels[-1].get("text"))]
+                        pieces = [_count_text(levels[0].get("text")), _count_text(levels[-1].get("text"))]
                     # 3.36.11: no new count for QUIET_S, from the run's start when it printed none
                     since = guard.get("progress_new") if "progress_new" in guard else \
                         prog.get("at") if isinstance(prog, dict) else None
                     since = _num(since, None)
                     quiet = now - since if since is not None else secs
                     if secs >= QUIET_S and quiet >= QUIET_S:
-                        pieces.insert(0, "no progress for %s" % fmt_elapsed(min(quiet, secs)))
-                        color = YELLOW
+                        heard = _num(guard.get("output_new"), None)
+                        if not _counts_full(guard):
+                            pieces.insert(0, "no progress for %s" % fmt_elapsed(min(quiet, secs)))
+                            color = YELLOW
+                        elif heard is not None and now - heard >= QUIET_S:      # 3.39.1
+                            pieces.insert(0, "no output for %s" % fmt_elapsed(min(now - heard, secs)))
+                            color = YELLOW
+                        else:
+                            pieces.append("counts done · still working %s" % fmt_elapsed(min(quiet, secs)))
                     eta = _num(guard.get("eta_s"), None)
                     if eta is not None:   # under a minute: "<1m", never "~0m"
                         pieces.append("~%s left" % fmt_elapsed(eta) if eta >= 60 else "<1m left")

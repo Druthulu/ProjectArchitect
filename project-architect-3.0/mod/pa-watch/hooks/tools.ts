@@ -51,7 +51,7 @@ export const TOOL_SPECS: readonly { name: ToolName; description: string; inputSc
   },
   {
     name: 'plan_edit',
-    description: `A plan change, as the exact arguments of a tools/plan_edit.py call: during a review or question stop it is a decision, applied at once; otherwise it lands at the next task boundary. Refused, or applied but not committed: a refused: or applied: line. ${QUIET}`,
+    description: `A plan change, as the exact arguments of a tools/plan_edit.py call: during a review or question stop it is a decision, applied at once; outside one, a task added, moved or marked (other than the running one) is in the plan at once, any other change at the next task boundary. Refused, or applied but not committed: a refused: or applied: line. ${QUIET}`,
     inputSchema: { type: 'object', properties: { command: { type: 'string' }, why: { type: 'string' } }, required: ['command'] },
   },
   {

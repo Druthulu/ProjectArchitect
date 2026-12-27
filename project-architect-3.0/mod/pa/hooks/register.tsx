@@ -44,7 +44,7 @@ import {
   announces, editHead, feedLook, type FeedRecord, feedText, fromLog, missingNs, NUDGE, nudgeName, replyRecord, restartGate, seenBeat, senderOf, shownOf, speakerOf, staleOf, unseenFeed,
   modelName, switchHeldLines,
 } from './feed'
-import { driveOf, EXT_SEEN, EXT_STATUS, extAt, externalReminder, INTAKE_WAITS, intakeDue, LOOP_FILE, loopAgentIds, nextIdOf, ownsLoop, parseLoop, planPhase, projectName, queuedTo, RESTART_LINE, sessionTitle, setupNotice, SHELLS_FILE, shellsOf, shellsOut, statusWord, talkLine, limitNote, usageLimit, usageRules } from './loop'
+import { driveOf, EXT_SEEN, EXT_STATUS, extAt, externalReminder, INTAKE_WAITS, intakeDue, LOOP_FILE, loopAgentIds, ownsLoop, parseLoop, planPhase, runOrder, projectName, queuedTo, RESTART_LINE, sessionTitle, setupNotice, SHELLS_FILE, shellsOf, shellsOut, statusWord, talkLine, limitNote, usageLimit, usageRules } from './loop'
 import { desktopText, expertsOf, GUARD_TEXT, handoverText, HOOKS_ONLY_TEXT, JOURNAL_ROLLUP_MS, ownerLive, ownerProcOf, PARENTS_FILE, parentsOf, redirectOf, SECOND_WINDOW_TEXT, taskChild, withParents, withoutStartNotices } from './loop'
 import {
   answerLine, APPROVED, askBody, decisionLine, dialogCopy, DIALOG_FILE, dialogJson, FALLBACK_OPTIONS, FALLBACK_QUESTION, fallbackLine, installs, isReplan,
@@ -2113,7 +2113,8 @@ export const register: Register = (on, options) => {
         // 3.24 T12c gave a loop that would act the `session` line before the start's first owning tick; 3.35: a start holds
         // nothing, so the line is the loop's own.
         const coop = driveOf(await $.fs.read(`${root}/.claude/pa.json`).catch(() => null)) === 'coop' // 3.32 B8: no hold or idle line
-        const held = talkLine(loop, coop)
+        const follows = runOrder(await $.fs.read(`${root}/phase-ends/current/PHASE_PLAN.md`).catch(() => null) ?? '', loop.task?.id)[0] ?? '' // 3.39.3
+        const held = talkLine(loop, coop, follows)
         // 3.23 T5c: while a task runs, the running-now note (digest.runningNow) from the watcher's facts files.
         let running = ''
         const lt = loop.task
@@ -2144,7 +2145,7 @@ export const register: Register = (on, options) => {
           const ld = (loop as { lastDone?: { id?: unknown; at?: unknown } }).lastDone
           const last = typeof ld?.id === 'string' && ld.id !== ''
             ? { id: ld.id, hm: typeof ld.at === 'number' ? localStamp(new Date(ld.at).toISOString()).hm : '' } : null
-          running = idleNow(last, nextIdOf(loop), loop.holds)
+          running = idleNow(last, follows, loop.holds)
         }
         if (running !== '') { // 3.34.1: the running shells with their ids, for Claude's TaskStop
           const sh = shellsLine(shellsOf(await $.fs.read(`${root}/.run/mod/${await $.session.id()}/${SHELLS_FILE}`).catch(() => null)), Date.now())

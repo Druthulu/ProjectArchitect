@@ -1,6 +1,8 @@
 """Tests for tools/pa_guard.py -- the guard (3.34 C1): progress, ETA, the status file, the stall stop (3.34.2: no
 overrun stop)."""
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -17,7 +19,7 @@ sys.path.insert(0, os.path.join(PKG, "tools"))
 import pa_guard as G  # noqa: E402
 
 FIELDS = {"v", "cmd", "log", "pid", "started", "estimate", "updated", "state", "rc", "cores", "log_bytes",
-          "progress", "levels", "progress_new", "eta_s", "eta_basis", "last_line", "ended", "reason",
+          "progress", "levels", "progress_new", "output_new", "eta_s", "eta_basis", "last_line", "ended", "reason",
           "run", "guard_pid",   # 3.37.3
           "least_s"}            # 3.37.4
 
@@ -105,6 +107,34 @@ class LevelTest(unittest.TestCase):
             G.take_level(levels, G.parse_progress(line))
         self.assertEqual([lv["label"] for lv in levels], ["a", "b", "c"])
         self.assertAlmostEqual(G.overall_fraction(levels), (1 + (1 + 0.5) / 2) / 2)
+
+    def levels_of(self, *lines):
+        levels = []
+        for line in lines:
+            G.take_level(levels, G.parse_progress("PROGRESS: " + line))
+        return [lv["text"] for lv in levels if lv.get("text")]
+
+    def test_the_next_stage_takes_the_place_of_the_finished_ones(self):
+        """3.39.1 (bfm's land.sh): one count after another; the fourth and the final checks had no place."""
+        land = ("overlays 141/141", "base-units 418/418", "baseo-objects 4284/4284", "newo-objects 100/4284")
+        self.assertEqual(self.levels_of(*land), ["newo-objects 100/4284"])
+        self.assertEqual(self.levels_of(*land, "newo-objects 4284/4284", "final 3/9: linking"), ["final 3/9: linking"])
+        self.assertEqual(self.levels_of("stages 8/8", "final 3/9: linking", "files 4/9"), ["final 3/9: linking", "files 4/9"])
+        self.assertEqual(self.levels_of("300 rows left", "0 rows left", "final 1/9: linking"), ["final 1/9: linking"])
+
+    def test_a_count_that_names_its_step(self):
+        """3.39.2: its words change, its label doesn't: one count, one pace; an inner count clears with each step."""
+        p = G.parse_progress("PROGRESS: final 13/22: checking 3/4 of the index")
+        self.assertEqual((p["label"], p["n"], p["m"], p["text"]), ("final", 13, 22, "final 13/22: checking 3/4 of the index"))
+        self.assertEqual(self.levels_of("final 1/9: linking", "files 4/4", "final 2/9: comparing the bytes"),
+                         ["final 2/9: comparing the bytes"])
+
+    def test_a_full_inner_count_is_no_next_stage(self):
+        """bfm's tools check: the census's own counts fill inside a stage; then the checks after `stages 8/8`."""
+        census = ("stages 0/8", "stages 1/8", "layouts 1115/1115", "stages 4/8", "readability 11023/11023", "stages 6/8",
+                  "map-sites 411283/411283")
+        self.assertEqual(self.levels_of(*census)[0], "stages 6/8")
+        self.assertEqual(self.levels_of(*census, "stages 8/8", "final 1/22: linting"), ["final 1/22: linting"])
 
 
 class PaceTest(unittest.TestCase):
@@ -219,6 +249,47 @@ class PaceTest(unittest.TestCase):
         self.assertEqual(self.sample(step=600)[1], "estimate")
         self.assertEqual(self.sample(step=9000), (None, None, None))
 
+    def test_the_next_stage_has_its_own_pace(self):
+        """3.39.1: read as a share of the full count before it, the fifth of 20 steps had only the estimate."""
+        self.sample("stages 0/8")
+        for n in range(1, 9):
+            self.sample("stages %d/8" % n, step=30)
+        self.assertEqual(self.sample(step=600)[1], "estimate")
+        self.assertEqual(self.sample("final 0/20: starting")[1], "estimate")         # it starts: no pace yet, none of the last one's
+        for n in range(1, 6):
+            got = self.sample("final %d/20: step %d in words" % (n, n), step=40)
+        self.assertEqual(got, (15 * 40, "progress", None))
+        self.assertGreater(self.sample(step=600)[0], 15 * 40)               # it stands still: the time left grows
+
+    def test_four_stages_each_by_their_own_pace(self):
+        """bfm's land.sh, its counts in their order: a slow stage after a fast one."""
+        for word, total, step in (("overlays", 141, 5), ("base-units", 418, 5), ("baseo-objects", 400, 10), ("newo-objects", 400, 25)):
+            for n in range(1, 101):
+                got = self.sample("%s %d/%d" % (word, n, total), step=step)
+            self.assertEqual(got, ((total - 100) * step, "progress", None), word)
+            self.sample("%s %d/%d" % (word, total, total))
+
+    def test_a_stage_with_counts_inside(self):
+        """After a finished stage the 3.37.4 rules start afresh: at 0 only the least, then the overall pace."""
+        self.sample("stages 8/8")
+        self.sample("final 0/4: comparing", "items 0/10")
+        for n in range(1, 11):
+            got = self.sample("items %d/10" % n)
+        self.assertEqual(got[:2], (None, None))
+        self.sample("final 1/4: linting")
+        for n in range(1, 6):
+            got = self.sample("items %d/10" % n)
+        self.assertEqual(got[1:], ("progress", None))
+        self.assertAlmostEqual(got[0], (3 * 10 - 5) * 15, delta=1)
+
+    def test_the_last_outer_step_counted_at_its_start(self):
+        """`batches 3/3` printed as the third begins: the keys inside it still give a time left."""
+        for b in range(1, 4):
+            self.sample("batches %d/3" % b)
+            for n in range(1, 11):
+                got = self.sample("keys %d/20" % n)
+        self.assertEqual(got, (10 * 15, "progress", None))
+
     def test_the_outermost_starts_over(self):
         self.sample("files 1/9", "rows 1/5")
         for n in range(2, 10):
@@ -236,6 +307,47 @@ class PaceTest(unittest.TestCase):
         for n in range(1, 6):
             got = self.sample("keys %d/566" % n, step=30)
         self.assertEqual(got[1:], ("progress", None))
+
+
+class ReminderTest(unittest.TestCase):
+    """3.39.2: a run at work long past its last count tells its coder at the end."""
+
+    def ended(self, quiet, *lines, **over):
+        levels, p = [], None
+        for line in lines:
+            p = G.parse_progress("PROGRESS: " + line)
+            G.take_level(levels, p)
+        return dict({"run": "r1", "state": "done", "rc": 0, "started": 1000.0, "ended": 1883.0, "progress_new": 1883.0 - quiet,
+                     "levels": levels, "progress": p}, **over)
+
+    def test_when(self):
+        census = ("stages 8/8",)
+        said = G.reminder(self.ended(658, *census))
+        self.assertEqual(len(said), 1)
+        self.assertIn("full for the last 10m 58s of this run's 14m 43s", said[0])
+        self.assertIn("PROGRESS: final <done>/<steps>: <what it does now, in plain words>", said[0])
+        self.assertIsNone(G.PROGRESS_RE.match(said[0]))                                 # never read as a count itself
+        for quiet, lines, over in ((299, census, {}),                                   # a short rest
+                                   (658, ("stages 7/8",), {}),                          # not full: the row was yellow
+                                   (658, ("a 1/2", "b 1/2", "c 2/2", "d 1/2"), {}),     # the newest has no level
+                                   (658, census, {"state": "stopped"}), (658, census, {"state": "stalled"}),
+                                   (658, (), {"progress_new": None}), (658, ("writing",), {})):
+            self.assertEqual(G.reminder(self.ended(quiet, *lines, **over)), [], (quiet, lines, over))
+
+    def test_it_comes_before_the_log_s_last_lines(self):
+        """The command's last line stays the output's last."""
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "w.log")
+            with open(log, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write("all OK\n")
+            G.write_status(log + ".guard.json", self.ended(658, "stages 8/8"))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(G.wait_run(log, False, "r1", 30, []), 0)
+            rows = out.getvalue().splitlines()
+            self.assertTrue(rows[0].startswith("pa_guard: rc 0 · 14m 43s · done"))
+            self.assertTrue(rows[1].startswith("pa_guard: every count was full"))
+            self.assertEqual(rows[2:], ["all OK"])
 
 
 class RunTest(unittest.TestCase):
@@ -306,6 +418,18 @@ class RunTest(unittest.TestCase):
     def test_no_count_leaves_progress_new_empty(self):
         _, st, _ = self.guard("print('working')", "--estimate", "60", "--sample", "0.2")
         self.assertIsNone(st["progress_new"])
+        self.assertIsNotNone(st["output_new"])                          # 3.39.1: its line is output all the same
+
+    def test_output_new_is_the_last_new_text(self):
+        """3.39.1: other lines and a line still being written count; a repeated count and silence don't."""
+        run = ("--estimate", "60", "--sample", "0.2")
+        code = "import time\nprint('PROGRESS: a 2/2')\nfor i in range(12):\n    print(%s); time.sleep(0.1)"
+        _, st, _ = self.guard(code % "'check %d' % i", *run)
+        self.assertGreater(st["output_new"], st["progress_new"] + 0.5)
+        _, st, _ = self.guard(code % "'.', end='', flush=True", *run)
+        self.assertGreater(st["output_new"], st["progress_new"] + 0.5)
+        _, st, _ = self.guard(code % "'PROGRESS: a 2/2'", *run)
+        self.assertEqual(st["output_new"], st["progress_new"])
 
     def test_nested_levels_in_status(self):
         """3.34.4: a run printing two counts keeps both, outermost first, in the status file's `levels`."""

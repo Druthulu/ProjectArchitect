@@ -42,6 +42,7 @@ Approved: <date>   Planner: <model/effort>   Plan-hash: <sha>
        - T<n> | title: <a few words> | done-when: <observable>
      Everything else is optional at its default; parts are separated by ` | `:
      Status    : positional, after the id: done · next · queued · blocked · superseded (default queued)
+     Order     : tasks run from top to bottom, `next` before `queued`, each once its deps are done
      Agent     : positional, after the status: pa-expert (default)
      Keys      : coder: in-house|none (default in-house)
                  files: <paths, comma-separated> · verify: <command> · reads: <summaries/ids>

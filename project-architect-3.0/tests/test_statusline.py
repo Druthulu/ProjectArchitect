@@ -2448,6 +2448,74 @@ Milestone: the levers are off — verified by: python -m unittest discover tests
                                                                        r"0\.2 cores · coder waiting$")
         self.assertNotIn("no progress", self._guarded("bake.sh", none)[0])     # 2 minutes in: too early to say
 
+    def full_run(self, **over):
+        """A guarded run 10 minutes in, its one count full for 6 (bfm's tools check, `stages 8/8`)."""
+        now = time.time()
+        status = {"v": 1, "state": "running", "cores": 1.0, "eta_s": 317, "progress_new": now - 400, "output_new": now - 5,
+                  "progress": {"text": "stages 8/8", "n": 8, "m": 8, "left": None, "at": now - 400},
+                  "levels": [{"label": "stages", "text": "stages 8/8", "n": 8, "m": 8, "left": None}]}
+        status.update(over)
+        row = self._guarded("th.sh", status, at=(now - 600) * 1000)[0]
+        return row, statusline.YELLOW + "  " in statusline.render(self.payload, config.defaults())
+
+    def test_full_counts_and_the_run_at_work_is_no_yellow(self):
+        """3.39.1 (bfm: 12 yellow rows in 3 days, every one with its counts full): the row says it's still working."""
+        row, yellow = self.full_run()
+        self.assertRegex(row, r"· running 10m 0[0-2]s · stages 8/8 · counts done · still working 6m · ~5m left · "
+                              r"1\.0 cores · coder waiting$")
+        self.assertFalse(yellow)
+        row, yellow = self.full_run(progress_new=time.time() - 60)     # between two stages: nothing said
+        self.assertNotIn("counts done", row)
+        self.assertFalse(yellow)
+
+    def test_full_counts_and_a_silent_log_is_yellow(self):
+        """3.39.1: nothing new in the log for 5 minutes either."""
+        row, yellow = self.full_run(output_new=time.time() - 380)
+        self.assertRegex(row, r"· running 10m 0[0-2]s · no output for 6m · stages 8/8 · ~5m left · ")
+        self.assertNotIn("counts done", row)
+        self.assertTrue(yellow)
+
+    def test_a_count_that_names_its_step_says_what_the_run_does(self):
+        """3.39.2 (the developer: "the word checks doesn't convey whats happening"): the step in words, in full."""
+        step = {"label": "final", "text": "final 13/22: checking that every function has one source", "n": 13, "m": 22, "left": None}
+        row, yellow = self.full_run(progress=step, levels=[step], progress_new=time.time() - 30)
+        self.assertRegex(row, r"· running 10m 0[0-2]s · 13/22 checking that every function has one source · ~5m left · ")
+        self.assertFalse(yellow)
+        files = {"label": "files", "text": "files 120/2055", "n": 120, "m": 2055, "left": None}
+        self.assertIn("· 13/22 checking that every function has one source · files 120/2055 ·",
+                      self.full_run(progress=files, levels=[step, files], progress_new=time.time() - 30)[0])
+
+    def test_count_text(self):
+        for text, shown in (("final 1,300/2,200: linking", "1,300/2,200 linking"), ("final: 3/9: linking", "3/9 linking"),
+                            ("final checks 3/9: a: b", "3/9 a: b"), ("keys 41/187", "keys 41/187"), ("keys: 41/187", "keys: 41/187"),
+                            ("steps 3/9: ", "steps 3/9:"), ("tree 2/2 (a.jsonl)", "tree 2/2 (a.jsonl)"), ("at 10:30: idle", "at 10:30: idle"),
+                            ("", ""), (None, "")):
+            self.assertEqual(statusline._count_text(text), shown, text)
+        self.assertEqual(len(statusline._count_text("final 3/9: " + "word " * 40)), statusline.STEP_TEXT_MAX)
+        self.assertEqual(len(statusline._count_text("w" * 90)), statusline.SHELL_TEXT_MAX)
+
+    def test_a_count_short_of_its_end_is_never_counts_done(self):
+        """3.39.1: the newest count may have no level (a fourth one inside three), and a `left` level is a count too."""
+        newest = {"text": "newo-objects 100/4284", "n": 100, "m": 4284, "left": None}
+        rows = {"label": "rows", "text": "300 rows left", "n": None, "m": None, "left": 300}
+        stages = {"label": "stages", "text": "stages 8/8", "n": 8, "m": 8, "left": None}
+        for over in ({"progress": newest}, {"levels": [rows, stages]}):
+            row, yellow = self.full_run(**over)
+            self.assertIn("· no progress for 6m ·", row)
+            self.assertTrue(yellow)
+        words = {"label": "", "text": "writing results", "n": None, "m": None, "left": None}
+        self.assertIn("counts done", self.full_run(progress=words, levels=[stages, words])[0])
+        self.assertIn("no progress for", self.full_run(progress=words, levels=[words])[0])      # words alone: no count
+
+    def test_a_guard_from_before_3_39_1_with_full_counts(self):
+        """3.39.1: it has no `output_new` and its levels no `left`: dim while full, yellow when a level can't be told."""
+        old = {"label": "stages", "text": "stages 8/8", "n": 8, "m": 8}
+        row, yellow = self.full_run(output_new=None, levels=[old])
+        self.assertIn("· counts done · still working 6m ·", row)
+        self.assertFalse(yellow)
+        row, yellow = self.full_run(output_new=None, levels=[{"label": "rows", "text": "300 rows left", "n": None, "m": None}, old])
+        self.assertTrue(yellow)
+
     def test_a_guard_from_before_3_36_11_is_read_by_its_progress_time(self):
         """3.36.11: a running guard with no `progress_new` (started before the update) is read by its progress's
         `at`; none at all: from the run's start."""
@@ -2687,7 +2755,9 @@ Milestone: the levers are off — verified by: python -m unittest discover tests
         self.make_project(plan=plan,
                           status={"task": "T3", "started": "2026-09-12T20:58:00Z"})
         lines = self.lines()
-        t2 = [l for l in lines if "T2" in l][0]
+        self.assertFalse([l for l in lines if "T2" in l])          # 3.39.3: others can run: they are listed
+        self.make_project(plan=plan.replace("| queued ", "| done   "), status={"task": "T3", "started": "2026-09-12T20:58:00Z"})
+        t2 = [l for l in self.lines() if "T2" in l][0]
         self.assertIn(statusline.GLYPH_BLOCKED, t2)
 
     def test_superseded_glyph_and_color_distinct(self):

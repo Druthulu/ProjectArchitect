@@ -7,11 +7,12 @@ import {
   quietReply, nextPhaseOf, recalcSessions, withPhaseSid, archiveOf, bgJobOf, curateQuestion, firstRunLine, intakeCapNotice, intakeDue, intakeOwed, intakeTriesOf,
   markerOf, modFilesKey, shellsOf, externalReminder, setupNotice, runRunning, runToReport, RUN_REPORT_MS, RUN_STALE_MS, updateDoneNotice, updateKind, updateOutcome, UPDATE_LOG, UPGRADE_MD,
   extHealthOf, extHealthNotice, generalizableCount, bankQuestion, bankTask, bankNotice, startCheckOffline, startCheckState,
-  batchDoneNotice, batchOf, driveOf, talkLine, withDrive, doneInName, STALL_NOTICE_MS, proposalOf,
+  batchDoneNotice, batchOf, driveOf, ordersPlan, runOrder, talkLine, withDrive, doneInName, STALL_NOTICE_MS, proposalOf,
   stopNotice, failedText, UNREAD_CHARS, cardMergeOf, openPhaseOf, finishedTaskDirs, catchUpNotice, runReviewNotice, mergeNotice, mergeText, CATCH_UP_QUESTION, mergeSeenOf, mergeSeenText, unseenMerge,
   expertsOf, formerIdsOf, MAX_FORMER, redirectOf, taskChild, manualUpdate, UPDATE_ENV, endedWords, runEndedNotice, BLOCK_CHARS,
   offlineNotice, START_NOTICE_MARK, withoutStartNotices, usageRules, limitDocOf, limitHit, limitNote, refusalOf, bufferText,
 } from './loop'
+import { ORDERS } from './order.vectors'
 
 // 3.32.10: a rules or candidates entry carries the planner's simple-English note under its line (the card's body).
 describe('proposalOf', () => {
@@ -633,11 +634,26 @@ describe('the drive (3.32 B8)', () => {
     expect(batchDoneNotice(['T3'], { 'T3.2': { title: 'a', summary: 'b\nc' }, T4: { title: 'x', summary: 'y' } }))
       .toBe("‹pa› The batch is done (T3). Each task's summary:\nT3.2 a: b c\n Bring the results to the developer.")
   })
+  test('3.39.3: the order a plan runs in (order.vectors.ts, shared with plan_edit.py and the status line)', () => {
+    for (const [name, rows, running, want] of ORDERS) {
+      expect([name, ...runOrder(rows.join('\n'), running)]).toEqual([name, ...want])
+    }
+  })
+  test('3.39.3: ordersPlan: a task added, moved or marked, never the running one or its reopened ids', () => {
+    for (const [args, want] of [
+      ['add-task --title x --after T4', true], ['move T9 --after T4', true], ['move --by partner --why w T9 --before T5', true],
+      ['set-status --by=partner T9 next', true], ['set-status T4 queued', false], ['move T4 --after T9', false], ['set-status T4.1 next', false],
+      ['set-status T41 next', true], ['append-change x', false], ['reopen T3 --title x', false], ['move', false], ['', false],
+    ] as [string, boolean][]) {
+      expect([args, ordersPlan(args.split(' '), 'T4')]).toEqual([args, want])
+    }
+  })
   test('talkLine: coop has no line, session or talk; autopilot keeps both', () => {
     const on = { ...defaultLoop(), state: 'running' } as LoopState
     expect(talkLine(on, true)).toBe(null)
     expect(talkLine({ ...on, holds: ['session'] }, true)).toBe(null)
     expect(talkLine(on)).toContain('the queue is held')
+    expect(talkLine(on, false, 'T42')).toContain('next: T42)')
     expect(talkLine({ ...on, holds: ['session'] })).toContain('the loop is waiting for you')
   })
   test('the batch release and the drive confirmation are quiet; a refusal is not', () => {

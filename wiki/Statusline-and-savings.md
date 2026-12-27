@@ -25,7 +25,7 @@ project shows the same phase. While the phase is being planned it reads `Phase <
 the phase closes.
 
 **`T22 ▶ Typing wave B1: type ~33k pointer casts in shared bodies, main, resident, md_* and ov_MAIN ◀ 1d10h`**: the
-running task, its title and how long it has run. The plan's next tasks follow in plan order, each with its title. A
+running task, its title and how long it has run. The tasks that run next follow, in that order, each with its title. A
 line wider than the window ends in `…`.
 
 **`◐ Run the region loop over md_* · running 2h10m · chunk 29/31 · ~14m left · 7.8 cores · coder waiting`**: a
@@ -35,7 +35,11 @@ script prints, never from its other output; nested work (batches of keys) shows 
 follows the inner one. A long run goes under Project Architect's guard (`tools/pa_guard.py`): the row then also
 shows the time left (from its pace, or the coder's estimate while it lasts) and the processor cores it and every
 process it starts are using. A guarded run with no new count for 5 minutes turns yellow and says
-`no progress for 12m`, so a run never goes quiet unseen. The guard stops only a run that stalls (no CPU and nothing
+`no progress for 12m`, so a run never goes quiet unseen. When every count is full and the run is still at work, the row
+keeps its color and says `counts done · still working 11m`; it turns yellow, as `no output for 6m`, only when nothing new
+is printed for 5 minutes either. After its main loops a run says what it's doing now, with the time left at that pace:
+`13/22 checking that every function has one source · ~4m left`. One that doesn't yet is named to its coder when it ends.
+The guard stops only a run that stalls (no CPU and nothing
 new in its output for 10 minutes; the same count printed again isn't new), never one that just runs long; the row
 turns red
 (`✗ Run the region loop over md_* · stopped: …`) and one line in the conversation says so, which also reaches your

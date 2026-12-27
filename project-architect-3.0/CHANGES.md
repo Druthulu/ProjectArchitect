@@ -2,6 +2,31 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.39.3 — Tasks run in the plan's order
+
+- **Tasks run from top to bottom in the plan.** Until now the lowest task number went first, so a task added in the middle of a phase and put
+  first could still run after the others.
+- **A task can be moved in the plan,** before or after any other one. A task that is added, moved or marked while another one runs is in the plan
+  at once; until now it waited for the running task to end.
+- **The statusline lists the tasks that run next, in that order.** A blocked task no longer stands among them while others can run.
+  ([how](https://github.com/Druthulu/ProjectArchitect/wiki/Statusline-and-savings))
+
+## 3.39.2 — A long run says what it's doing now
+
+- **After its main loops, a long run says in plain words what it's doing,** with how far it is and the time left:
+  `13/22 checking that every function has one source · ~4m left`. The finished counts leave the row then.
+- **Coders and experts now make every long run print those lines,** existing commands it calls included. A run that worked on for 5 minutes or more
+  with nothing but full counts tells its coder so when it ends, to be put right before it runs again. Until then its row says `counts done · still working`.
+  ([how](https://github.com/Druthulu/ProjectArchitect/wiki/Statusline-and-savings))
+
+## 3.39.1 — Yellow means a run may be stuck
+
+- **A long run whose counts are full but that is still at work no longer turns yellow.** Its row says
+  `counts done · still working 11m`. It turns yellow, as `no output for 6m`, only when it also prints nothing new for 5 minutes.
+- **The time left follows the stage at work.** A count that starts when the others are full is timed by its own pace; until now only
+  the coder's estimate was left then, and a fourth count never reached the row.
+  ([how](https://github.com/Druthulu/ProjectArchitect/wiki/Statusline-and-savings))
+
 ## 3.39.0 — Working behind a gateway
 
 - **If a gateway sits between Claude Code and the model providers** and handles your usage limits itself, tell Claude "my gateway handles

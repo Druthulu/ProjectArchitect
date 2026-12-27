@@ -390,7 +390,7 @@ class TestPlanEdit(ToolCase):
                                 "--title", "mask docs", "--done-when",
                                 "docs/ops/masks.md exists", "--coder", "opus55",
                                 "--by", "planner"))
-        self.assertIn("T6 added (status queued)", out)
+        self.assertIn("T6 added (status next)", out)        # 3.39.3: right after T1, which is done: it runs next
         text = read(self.plan).split("\n")
         idx = [i for i, x in enumerate(text) if x.startswith("- T6 |")][0]
         self.assertTrue(text[idx - 1].startswith("- T1 |"), text[idx - 1])

@@ -8,6 +8,7 @@ Stdlib only; no imports from `pa/`; safe under `-X utf8`.
 """
 
 import argparse
+import copy
 import datetime
 import difflib
 import hashlib
@@ -432,6 +433,32 @@ def deps_done(task, by_id):
     return True
 
 
+def run_order(tasks, by_id, running="", most=0):
+    """3.39.3: the tasks that can still run, in the order they will: the plan from top to bottom, those marked `next` before
+    the `queued` ones, each once its deps are done, as if every one before it (and `running`) ends done. `next` takes the
+    first. It went by task number: one added late and put first in the plan ran after lower numbers (bfm T41, T42).
+    pa/statusline.py `_run_order` and mod/pa/hooks/loop.ts `runOrder` read the plan the same way (order.vectors.ts)."""
+    seen = dict((tid, copy.copy(t)) for tid, t in by_id.items())
+    if running in seen:
+        seen[running].status = "done"
+    out = []
+    while not most or len(out) < most:
+        t = next((t for st in ("next", "queued") for t in tasks if seen[t.id].status == st and deps_done(t, seen)), None)
+        if t is None:
+            break
+        seen[t.id].status = "done"
+        out.append(t)
+    return out
+
+
+def placed_status(anchor, status):
+    """3.39.3: the mark of a task put by `anchor` in the plan, so that it runs there: the anchor's own; `next` after one that is
+    over. A blocked task stays blocked."""
+    if status == "blocked" or anchor.status == "blocked":
+        return status
+    return anchor.status if anchor.status in ("next", "queued") else "next"
+
+
 def show_entry(task, lines):
     out = [split_eol(lines[task.index])[0].strip().lstrip("- ").rstrip()]
     if task.agent in _RETIRED_AGENTS:
@@ -562,7 +589,7 @@ def cmd_show(a, root, path, text, explicit):
     out.append("Tasks: %d (%s)" % (len(tasks), ", ".join(
         "%s %d" % (s, counts[s]) for s in STATUSES if counts.get(s))))
     by_id = dict((t.id, t) for t in tasks)
-    nxt = [t for t in tasks if t.status == "next" and deps_done(t, by_id)]
+    nxt = run_order(tasks, by_id, most=1)
     out.append("Next: %s" % (nxt[0].id if nxt else "-"))
     emit(out)
     return 0
@@ -575,11 +602,11 @@ def cmd_next(a, root, path, text, explicit):
     if only:        # 3.32 B8: coop's batch; a reopened T3 stays in it as T3.1, T3.2
         roots = set(x.strip().split(".")[0] for x in only.split(","))
         tasks = [t for t in tasks if t.id.split(".")[0] in roots]
-    order = sorted(tasks, key=lambda t: (t.key(), t.index))
+    order = run_order(tasks, by_id, most=1)
     brief = getattr(a, "brief", False)
     as_json = brief and getattr(a, "json", False)
     for t in order:
-        if t.status == "next" and deps_done(t, by_id):
+        if t.status == "next":
             if as_json:
                 emit_json({"kind": "task", "task": task_json(t), "promoted": None})
             elif brief:
@@ -588,7 +615,7 @@ def cmd_next(a, root, path, text, explicit):
                 emit(show_entry(t, lines))
             return 0
     for t in order:
-        if t.status == "queued" and deps_done(t, by_id):
+        if t.status == "queued":
             _old_tl = lines[t.index]
             _anch = _anchor(lines, t.index)
             new = set_status_in_line(lines[t.index], "next")
@@ -777,16 +804,18 @@ def cmd_add_task(a, root, path, text, explicit):
         "review": a.review or "no",
         "wait-for": a.wait_for or DASH,
     }
-    line = render_task(new_id, "queued", _agent_for(), fields)
+    status = "queued"
     at = None
     if a.after:
         for t in tasks:
             if t.id == a.after:
                 at = task_block_end(lines, tasks, t)
+                status = placed_status(t, status)       # 3.39.3: it runs where it is put
         if at is None:
             die("no task %s to insert after" % a.after)
     else:
         at = max([t.end for t in tasks] or [headings["Tasks"]])
+    line = render_task(new_id, status, _agent_for(), fields)
     _anch = ((len(lines[at]) if at >= 0 else 0) +
              (len(lines[at + 1]) if at + 1 < len(lines) else 0))
     lines.insert(at + 1, line)
@@ -795,7 +824,47 @@ def cmd_add_task(a, root, path, text, explicit):
     save(root, path, lines, explicit)
     _cnote(path, script="plan_edit.py", sub="add-task",
            added=len(line) + len(_cl), anchor=_anch, root=root)
-    sys.stdout.write("%s added (status queued)\n" % new_id)
+    sys.stdout.write("%s added (status %s)\n" % (new_id, status))
+    return 0
+
+
+def cmd_move(a, root, path, text, explicit):
+    """3.39.3: an open task's lines go after or before another task's, with the mark that makes it run there."""
+    lines, tasks, headings = parse(text)
+    by_id = dict((t.id, t) for t in tasks)
+    where, side = (a.after, "after") if a.after else (a.before, "before")
+    for tid in (a.task, where):
+        if tid not in by_id:
+            die("no task %s" % tid)
+    t, anchor = by_id[a.task], by_id[where]
+    if t is anchor:
+        die("%s can't be put %s itself" % (t.id, side))
+    if t.status in ("done", "superseded"):
+        die("%s is %s: only an open task can be moved" % (t.id, t.status))
+    if side == "before" and anchor.status in ("done", "superseded"):
+        die("%s is %s: nothing can run before it" % (anchor.id, anchor.status))
+    locked = check_lock(root, path, text, explicit)
+    if locked:
+        die(locked)
+    status = placed_status(anchor, t.status)
+    block = lines[t.index:t.end + 1]
+    if status != t.status:
+        block[0] = set_status_in_line(block[0], status)
+        if block[0] is None:
+            die("cannot rewrite the status field of %s" % t.id)
+    lines, tasks, headings = parse("\n".join(lines[:t.index] + lines[t.end + 1:]))
+    anchor = [x for x in tasks if x.id == where][0]
+    at = task_block_end(lines, tasks, anchor) + 1 if side == "after" else anchor.index
+    _anch = _anchor(lines, at)
+    lines[at:at] = block
+    lines, tasks, headings = parse("\n".join(lines))
+    order = [x.id for x in run_order(tasks, dict((x.id, x) for x in tasks))]
+    if t.id in order and where in order and (order.index(t.id) > order.index(where)) != (side == "after"):
+        die("%s can't run %s %s: a dependency puts it the other way round" % (t.id, side, where))
+    _cl = append_change(lines, headings, a.by, "%s moved %s %s" % (t.id, side, where), a.why)
+    save(root, path, lines, explicit)
+    _cnote(path, script="plan_edit.py", sub="move", removed=0, added=len(_cl), anchor=_anch, root=root)
+    sys.stdout.write("%s moved %s %s (status %s)\n" % (t.id, side, where, status))
     return 0
 
 
@@ -1243,7 +1312,7 @@ def build_parser():
     s.add_argument("--gen-phase", dest="gen_phase", nargs="?", const="",
                     help="GENERATION_PLAN.md phase fields (default: first open phase)")
 
-    s = sub.add_parser("next", help="first runnable task (promotes a queued one)")
+    s = sub.add_parser("next", help="the task that runs next: top to bottom, `next` before `queued` (promotes a queued one)")
     s.add_argument("--brief", action="store_true",
                    help="one-line summary: id | status | agent | coder | review | wait-for | title")
     s.add_argument("--json", action="store_true",
@@ -1272,7 +1341,15 @@ def build_parser():
     s.add_argument("--verify")
     s.add_argument("--by", default="router")
 
-    s = sub.add_parser("add-task", help="append a task with the next free integer id")
+    s = sub.add_parser("move", help="put an open task after or before another one; it runs there")
+    s.add_argument("task")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--after")
+    g.add_argument("--before")
+    s.add_argument("--by", default="router")
+    s.add_argument("--why")
+
+    s = sub.add_parser("add-task", help="add a task with the next free integer id, at the end or --after another one; it runs there")
     s.add_argument("--after")
     s.add_argument("--title", required=True)
     s.add_argument("--done-when", dest="done_when", required=True)
@@ -1313,7 +1390,7 @@ def build_parser():
 HANDLERS = {
     "show": cmd_show, "next": cmd_next, "set-status": cmd_set_status,
     "append-change": cmd_append_change, "reopen": cmd_reopen,
-    "add-task": cmd_add_task, "approve": cmd_approve, "lint": cmd_lint,
+    "add-task": cmd_add_task, "move": cmd_move, "approve": cmd_approve, "lint": cmd_lint,
     "validate": cmd_lint, "gen-close": cmd_gen, "gen-open": cmd_gen,
     "effort": cmd_effort, "drop-effort": cmd_drop_effort,
 }

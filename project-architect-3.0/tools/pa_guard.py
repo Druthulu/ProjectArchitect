@@ -24,6 +24,10 @@ sample, the last 20 kept.
 ETA: from progress when two points span 60 s or more, else estimate - elapsed while the estimate lasts (then none);
 `eta_basis` says which. 3.37.4: the pace runs up to now, so the time left grows while a count stands still; none while the outermost of nested counts is still 0 (the inner one says nothing yet about
 the whole run); `least_s` then says how long the count at work needs by its own pace: the run can't end before that.
+3.39.1: a count that starts when every other one is full is the run's next stage, timed by its own pace.
+A count can say what the run does now: `PROGRESS: final 13/22: checking the cookbook index` (3.39.2, the developer: a bare
+`checks 3/20` "means nothing"); its label, the word before the number, stays the same from step to step. A run whose
+counts were full for its last REMIND_S or longer ends with a line asking for that.
 Stall: cores under --cpu-pct/100 and nothing new in the log, both for --stall-min minutes (3.36.11: a `PROGRESS:` line
 repeating its count's last text is nothing new, so a reporter printing the same count on a timer hides no stall):
 `PA_GUARD STALL ...` appended
@@ -32,8 +36,9 @@ CTRL_BREAK, then TerminateJobObject), exit 124. The stall is the only stop: 3.34
 the estimate, exit 125); a long run is never cut off for its time. Else the command's own exit code.
 Status file `<log>.guard.json` (atomic, each sample and the end): v, cmd, log, pid, started, estimate, updated, state
 (running|done|stalled|stopped), rc, cores, log_bytes, progress {text, n, m, left, unit, label, at} | null,
-run (3.37.3: this start's id) and guard_pid, levels [{label, text, n, m, at}] (3.34.4: nested counts, outermost first), progress_new (3.36.11: when a count
-last changed, else null; the statusline's "no progress" mark), eta_s, eta_basis, least_s (3.37.4), last_line, ended, reason. Prints at the end `pa_guard: rc <n> · <elapsed> · <state>` and the log's last --tail lines.
+run (3.37.3: this start's id) and guard_pid, levels [{label, text, n, m, left, at}] (3.34.4: nested counts, outermost first; 3.39.1: those of
+the stage at work), progress_new (3.36.11: when a count last changed, else null; the statusline's "no progress" mark),
+output_new (3.39.1: when the log last held anything new, a repeated count aside, else null; its "no output" mark), eta_s, eta_basis, least_s (3.37.4), last_line, ended, reason. Prints at the end `pa_guard: rc <n> · <elapsed> · <state>` and the log's last --tail lines.
 Contract: docs/pa3-build/3.3/3.34-shell-status-and-titles.md C1. Stdlib only.
 """
 
@@ -66,6 +71,7 @@ PROGRESS_RE = re.compile(r"^\s*PROGRESS:\s*(.*)")
 PAIR_RE = re.compile(r"(\d[\d,]*)\s*/\s*(\d[\d,]*)")
 LEFT_RE = re.compile(r"(\d[\d,]*)\s+([A-Za-z_][\w-]*)\s+left\b")
 MAX_LEVELS = 3                # 3.34.4: nested counts kept (outermost first)
+REMIND_S = 300                # 3.39.2: counts full this long before the end: the work after them had none (reminder)
 
 
 def _int(s):
@@ -94,10 +100,20 @@ def parse_progress(line):
     return p
 
 
+def _full(lv):
+    """A count that has reached its end: `8/8`, `0 rows left`."""
+    if lv.get("n") is not None and lv.get("m") is not None:
+        return lv["n"] >= lv["m"]
+    return lv.get("left") == 0
+
+
 def take_level(levels, p):
     """3.34.4: `p` into `levels` (a list, outermost first, in order of each label's first line, at most MAX_LEVELS).
     A level whose count moves clears the levels inside it until they print again, so a finished inner count is never
-    read against the next outer step."""
+    read against the next outer step.
+    3.39.1 (bfm: `overlays`, `base-units`, `baseo-objects`, `newo-objects` one after another, the fourth never got a
+    place): a new count that starts when every other one is full is the run's next stage, not a share of the last one:
+    the finished ones go (3.39.2: all of them; the row says what the run does now)."""
     for i, lv in enumerate(levels):
         if lv["label"] == p["label"]:
             if lv.get("n") != p.get("n"):
@@ -105,6 +121,9 @@ def take_level(levels, p):
                     inner.update(text=None, n=None, m=None, left=None)
             lv.update(p)
             return
+    counts = [lv for lv in levels if lv.get("n") is not None or lv.get("left") is not None]
+    if counts and all(_full(lv) for lv in counts):
+        del levels[:]
     if len(levels) < MAX_LEVELS:
         levels.append(dict(p))
 
@@ -157,10 +176,12 @@ class Pace(object):
     3.37.4 (bfm: `keys 0/566`, `rounds 0/1`, `wide-plans 53/374` printed one after another, not nested: 2,792 h left, and its
     coder was told to hand over on that): whether an inner count is a share of the outermost one shows only when the outermost
     moves. While it is 0 there is no time left, only `least_s`; when it first moves, the points taken before it are dropped
-    (kept, they still said 493 h at `keys 181/566`)."""
+    (kept, they still said 493 h at `keys 181/566`).
+    3.39.1: a full count before others is a finished stage: what follows is timed by its own pace, from its own start."""
 
     def __init__(self, estimate):
         self.estimate = estimate
+        self.at_work = None       # 3.39.1: the label of the outermost count that isn't a finished stage
         self.points = []          # the last KEEP_POINTS counts, one per change
         self.fractions = []       # 3.34.4: (at, f) points of the overall fraction, one per change
         self.stage = []           # 3.37.4: the same for the count at work while the outermost is 0
@@ -174,6 +195,13 @@ class Pace(object):
             self.points.append(latest)
             del self.points[:-KEEP_POINTS]
         counted = _counted(levels)
+        while len(counted) > 1 and _full(counted[0]):
+            counted = counted[1:]
+        if counted and counted[0]["label"] != self.at_work:
+            if self.at_work is not None:                    # the next stage: nothing of the last one's pace
+                self.points = [p for p in self.points[-1:] if p["label"] == counted[0]["label"]]
+                self.fractions, self.stage, self.stage_of, self.nested, self.outer = [], [], None, False, 0
+            self.at_work = counted[0]["label"]
         self.nested = self.nested or len(counted) >= 2
         if self.nested and counted:
             outer, self.outer = self.outer, counted[0]["n"]
@@ -767,6 +795,19 @@ def start(argv, log):
     return None
 
 
+def reminder(s):
+    """3.39.2 (bfm: nine `make tools-health` runs, each 11 minutes at work past its only count, none ever changed): the line
+    for the coder at the end of a run whose counts were all full for its last REMIND_S or longer; [] for any other."""
+    counts = [c for c in (s.get("levels") or []) + [s.get("progress") or {}]
+              if c.get("n") is not None or c.get("left") is not None]
+    if s.get("state") != "done" or not s.get("ended") or not s.get("progress_new") or not counts \
+            or not all(_full(c) for c in counts) or s["ended"] - s["progress_new"] < REMIND_S:
+        return []
+    return ["pa_guard: every count was full for the last %s of this run's %s, and nothing said what it was doing. Before it runs "
+            "again, make that work print a line as each step starts: `PROGRESS: final <done>/<steps>: <what it does now, in "
+            "plain words>`" % (fmt_elapsed(s["ended"] - s["progress_new"]), fmt_elapsed(s["ended"] - s["started"]))]
+
+
 def wait_run(log, own, run, tail, caught):
     """A waiting shell (`caught`: listen()'s): until the run ends (its exit code), is released or taken over by another (0)."""
     began, lost = time.time(), 0
@@ -778,7 +819,8 @@ def wait_run(log, own, run, tail, caught):
         if s and s.get("state") != "running":
             end_line = "pa_guard: rc %d · %s · %s" % (s.get("rc") or 0, fmt_elapsed((s.get("ended") or time.time()) - s["started"]),
                                                       s["state"])
-            _say(log, own, [end_line] if own else [end_line] + read_tail(log, tail))    # own: the tail is the log already
+            # own: the tail is the log already
+            _say(log, own, [end_line] + reminder(s) + ([] if own else read_tail(log, tail)))
             return int(s.get("rc") or 0)
         if not caught:
             if _int_or_0(_read(log + WAIT_EXT)) not in (0, os.getpid()):
@@ -858,8 +900,8 @@ def guard(a, log):
     status = {"v": 1, "run": a.run_id, "guard_pid": os.getpid(), "cmd": cmd_text[:300], "log": log, "pid": None,
               "started": started, "estimate": a.estimate,
               "updated": started, "state": "running", "rc": None, "cores": None, "log_bytes": _size(log),
-              "progress": None, "levels": [], "progress_new": None, "eta_s": None, "eta_basis": None, "least_s": None,
-              "last_line": None, "ended": None, "reason": None}
+              "progress": None, "levels": [], "progress_new": None, "output_new": None, "eta_s": None,
+              "eta_basis": None, "least_s": None, "last_line": None, "ended": None, "reason": None}
 
     job = None
     kw = {}
@@ -913,10 +955,12 @@ def guard(a, log):
                     fresh = True
             elif ln.strip():
                 fresh = True
+        if fresh:
+            status["output_new"] = now
         if latest:
             status["progress"] = latest
         # 3.34.4: the levels (outermost first) for the row; their pace gives the time left
-        status["levels"] = [{k: lv.get(k) for k in ("label", "text", "n", "m", "at")} for lv in levels
+        status["levels"] = [{k: lv.get(k) for k in ("label", "text", "n", "m", "left", "at")} for lv in levels
                             if lv.get("text")]
         status["eta_s"], status["eta_basis"], status["least_s"] = pace.add(latest, levels, now, now - started)
         status["log_bytes"] = _size(log)
@@ -953,6 +997,8 @@ def guard(a, log):
             cpu_prev, t_prev = cpu, now
             partial = reader.buf
             fresh = take_sample(now)
+            if reader.buf != partial:
+                status["output_new"] = now
             # 3.36.11: activity is new text in the log (a partial line still being written counts), never a repeated
             # count; was any growth of the log's size
             if cores is None or cores >= a.cpu_pct / 100.0 or fresh or reader.buf != partial:

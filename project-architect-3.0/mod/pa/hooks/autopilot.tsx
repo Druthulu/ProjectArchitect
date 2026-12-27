@@ -13,7 +13,8 @@
 // or the caller, and raises the toast); the tick drains its own `release` requests from that inbox (done-marked in
 // loop.json `inboxDone` before acting; the router skips the kind) and applies loop.releaseHold. A `plan_edit` during a
 // review, question or (3.30.1) the developer's stop is a decision, applied at once and committed (what was queued
-// lands first); otherwise it is queued in `queuedEdits`. 3.30.1: before a stopped, questioned or cut-off task goes on,
+// lands first); otherwise it is queued in `queuedEdits` (3.39.3: but for one that adds, moves or marks a task other than the
+// running one, which goes into the plan at once, loop.ordersPlan). 3.30.1: before a stopped, questioned or cut-off task goes on,
 // the queue lands, and a task the plan has set back (loop.SET_BACK) is set aside with its progress, never resumed.
 // T5b2: queued edits land at the next boundary, before the pick, each leaving the queue once run. A developer prompt
 // while the loop is active pushes `talk` (recorded by this prompt.submit, pushed by the tick): no new task starts, the
@@ -92,7 +93,7 @@ import { ENTRIES_TOOL, entryLinesOf, stamp, type Meta } from './journal'
 import { processLines, PROCESS_MS, PROCESSES_POSIX, PROCESSES_WIN, snapshotText, stallFile, type Tail, transcriptTail } from './stall'
 import {
   agentFor, candidateOf, doneInName, leftoverNotice, stallNotice, STALL_NOTICE_MS, CANDIDATE_OPTIONS, CONTINUE_TEXT, editIsDecision, HEARTBEAT_MS, type Install, installOf, lintErrors, LOOP_FILE,
-  nextRuleId, ownerProcOf, ownsLoop, parseLoop, plannerIdOf, popHold, proposalOf, pushHold, queuedTo, releaseHold, routeStatus, ruleArgs, ruleCandidateOf, RULE_OPTIONS, runEnded, nextTaskOf,
+  nextRuleId, ownerProcOf, ownsLoop, parseLoop, plannerIdOf, popHold, proposalOf, pushHold, queuedTo, releaseHold, routeStatus, ruleArgs, ruleCandidateOf, RULE_OPTIONS, runEnded, openTaskOf, ordersPlan,
   serializeLoop, silenceReleases, steerText, stoppedText, stopNotice, type UnreadReport, UNREAD_CHARS, endedWords, BLOCK_CHARS, runEndedNotice, quietReply, liveness, ABSENT_MS, takesOver, WAIT_MAX_MS, WAIT_POLL_MS, waitSpec, windowResumes,
   LIMIT_SLACK_MS, limitHeldLine, limitKindOf, limitName, limitResumedLine, usageLimit, usageRules, limitDocOf, limitHit, limitHoldOf, refusalOf,
   bufferAskedLine, bufferHeldLine, startHeldLine, bufferText, creditsNotice, type LimitDoc, type LimitHit, type LimitHold, type RateLimit,
@@ -1489,14 +1490,11 @@ export function armAutopilot(on: On): void {
             return
           }
           loopAgent = id
-          // The task after this one, for the router's talk line (T5b2).
-          const rows = await py('tools/plan_edit.py', 'show', '--tasks')
-          const nextId = rows.exitCode === 0 ? nextTaskOf(rows.stdout, plan.id) : ''
           // The plan's done/total, for the band's `T3 · 2/5` (3.34: the statusline's count; was the row among all rows, 3.23 T13).
           const planText = await $.fs.read(`${root}/${PLAN}`).catch(() => null)
           const pc = planText === null ? null : planCounts(planText)
           const taskCount = pc === null || pc.rows === 0 ? null : [pc.done, pc.total]
-          await save({ ...s, task: { ...task, plan, agentId: id } as LoopTask, nextId, taskCount, spawnRetry: null } as LoopState, 'spawn')
+          await save({ ...s, task: { ...task, plan, agentId: id } as LoopTask, taskCount, spawnRetry: null } as LoopState, 'spawn')
           await journal(plan.id, 'start', { agentId: id, role: agent, task: plan.id },
             `${agent} ${id} started on ${plan.id} ${title} (${kind}, attempt ${String(attempt)}); start ${startSha || '?'}.`)
           // 3.23 T13d.c3: the start card is one feed record, labelled as this task's expert (zero tokens).
@@ -1513,7 +1511,7 @@ export function armAutopilot(on: On): void {
 
         // A plan change, split without a shell (contract.splitCommand), run, then committed (PLAN, plus `rules` for
         // rules_add.py); `ran` follows the run (or the refusal). The caller's `applied: <first output line>` or `refused:`.
-        const applyEdit = async (command: string, why: string, what: string, ran = async (): Promise<void> => undefined): Promise<string> => {
+        const applyEdit = async (command: string, why: string, what: string, ran = async (): Promise<void> => undefined, commits = true): Promise<string> => {
           const sp = splitCommand(command, python)
           if ('refused' in sp) {
             await ran()
@@ -1525,7 +1523,7 @@ export function armAutopilot(on: On): void {
             return `refused: ${command}: exit ${String(r.exitCode)} ${clip((r.stderr || r.stdout).trim(), 200)}`
           }
           const rules = sp.argv[1] === 'tools/rules_add.py'
-          const failed = await commit(clip(why.trim() === '' ? command : why.trim(), 90), rules ? [PLAN, 'rules'] : [PLAN])
+          const failed = commits ? await commit(clip(why.trim() === '' ? command : why.trim(), 90), rules ? [PLAN, 'rules'] : [PLAN]) : ''
           await journal('mod', 'hold', { task: s.task?.id }, `${what} applied: ${command}${why === '' ? '' : ` (${why})`}.`)
           const first = r.stdout.trim().split(/\r?\n/)[0]?.trim() || command
           return failed === '' ? `applied: ${first}` : `applied: ${first} (not committed: ${failed})`
@@ -1764,6 +1762,18 @@ export function armAutopilot(on: On): void {
           }
           // 3.32 B8: in coop with nothing running there is no boundary to wait for.
           if (!editIsDecision(s) && !(coop && s.task === null && s.state !== 'closing')) {
+            // 3.39.3: a task added, moved or marked while another runs is in the plan at once, after nothing that waits and could
+            // name it. The next boundary's plan commit takes it along: a commit now could sweep in what a coder has staged.
+            const args = (c: string): string[] => {
+              const sp = splitCommand(c, python)
+              return 'refused' in sp || sp.argv[1] !== 'tools/plan_edit.py' ? [] : sp.argv.slice(2)
+            }
+            const running = s.task?.id ?? ''
+            if (running !== '' && ordersPlan(args(command), running) &&
+              !s.queuedEdits.some(e => args(e.command)[0] === 'reopen' || ordersPlan(args(e.command), running))) {
+              await reply(await applyEdit(command, why, 'Plan change', undefined, false))
+              return
+            }
             await save({ ...s, queuedEdits: [...s.queuedEdits, { command, why, at: await $.clock.now(), caller: req.caller }] }, 'plan_edit.queued')
             await reply(`queued: ${command} (it lands at the next task boundary)`)
             return
@@ -1865,7 +1875,7 @@ export function armAutopilot(on: On): void {
             }
             await landQueued()
             const rows = await py('tools/plan_edit.py', 'show', '--tasks')
-            const open = rows.exitCode === 0 ? nextTaskOf(rows.stdout, '') : ''
+            const open = rows.exitCode === 0 ? openTaskOf(rows.stdout) : ''
             if (open !== '') {
               await reply(`refused: ${open} is still open: supersede it with plan_edit, or run it first`)
               return
