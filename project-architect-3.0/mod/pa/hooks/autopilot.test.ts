@@ -5862,7 +5862,7 @@ describe("the running task's steps (3.39.4)", () => {
 
   test('switched off (statusline.show.steps_line false): nothing is asked', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
-    const { w, asks } = asked(on, { '/home/.claude/usage-ledger/config.json': '{"statusline":{"show":{"steps_line":false}}}' }, { PA_MOD_PA3_DIR: 'Z:/home/.claude/pa3' })
+    const { w, asks } = asked(on, { '/home/.claude/usage-ledger/config.json': '{"statusline":{"show":{"steps_line":false}}}' }, { PA_MOD_PA3_DIR: '/home/.claude/pa3' })
     await $.session.start(START)
     await clock.advance(2_000)
     w.list.push(coder('C1', 'T1.c1 a'))
