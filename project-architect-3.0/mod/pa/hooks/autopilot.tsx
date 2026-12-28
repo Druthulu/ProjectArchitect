@@ -90,6 +90,9 @@ import { BUILD } from './build'
 import { PROGRESS_READ_CHARS, PROGRESS_READS, recoveryDigest } from './digest'
 import { isLoopKind, type Land, noticeRequest, parseRequest, type PendingRequest, pendingRequests, type Request, requestFile, retryRequests } from './inbox'
 import { ENTRIES_TOOL, entryLinesOf, stamp, type Meta } from './journal'
+import {
+  codersOf, noSteps, parseAnswer, planRow, type Steps, STEPS_FILE, STEPS_MODEL, STEPS_NOTE, STEPS_TIMEOUT_MS, stepsOf, stepsPrompt, taskCommits,
+} from './steps'
 import { processLines, PROCESS_MS, PROCESSES_POSIX, PROCESSES_WIN, snapshotText, stallFile, type Tail, transcriptTail } from './stall'
 import {
   agentFor, candidateOf, doneInName, leftoverNotice, stallNotice, STALL_NOTICE_MS, CANDIDATE_OPTIONS, CONTINUE_TEXT, editIsDecision, HEARTBEAT_MS, type Install, installOf, lintErrors, LOOP_FILE,
@@ -226,6 +229,8 @@ let counter = 0
 let facts: Record<string, Fact> = {}
 let loopAgent = '' // the running task's expert, from loop.json at each tick
 let ticking = false
+let stepsNow: Steps | null = null // 3.39.4: the running task's steps as last written (steps.json); null: not read yet
+let stepsBusy = false // one look at a time
 let offCheckedAt = 0
 let effortSeen = '' // 3.37.0: the plan text last checked for an earlier version's effort levels, and whether it had some
 let effortDue = false
@@ -738,6 +743,56 @@ export function armAutopilot(on: On): void {
       const dialogFile = `${root}/.run/mod/${sidNow}/${DIALOG_FILE}`
       const planViewOpen = async (): Promise<boolean> => dialogKind(await $.fs.read(dialogFile).catch(() => null)) === 'plan'
 
+      // 3.39.4: how far the running task is. A coder the last look had not seen starts the next one, beside the tick: its
+      // expert has just brought its note up to date. A look that fails leaves the last answer; the next coder asks again.
+      const stepsTick = async (t: LoopTask | null, agents: BandAgent[], externals: string[], now: number): Promise<void> => {
+        if (t === null || t.agentId === '' || stepsBusy) {
+          return
+        }
+        stepsNow ??= stepsOf(await $.fs.read(`${root}/${STEPS_FILE}`).catch(() => null))
+        const last = stepsNow?.task === t.id ? stepsNow : noSteps(t.id)
+        const coders = codersOf(t, agents, externals, BUSY)
+        if (coders.every(c => last.coders.includes(c.id))) {
+          return
+        }
+        const seen = [...new Set([...last.coders, ...coders.map(c => c.id)])]
+        stepsNow = { ...last, coders: seen }
+        stepsBusy = true
+        void (async () => {
+          const goal = planRow((await $.fs.read(`${root}/${PLAN}`).catch(() => null)) ?? '', t.id)
+          const show = objectOf((await $.fs.read(`${pa3.replace(/\/+[^/]*$/, '')}/usage-ledger/config.json`).catch(() => null)) ?? '')?.['statusline'] as { show?: { steps_line?: unknown } } | undefined
+          if (goal === '' || show?.show?.steps_line === false) {
+            return // the closer has no plan row; the line is switched off: nothing is asked
+          }
+          const note = (await $.fs.read(`${root}/phase-ends/current/logs/${t.id}.progress.md`).catch(() => null)) ?? ''
+          const before = last.at === 0 ? '' : (await $.fs.read(`${root}/${STEPS_NOTE}`).catch(() => null)) ?? ''
+          const since = new Date(last.at === 0 ? t.spawnedAt : last.at).toISOString()
+          const got = await run(['git', 'log', '--format=%s', `--since=${since}`])
+          const r = await $.model.complete({
+            model: STEPS_MODEL, effort: 'medium', maxTokens: 8_000, timeoutMs: STEPS_TIMEOUT_MS,
+            prompt: stepsPrompt({ goal, coders: coders.filter(c => c.working).map(c => c.title), last, note, before,
+              commits: got.exitCode === 0 ? taskCommits(got.stdout, t.id) : [] }),
+          })
+          const a = r.isAnswered ? parseAnswer(r.text) : null
+          if (a === null) {
+            // the last answer stays; `failed` says why the newest look has none, for whoever looks into it
+            const failed = r.isAnswered ? `not the object asked for: ${clip(r.text, 120)}` : r.reason === 'api-error' ? `api-error ${String(r.status)} ${r.error}` : r.reason
+            await $.fs.write(`${root}/${STEPS_FILE}`, `${JSON.stringify({ ...last, coders: seen, failed })}\n`)
+            await log('steps.none', { task: t.id, failed })
+            return
+          }
+          stepsNow = { v: 1, task: t.id, coders: seen, ...a, at: now }
+          await $.fs.write(`${root}/${STEPS_NOTE}`, note)
+          await $.fs.write(`${root}/${STEPS_FILE}`, `${JSON.stringify(stepsNow)}\n`)
+          await log('steps', { task: t.id, done: a.done.length, left: a.left.length, usage: r.usage })
+        })().catch(async err => {
+          await $.fs.write(`${root}/${STEPS_FILE}`, `${JSON.stringify({ ...last, coders: seen, failed: clip(String(err), 200) })}\n`).catch(quiet)
+          await log('steps.error', { err: clip(String(err), 300) })
+        }).finally(() => {
+          stepsBusy = false
+        })
+      }
+
       // 3.23 T13: the band above the prompt, from loop.json, the plan's phase, `$.agent.list()` and the watcher's facts
       // files; the atom is written only when it changed, and the AbovePrompt rule (register.tsx) only draws it.
       const bandTick = async (): Promise<void> => {
@@ -773,6 +828,7 @@ export function armAutopilot(on: On): void {
             ext[label] = bandStepOf(jsonOf((await $.fs.read(`${root}/.run/mod/${sidNow}/agents/ext-${label}.json`).catch(() => null)) ?? '')) ?? ''
           }
         }
+        await stepsTick(t, agents, Object.values(shells).flat().map(sh => /^external (\S+)$/.exec(sh.name)?.[1] ?? '').filter(l => l !== ''), now)
         const phase = planPhase((await $.fs.read(`${root}/${PLAN}`).catch(() => null)) ?? '').phase
         const band: Band = { line: bandLine(s, phase), rows: bandRows(agents, roots, now, shells, ext) }
         if (JSON.stringify(band) !== JSON.stringify(await read($, bandAtom))) {
@@ -3897,6 +3953,8 @@ ${REPLAN_NOTICE}`)
     facts = {}
     loopAgent = ''
     ticking = false
+    stepsNow = null
+    stepsBusy = false
     offCheckedAt = 0
     devAt = 0
     devSid = ''

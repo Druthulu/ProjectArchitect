@@ -261,7 +261,8 @@ class LoadTest(unittest.TestCase):
             sl = json.load(fh)["statusline"]
         self.assertEqual(sl, {"show": {"pace_line": True, "session_line": True,
                                        "project_line": True, "account_line": False,
-                                       "external_line": True, "credits_line": True, "gateway_line": True}})
+                                       "external_line": True, "credits_line": True, "gateway_line": True,
+                                       "steps_line": True}})
 
     def test_retired_show_key_is_not_a_problem(self):
         cfg = config.defaults()
@@ -521,7 +522,8 @@ class StatuslineShowTest(unittest.TestCase):
         from pa import statusline
         self.assertEqual(config.defaults()["statusline"]["show"],
                          {"pace_line": True, "session_line": True, "project_line": True,
-                          "account_line": True, "external_line": True, "credits_line": True, "gateway_line": True})
+                          "account_line": True, "external_line": True, "credits_line": True, "gateway_line": True,
+                          "steps_line": True})     # 3.39.4
         self.assertEqual(config.defaults()["statusline"]["show"], statusline.STATUSLINE_DEFAULTS["show"])
 
     def test_pace_thresholds_defaults(self):

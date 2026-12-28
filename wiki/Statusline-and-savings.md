@@ -24,9 +24,18 @@ terminal tab read `bfm-decomp · 3.45 Struct consolidation · 15/28`. It reads t
 project shows the same phase. While the phase is being planned it reads `Phase <n> · planning`, and `closing` while
 the phase closes.
 
-**`T22 ▶ Typing wave B1: type ~33k pointer casts in shared bodies, main, resident, md_* and ov_MAIN ◀ 1d10h`**: the
-running task, its title and how long it has run. The tasks that run next follow, in that order, each with its title. A
-line wider than the window ends in `…`.
+**`T22 ▶ Typing wave B1: type ~33k pointer casts in shared bodies, main, resident, md_* and ov_MAIN ◀ 1d10h · 7/11 steps`**:
+the running task, its title, the time since it started (a restart doesn't reset it) and how many of its steps are
+done. A long title is cut with `…`, never the time or the steps.
+
+**`Merging the menu code's copies into one, then the lighting group`**: under it, what the task is doing now and what
+comes next, in plain words. Each time a new coder starts, Project Architect asks Haiku once, with the task's plan row,
+its expert's notes and the newest commits; a look costs well under a cent at API prices. The steps are a guide, not a
+clock: a task often finds more work on the way, so `7/11` can become `7/12`. The final checks and the summary are always the
+last step, so a running task never reads 11/11. Both appear with the task's first coder. Experts and coders never see
+the count, so it can't hurry them.
+
+The tasks that run next follow, in that order, each with its title. A line wider than the window ends in `…`.
 
 **`◐ Run the region loop over md_* · running 2h10m · chunk 29/31 · ~14m left · 7.8 cores · coder waiting`**: a
 background shell the task's coder started and now waits on, with a turning spinner. Its title is the coder's own
@@ -102,17 +111,18 @@ figure is defined in
 
 ## Turning lines off
 
-The Pace, Session, External, Anthropic Usage Credits, Gateway, Project and Account lines each have a switch under
-`statusline.show` in `~/.claude/usage-ledger/config.json`, where Project Architect lists all seven:
+The Pace, Session, External, Anthropic Usage Credits, Gateway, Project and Account lines, and the running task's steps,
+each have a switch under `statusline.show` in `~/.claude/usage-ledger/config.json`, where Project Architect lists all eight:
 
 ```json
 "statusline": {
   "show": {"pace_line": true, "session_line": true, "project_line": true, "account_line": true,
-           "external_line": true, "credits_line": true, "gateway_line": true}
+           "external_line": true, "credits_line": true, "gateway_line": true, "steps_line": true}
 }
 ```
 
-Set one to `false` to hide that line. The statusline picks the change up at its next refresh, within seconds, in
+Set one to `false` to hide that line. With `steps_line` off, the steps and the line under the task are gone and Haiku
+isn't asked. The statusline picks the change up at its next refresh, within seconds, in
 every open session. Everything else on the statusline always shows.
 
 ## What the savings figures mean

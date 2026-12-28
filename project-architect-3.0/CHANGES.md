@@ -2,13 +2,27 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
-## 3.39.3 — Tasks run in the plan's order
+## 3.39.5 — The line follows the work, not an old note
 
-- **Tasks run from top to bottom in the plan.** Until now the lowest task number went first, so a task added in the middle of a phase and put
-  first could still run after the others.
-- **A task can be moved in the plan,** before or after any other one. A task that is added, moved or marked while another one runs is in the plan
-  at once; until now it waited for the running task to end.
-- **The statusline lists the tasks that run next, in that order.** A blocked task no longer stands among them while others can run.
+- **The line under the running task says what its coder is doing,** even when the expert's note is older. A task resumed after a pause could still
+  read `Paused` until its next coder.
+  ([how](https://github.com/Druthulu/ProjectArchitect/wiki/Statusline-and-savings))
+
+## 3.39.4 — How far the running task is
+
+- **The running task shows its steps,** `◀ 1h48m · 7/11 steps`, and under it one plain line: what it's doing now and what comes next. Both appear
+  with the task's first coder and update each time a new one starts. A task can find more work on the way, so `7/11` may become `7/12`. It takes one
+  small Haiku call each time, well under a cent at API prices, and a switch turns it off.
+  ([how](https://github.com/Druthulu/ProjectArchitect/wiki/Statusline-and-savings))
+- **A task's time counts from when it really started.** Until now a restart set it back: a task that had run for 24 hours could read 2.
+- **The license says it plainly:** free at work and at home, and you can sell what you build with it. Nobody may sell Project Architect or charge
+  for it.
+
+## 3.39.3 — The task order can change while a task runs
+
+- **The task order can change while a task is running.** Add a task or move one ahead of others, and the plan and the task list show it right away.
+  When the current task finishes, the work follows that order.
+- Also fixed: when two tasks had the same mark, the lower number could go first even if the plan had them the other way round.
   ([how](https://github.com/Druthulu/ProjectArchitect/wiki/Statusline-and-savings))
 
 ## 3.39.2 — A long run says what it's doing now

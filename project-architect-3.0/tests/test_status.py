@@ -255,6 +255,51 @@ class WindowGateTest(unittest.TestCase):
         st = self._status()
         self.assertEqual((st["kind"], st["resume_at"]), (None, None))
 
+    def _plan(self, phase):
+        path = os.path.join(self.root, "phase-ends", "current", "PHASE_PLAN.md")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("# Phase %s — Copies\n\n- T1 | next | title: a\n- T2 | next | title: b\n" % phase)
+
+    def _set(self, task, kind="task", attempt=1, was=None):
+        """One stamp; ``was`` first moves every time in status.json back to it, so a kept start shows."""
+        path = os.path.join(self.root, ".run", "status.json")
+        if was:
+            st = self._status()
+            st["started"], st["starts"] = was, dict((k, was) for k in st["starts"] or {})
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(st, fh)
+        p = _tool("set", "--task", task, "--kind", kind, "--attempt", str(attempt), env_extra=self.env)
+        self.assertEqual(p.returncode, 0, p.out)
+        return self._status()["started"]
+
+    def test_a_task_counts_from_its_first_attempt(self):
+        """3.39.4 (bfm: T40 read 2 h after 24): a relaunch keeps the task's start, also after another task ran in
+        between (set aside); a new first attempt and a new phase start over."""
+        self._plan("4.1")
+        was = "2026-12-26T17:20:00Z"
+        self._set("T1")
+        self.assertEqual(self._set("T1", "relaunch", 2, was=was), was)
+        self.assertNotEqual(self._set("T2"), was)
+        self.assertEqual(self._status()["starts"]["T1"], was)
+        self.assertEqual(self._set("T1", "relaunch", 3), was)
+        self.assertNotEqual(self._set("T1"), was)            # reopened: its own new start
+        self._set("T1", "relaunch", 2, was=was)
+        self._plan("4.2")
+        self.assertNotEqual(self._set("T1", "relaunch", 2), was)
+        self.assertEqual(list(self._status()["starts"]), ["T1"])
+
+    def test_a_task_stamped_before_3_39_4_keeps_its_stamp(self):
+        self._plan("4.1")
+        self._set("T1")
+        path = os.path.join(self.root, ".run", "status.json")
+        st = self._status()
+        del st["starts"]
+        st["started"] = "2026-12-26T17:20:00Z"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(st, fh)
+        self.assertEqual(self._set("T1", "relaunch", 2), "2026-12-26T17:20:00Z")
+
     def test_a_bad_time_is_refused(self):
         self.assertEqual(_tool("window-gate", "--until", "soon", env_extra=self.env).returncode, 2)
 

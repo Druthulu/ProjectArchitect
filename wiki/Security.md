@@ -104,7 +104,7 @@ This table is rebuilt from the signed tags with each release's wiki.
 <!-- releases: written by publish.py security-page from the signed release tags -->
 | Release | Signed | Key | Archive SHA-256 | VirusTotal |
 |---|---|---|---|---|
-| v3.39.2 | 2026-12-26 | `SHA256:yPjVJsj44hWUmyat2yz7y14BzkL3I3O2QvapnfslM1M` (pa3-release) | `eb79e8fdd3cb004d4f850f01fd9f8ac23a4bfefb949984337d09ebc2370d5c02` | [clean (0/66)](https://www.virustotal.com/gui/file/eb79e8fdd3cb004d4f850f01fd9f8ac23a4bfefb949984337d09ebc2370d5c02) |
+| v3.39.3 | 2026-12-26 | `SHA256:yPjVJsj44hWUmyat2yz7y14BzkL3I3O2QvapnfslM1M` (pa3-release) | `dfcd6d2ad0b4925ed030cf486a5aeea0bd68eb411f1080ce9360cbca466126ec` | [clean (0/65)](https://www.virustotal.com/gui/file/dfcd6d2ad0b4925ed030cf486a5aeea0bd68eb411f1080ce9360cbca466126ec) |
 | v3.39.0 | 2026-12-26 | `SHA256:yPjVJsj44hWUmyat2yz7y14BzkL3I3O2QvapnfslM1M` (pa3-release) | `f6ceec5226295bc1c1aa86b39a8fa2f28c05a931633ce6f2967f7d5113a3a537` | [clean (0/66)](https://www.virustotal.com/gui/file/f6ceec5226295bc1c1aa86b39a8fa2f28c05a931633ce6f2967f7d5113a3a537) |
 | v3.38.1 | 2026-12-25 | `SHA256:yPjVJsj44hWUmyat2yz7y14BzkL3I3O2QvapnfslM1M` (pa3-release) | `7b5ba74169ecd877d5011811c58ca9bfb660dd82f3879a473d3ca8df5aa55611` | [clean (0/66)](https://www.virustotal.com/gui/file/7b5ba74169ecd877d5011811c58ca9bfb660dd82f3879a473d3ca8df5aa55611) |
 | v3.37.5 | 2026-12-24 | `SHA256:yPjVJsj44hWUmyat2yz7y14BzkL3I3O2QvapnfslM1M` (pa3-release) | `88b0411433680cecaa12afac8e9aeddcf9a005e7daa8199503202903f473ba4e` | [clean (0/66)](https://www.virustotal.com/gui/file/88b0411433680cecaa12afac8e9aeddcf9a005e7daa8199503202903f473ba4e) |

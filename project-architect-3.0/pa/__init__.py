@@ -13,7 +13,7 @@ imported on cold paths only.
 
 import os as _os
 
-_FALLBACK_VERSION = "3.39.3"  # was 3.39.2
+_FALLBACK_VERSION = "3.39.5"  # was 3.39.4
 
 
 def parse_version(text):

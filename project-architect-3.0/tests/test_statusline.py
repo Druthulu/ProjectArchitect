@@ -362,6 +362,44 @@ class ProjectLineTest(LedgerCase):
         self.assertNotIn("2/4", running)
         self.assertNotIn("demo", running)
 
+    def _steps_project(self, title="recipe rung", **doc):
+        plan = "# Phase 36 — levers-off\n\n- T3 | next | title: %s\n- T4 | queued | title: later\n" % title
+        self.make_project(plan=plan, status={"phase": "36", "task": "T3", "started": "2026-09-12T20:58:00Z"})
+        steps = {"v": 1, "task": "T3", "coders": ["C1"], "done": ["a"] * 7, "left": ["b"] * 4, "at": 1,
+                 "text": "Merging the menu code's copies into one, then the lighting group"}
+        steps.update(doc)
+        write_json(os.path.join(self.project, ".run", "mod", "steps.json"), steps)
+
+    def _t3(self, cfg=None):
+        """The running row, and the row under it."""
+        lines = self.lines(cfg)
+        i = [n for n, l in enumerate(lines) if l.startswith("T3")][0]
+        return lines[i], lines[i + 1]
+
+    def test_running_task_shows_its_steps(self):
+        """3.39.4: `◀ time · 7/11 steps`, and one plain line under it; another task's file, a broken one or the
+        switch off show neither."""
+        self._steps_project()
+        row, under = self._t3()
+        self.assertRegex(row, r"^T3 . recipe rung %s \S.* · 7/11 steps$" % statusline.ARROW_BACK)
+        self.assertEqual(under, "    Merging the menu code's copies into one, then the lighting group")
+        off = json.loads(json.dumps(self.cfg))
+        off.setdefault("statusline", {}).setdefault("show", {})["steps_line"] = False
+        self.assertNotIn("steps", "".join(self._t3(off)))
+        for bad in ({"task": "T4"}, {"left": []}, {"done": "x"}):
+            self._steps_project(**bad)
+            row, under = self._t3()
+            self.assertNotIn("steps", row, bad)
+            self.assertTrue(under.startswith("T4"), (bad, under))
+
+    def test_a_long_title_is_cut_not_the_time_and_steps(self):
+        self._steps_project(title="engine shape twins " * 12, text="word " * 60)
+        row, under = self._t3()
+        width = statusline.STATUSLINE_DEFAULTS["max_width"]
+        self.assertLessEqual(max(len(row), len(under)), width)
+        self.assertRegex(row, r"… %s \S.* · 7/11 steps$" % statusline.ARROW_BACK)
+        self.assertTrue(under.endswith("…"), under)
+
     def test_header_line_present_without_running_task(self):
         """T7.c1: the header line is present even with no running task."""
         self.make_project()
@@ -2803,7 +2841,8 @@ Milestone: the levers are off — verified by: python -m unittest discover tests
         cfg["statusline"]["max_width"] = 30
         narrow = [l for l in self.lines(cfg) if l.startswith("T")]
         self.assertEqual(narrow[1], "T4 %s Overnight bake: run the …" % statusline.GLYPH_QUEUED)
-        self.assertTrue(narrow[0].endswith("…") and len(narrow[0]) == 30)
+        self.assertRegex(narrow[0], r"^T3 . Recipe.*… %s \S+" % statusline.ARROW_BACK)   # 3.39.4: the title is cut, never the time
+        self.assertLessEqual(len(narrow[0]), 30)
         colored_cfg = config.defaults()
         colored_cfg["statusline"]["max_width"] = 30
         painted = statusline.render(self.payload, colored_cfg)
@@ -2824,7 +2863,7 @@ Milestone: the levers are off — verified by: python -m unittest discover tests
         cfg_narrow["statusline"]["max_width"] = 80
         narrow = [l for l in self.lines(cfg_narrow) if l.startswith("T3")][0]
         self.assertNotIn(long_title, narrow)
-        self.assertTrue(narrow.endswith("…"))
+        self.assertRegex(narrow, r"x… %s \S+" % statusline.ARROW_BACK)       # 3.39.4: was cut at the line's end
         self.assertEqual(len(narrow), 80)
 
 

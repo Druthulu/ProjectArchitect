@@ -120,7 +120,8 @@ DEFAULTS = {
         # carries this block in full (slim). Was a key per part and "fewer_numbers": False.
         # 3.39.0: the External, Anthropic Usage Credits and Gateway lines have one too.
         "show": {"pace_line": True, "session_line": True, "project_line": True, "account_line": True,
-                 "external_line": True, "credits_line": True, "gateway_line": True},
+                 "external_line": True, "credits_line": True, "gateway_line": True,
+                 "steps_line": True},      # 3.39.4: the running task's `7/11 steps` and the line under it
     },
     "ledger": {"lock_inline_max_bytes": 20000000, "disk_min_free_mb": 50,
                "wal_size_limit": 4194304, "retain_samples_days": 120},

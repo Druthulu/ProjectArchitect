@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img alt="version 3.39.3" src="https://img.shields.io/badge/version-3.39.3-3b82f6">
+  <img alt="version 3.39.5" src="https://img.shields.io/badge/version-3.39.5-3b82f6">
   <img alt="for Claude Code" src="https://img.shields.io/badge/for-Claude%20Code-d97757">
   <img alt="Windows, WSL, Linux, macOS" src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20WSL%20%7C%20Linux%20%7C%20macOS-64748b">
   <br>
@@ -18,7 +18,7 @@ model, and the session you talk in never fills up.
 
 **Best practices, enforced, with zero ceremony.** Project Architect's rules aren't instructions you have to remember
 or a model has to choose to follow. Its mod (a Claude Code plugin) and Claude Code's own hooks enforce them:
-- work starts only from a plan you approved;
+- a plan's tasks start only after you approve it; small fixes you ask for are done directly;
 - every task gets a fresh context;
 - the work stops at every decision that's yours;
 - nothing is pushed, and nothing is compacted.
@@ -38,7 +38,7 @@ the Claude desktop app, or a second window on the same project, does nothing and
 
 - **You just talk; Project Architect enforces the process.** Other workflows are instructions you have to remember to invoke and the
   model has to choose to follow. Project Architect enforces its rules with Claude Code's hooks and its mod:
-  - the approved plan is frozen, and one tool is its only writer;
+  - the approved plan is locked: only one tool can change it, every change is logged, and changes of scope are yours;
   - work stops at your decisions, because the loop holds, not because a prompt asks it to;
   - `git push` is denied, so you push;
   - compaction is refused.
@@ -46,8 +46,8 @@ the Claude desktop app, or a second window on the same project, does nothing and
   What agents do inside a task (tests green before a commit, the task's "done when") is still instruction, checked
   at your review.
 - **The orchestrator is code, not a model.**
-  - **Elsewhere a model holds the orchestrator's seat:** the main session in Superpowers, your session in Matt
-    Pocock's `/implement-spec`, the lead in Claude Code's agent teams. It spends tokens on bookkeeping every turn.
+  - **In Superpowers and Matt Pocock's skills, a model runs the loop.** Project Architect uses code, inside your normal
+    Claude Code session, so you keep talking while the plan runs. GSD Pi also uses code, as a separate program.
   - **Project Architect's own history:** its first 3.x design had a Sonnet router session, and version 3.24 replaced
     that with code.
   - **What the mod does, with no model:** it runs the plan, starts each task's expert, holds the work at your
@@ -107,6 +107,10 @@ can't flatter either side.
 | Cost per commit | $4.38 | $1.27 |
 | 5-hour usage limits hit | 25 in 7 weeks | 0 in 10 weeks |
 
+Most of the weekly saving is less work: requests fell 80%, and cost per request fell 33%. Average context across all
+agents fell from 151k to 120k tokens. Weekly limit hits went from 6 to 2. Over a fifth of the 3.0 era's requests ran on
+external coders and aren't counted here.
+
 The work differed between the eras. The first was function matching with a large fan-out of workers; the second was readability
 work, and requests per week fell 80 %. Read these as one developer's project, not a controlled trial.
 [The method, the weekly numbers and every caveat](https://github.com/Druthulu/ProjectArchitect/wiki/Real-life-numbers).
@@ -116,6 +120,8 @@ work, and requests per week fell 80 %. Read these as one developer's project, no
 OpenSpec is the go-to for planning with specs. Matt Pocock's skills and Superpowers are the go-to ways to work with
 coding agents. Project Architect overlaps with all three, but it is a different kind of thing: a runtime with an
 orchestrator that is code, not a set of instructions a model has to follow.
+
+We know of no test that runs these tools on the same work. This compares what each one does, from its own docs.
 
 ✅ marks the strongest in each row.
 
@@ -150,11 +156,11 @@ without typing a single command: that's Project Architect.**
 
 Caveman and Ponytail are popular ways to cut Claude Code's bill. They shrink a different part of it from Project Architect:
 
-| | What it shrinks | Independent result |
+| | What it shrinks | Result |
 |---|---|---|
-| [Caveman](https://github.com/JuliusBrussee/caveman) | Claude's replies (output tokens) | about 8.5 % fewer output tokens, about 10 % lower cost per task ([JetBrains test, as reported](https://www.techtimes.com/articles/320756/20260716/jetbrains-tests-caveman-token-skill-86-real-tasks-savings-hit-9-not-65.htm), July 2026) |
+| [Caveman](https://github.com/JuliusBrussee/caveman) | Claude's replies (output tokens) | about 8.5% fewer output tokens, at best ([JetBrains test, as reported](https://www.techtimes.com/articles/320756/20260716/jetbrains-tests-caveman-token-skill-86-real-tasks-savings-hit-9-not-65.htm), July 2026) |
 | [Ponytail](https://github.com/DietrichGebert/ponytail) | the code Claude writes | 15 % fewer lines, 10.3 % lower cost ([JetBrains test, as reported](https://capitalandcompute.net/md/does-ponytail-cut-claude-code-costs.md), July 2026) |
-| Project Architect | the context every request carries | on bfm-decomp, 516k down to 107k tokens per request in the conversation you talk to (above) |
+| Project Architect | the context every request carries | on bfm-decomp, 516k down to 107k tokens per request in the conversation you talk to (above; our own measurement) |
 
 On bfm-decomp under Project Architect, output was under 1 % of tokens and about 20 % of cost. Nearly all the rest was context: cached tokens read
 back (51 %) and written (29 %). That's the part Project Architect is built to keep small.
@@ -225,4 +231,5 @@ What changed in each release: [CHANGES.md](project-architect-3.0/CHANGES.md).
 
 ## License
 
-See [LICENSE](LICENSE).
+**100% free, made for developers, and never for sale.** Use it at work or at home, and sell what you build with it.
+Nobody may sell Project Architect itself, or charge for it in any way. The full text: [LICENSE](LICENSE).

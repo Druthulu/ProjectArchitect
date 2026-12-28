@@ -25,7 +25,7 @@ KINDS = ("task", "handoff", "relaunch", "critic", "phase-end", "paused")
 WAITING = ("REVIEW.md", "REPLAN.md", "question")
 FIELDS = ("generation", "phase", "phase_name", "task", "task_title",
           "expert_agent_type", "coder", "kind", "attempt", "run_id",
-          "started", "waiting", "note", "router_session", "updated",
+          "started", "starts", "waiting", "note", "router_session", "updated",
           "resets_at", "resume_at", "resume_cron")
 PAUSE_FIELDS = ("resets_at", "resume_at", "resume_cron")
 
@@ -152,6 +152,17 @@ def plan_facts(root, task_id=None):
 def cmd_set(a, root):
     data = load(root)
     gen, phase, name, title = plan_facts(root, a.task)
+    # 3.39.4 (bfm: T40 read 2 h after 24): a task counts from its first attempt, whatever restarts it: a relaunch, a
+    # hand-off, a return after it was set aside. ``starts`` holds this phase's tasks; was: every stamp's own time
+    starts = data.get("starts") if isinstance(data.get("starts"), dict) else {}
+    same = not (a.phase or phase) or (a.phase or phase) == data.get("phase")
+    if not same:
+        starts = {}         # another phase's T1 is another task
+    if a.attempt <= 1 and a.kind == "task":
+        starts[a.task] = now()
+    elif a.task not in starts:      # stamped before 3.39.4: the running task's own stamp is the best there is
+        starts[a.task] = data.get("started") if same and data.get("task") == a.task and data.get("started") else now()
+    data["starts"] = starts
     data["generation"] = a.generation or gen or data.get("generation")
     data["phase"] = a.phase or phase or data.get("phase")
     data["phase_name"] = name or data.get("phase_name")
@@ -162,7 +173,7 @@ def cmd_set(a, root):
     data["kind"] = a.kind
     data["attempt"] = a.attempt
     data["run_id"] = None
-    data["started"] = now()
+    data["started"] = starts[a.task]
     data["note"] = a.note
     data["waiting"] = None
     # the session that stamps a task owns the phase (3.10 T28). 3.11 T20: Claude Code gives its

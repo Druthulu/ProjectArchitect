@@ -5772,6 +5772,106 @@ describe('the band (3.23 T13)', () => {
   })
 })
 
+// 3.39.4: how far the running task is: one Haiku call at each new coder, its answer in .run/mod/steps.json.
+describe("the running task's steps (3.39.4)", () => {
+  const STEPS = `${BASE}/steps.json`
+  const ANSWER = { done: ['Measure the copies'], left: ['Merge the menu code', 'Final checks'], text: "Merging the menu code's copies, then the final checks" }
+  type Ask = { model: string; prompt: string; effort?: string }
+  /** The world with a T1 row in the plan, and Haiku answering from `say` (an API error for null). */
+  const asked = (on: On, files: Record<string, string> = {}, env: Record<string, string> = {}): { w: W; asks: Ask[]; say: { now: string | null }; hold: { now: Promise<void> | null } } => {
+    const w = world(on, { [`${ROOT}/${PLAN}`]: '# Phase 3.23 — Autopilot\n\n## Tasks\n- T1 | next | title: a | done-when: b |\n', ...files }, env)
+    w.answer = argv => (argv[1] === 'log' ? ok('T1.c1: copies measured\nchore: x\n') : defaultAnswer(argv))
+    const asks: Ask[] = []
+    const say: { now: string | null } = { now: JSON.stringify(ANSWER) }
+    const hold: { now: Promise<void> | null } = { now: null }
+    on('model.complete', async ($, e) => {
+      asks.push({ model: e.model, prompt: typeof e.prompt === 'string' ? e.prompt : '', effort: e.effort })
+      await hold.now
+      if (say.now === 'refused') {
+        return { deny: 'model not allowed' } as never
+      }
+      const usage = { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model: 'haiku' }
+      return { value: say.now === null ? { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage } : { isAnswered: true, text: say.now, usage } } as never
+    })
+    return { w, asks, say, hold }
+  }
+  const coder = (id: string, description: string) => ({ id, status: 'running' as const, parentId: 'E1', type: 'pa-coder', description })
+
+  test('a new coder asks once; the answer is written for the statusline; the next coder sends it back with the new commits', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { w, asks } = asked(on)
+    await $.session.start(START)
+    await clock.advance(2_000)
+    expect(asks).toEqual([]) // the expert alone: nothing to ask yet
+    w.files.set(`${ROOT}/phase-ends/current/logs/T1.progress.md`, '## Done so far\n- measured\n')
+    w.list.push(coder('C1', 'T1.c1 menu group'))
+    await clock.advance(5_000)
+    expect(asks).toHaveLength(1)
+    expect([asks[0]?.model, asks[0]?.effort]).toEqual(['haiku', 'medium'])
+    for (const part of ['- T1 | next | title: a', '# CODERS WORKING NOW\n- menu group', '- measured', '- T1.c1: copies measured', 'this is the first look']) {
+      expect(asks[0]?.prompt).toContain(part)
+    }
+    expect(asks[0]?.prompt).not.toContain('chore: x')
+    expect(JSON.parse(w.files.get(STEPS) ?? '{}')).toMatchObject({ task: 'T1', coders: ['C1'], ...ANSWER })
+    w.list.push(coder('C2', 'T1.c2 lights'), coder('C3', 'T1.c3 checks')) // two lanes at once: one look
+    await clock.advance(5_000)
+    expect(asks).toHaveLength(2)
+    expect(asks[1]?.prompt).toContain(JSON.stringify(ANSWER))
+    expect(delivered(w).join('\n')).not.toContain('Merge the menu code') // no agent is ever told of it
+  })
+
+  test('no answer, or one that is not the object: the last one stays, the reason beside it, and the next coder asks again', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { w, asks, say } = asked(on)
+    await $.session.start(START)
+    await clock.advance(2_000)
+    w.list.push(coder('C1', 'T1.c1 a'))
+    await clock.advance(3_000)
+    for (const [id, text, why] of [['C2', null, 'api-error 529 overloaded'], ['C3', 'I cannot', 'not the object asked for: I cannot'], ['C5', 'refused', expect.stringContaining('model not allowed')]] as const) {
+      say.now = text
+      w.list.push(coder(id, `T1.${id.toLowerCase()} b`))
+      await clock.advance(5_000)
+      expect(JSON.parse(w.files.get(STEPS) ?? '{}')).toMatchObject({ task: 'T1', ...ANSWER, failed: why })
+    }
+    say.now = JSON.stringify(ANSWER)
+    w.list.push(coder('C4', 'T1.c4 b'))
+    await clock.advance(5_000)
+    expect(asks).toHaveLength(5)
+    expect(w.files.get(STEPS)).not.toContain('failed') // an answer clears it
+  })
+
+  test("a slow answer holds nothing up: the loop's own tick goes on, and no second look starts beside it", async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { w, asks, hold } = asked(on)
+    await $.session.start(START)
+    await clock.advance(2_000)
+    let answer = (): void => undefined
+    hold.now = new Promise<void>(r => { answer = r })
+    w.list.push(coder('C1', 'T1.c1 a'))
+    await clock.advance(2_000)
+    const beat = loopOf(w) as unknown as { heartbeatAt: number }
+    w.list.push(coder('C2', 'T1.c2 b'))
+    await clock.advance(30_000)
+    expect((loopOf(w) as unknown as { heartbeatAt: number }).heartbeatAt).toBeGreaterThan(beat.heartbeatAt)
+    expect(asks).toHaveLength(1)
+    hold.now = null
+    answer()
+    await clock.advance(2_000)
+    expect(asks).toHaveLength(2) // the coder that came meanwhile
+  })
+
+  test('switched off (statusline.show.steps_line false): nothing is asked', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { w, asks } = asked(on, { '/home/.claude/usage-ledger/config.json': '{"statusline":{"show":{"steps_line":false}}}' }, { PA_MOD_PA3_DIR: 'Z:/home/.claude/pa3' })
+    await $.session.start(START)
+    await clock.advance(2_000)
+    w.list.push(coder('C1', 'T1.c1 a'))
+    await clock.advance(5_000)
+    expect(asks).toEqual([])
+    expect(w.files.has(STEPS)).toBe(false)
+  })
+})
+
 // 3.29.9: the display trim. A task's first spawn marks its place in the main conversation; its done (routed or a review
 // release) asks the watcher's `pa-trim` compaction to keep the rows from there on; a resumed start catches up.
 describe('display trim (3.29.9)', () => {

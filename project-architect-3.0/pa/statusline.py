@@ -75,7 +75,7 @@ STATUSLINE_DEFAULTS = {
     # fewer_numbers, a preset of them; both retired: config.SUPERSEDED). 3.39.0: the External, Anthropic Usage
     # Credits and Gateway lines have one too
     "show": {"pace_line": True, "session_line": True, "project_line": True, "account_line": True,
-             "external_line": True, "credits_line": True, "gateway_line": True},
+             "external_line": True, "credits_line": True, "gateway_line": True, "steps_line": True},
 }
 HEARTBEAT_S = 600
 WARM_FRESH_S = 3300  # warmer.fire_1h_s: a last_ping older than this is stale (was 330: the retired loop's state file)
@@ -1975,6 +1975,22 @@ def _gen_open_phase(project):
     return None
 
 
+def _task_steps(ctx, sl, task_id):
+    """3.39.4: how far the running task is, from the mod's ``.run/mod/steps.json`` (steps.ts: Haiku's two lists and
+    its line, asked at each new coder): ``("7/11 steps", "<what is happening now, then what comes next>")``;
+    ``("", "")`` before the first look, for another task's file, or with ``show.steps_line`` off. The closing work is
+    always an open step, so a running task never reads 11/11."""
+    if not sl["show"].get("steps_line", True) or not ctx.get("project"):
+        return "", ""
+    doc = _read_json(os.path.join(ctx["project"], ".run", "mod", "steps.json"), None)
+    if not isinstance(doc, dict) or _text(doc.get("task")) != task_id:
+        return "", ""
+    done, left = doc.get("done"), doc.get("left")
+    if not isinstance(done, list) or not isinstance(left, list) or not left:
+        return "", ""
+    return "%d/%d steps" % (len(done), len(done) + len(left)), " ".join(_text(doc.get("text")).split())
+
+
 def _task_block(payload, ctx, cfg, sl, now):
     """The task block (T10.c1): a header line, then the active task first, then
     the plan's not-done tasks in plan order, within the same line budget as
@@ -2061,11 +2077,17 @@ def _task_block(payload, ctx, cfg, sl, now):
         color = _TASK_COLORS.get(st, DIM)
 
         if st == "running":
-            # current line: Tn ▶ title ◀ elapsed (project/phase/counter moved to the header, T7.c1)
-            text = "%s %s %s" % (tid, glyph, title)
+            # current line: Tn ▶ title ◀ elapsed · 7/11 steps (project/phase/counter moved to the header, T7.c1);
+            # 3.39.4: a long title is cut, never the time and the steps after it (was: the whole line's end)
             started = parse_epoch(status.get("started"))
-            if started is not None:
-                text += " %s %s" % (ARROW_BACK, fmt_elapsed(now - started))
+            tail = " %s %s" % (ARROW_BACK, fmt_elapsed(now - started)) if started is not None else ""
+            steps, doing = _task_steps(ctx, sl, tid)
+            if steps:
+                tail += (SEP if tail else " %s " % ARROW_BACK) + steps
+            room = max_w - len("%s %s " % (tid, glyph)) - len(tail)
+            if max_w > 0 and len(title) > room > 0:
+                title = title[:room - 1].rstrip() + "…"
+            text = "%s %s %s%s" % (tid, glyph, title, tail)
         else:
             # non-current: Tn glyph title (title DIM)
             text = "%s %s %s" % (tid, glyph, title)
@@ -2084,6 +2106,13 @@ def _task_block(payload, ctx, cfg, sl, now):
             lines.append(painted)
         else:
             lines.append(text)
+
+        # 3.39.4: what the running task is doing now, in plain words
+        if st == "running" and doing:
+            doing = "    " + doing
+            if max_w > 0 and len(doing) > max_w:
+                doing = doing[:max_w - 1] + "…"
+            lines.append(_paint(doing, DIM, colors) if colors else doing)
 
         # children of the running task
         if tid == current_task:
