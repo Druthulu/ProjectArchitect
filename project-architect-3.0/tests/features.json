@@ -6,7 +6,7 @@
                  "install_root", "install_stock20", "install_upgrade", "pa3_update", "release", "managed", "repairs",
                  "pa_park", "health", "split"]},
     {"key": "hooks", "name": "Session hooks",
-     "modules": ["hooks", "session_start", "post_tool_use", "permission_request", "notify", "liveness", "guard"]},
+     "modules": ["hooks", "session_start", "post_tool_use", "permission_request", "notify", "liveness", "guard", "agents_wait"]},
     {"key": "statusline", "name": "Statusline and display",
      "modules": ["statusline", "desktop_app", "feed"]},
     {"key": "ledger", "name": "Usage ledger and savings",

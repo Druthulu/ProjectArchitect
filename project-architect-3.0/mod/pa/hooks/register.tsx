@@ -45,7 +45,7 @@ import {
   modelName, switchHeldLines,
 } from './feed'
 import { driveOf, EXT_SEEN, EXT_STATUS, extAt, externalReminder, INTAKE_WAITS, intakeDue, LOOP_FILE, loopAgentIds, ownsLoop, parseLoop, planPhase, runOrder, projectName, queuedTo, RESTART_LINE, sessionTitle, setupNotice, SHELLS_FILE, shellsOf, shellsOut, statusWord, talkLine, limitNote, usageLimit, usageRules } from './loop'
-import { desktopText, expertsOf, GUARD_TEXT, handoverText, HOOKS_ONLY_TEXT, JOURNAL_ROLLUP_MS, ownerLive, ownerProcOf, PARENTS_FILE, parentsOf, redirectOf, SECOND_WINDOW_TEXT, taskChild, withParents, withoutStartNotices } from './loop'
+import { desktopText, expertsOf, GUARD_TEXT, handoverText, HOOKS_ONLY_TEXT, JOURNAL_ROLLUP_MS, ownerLive, ownerProcOf, PARENTS_FILE, parentsOf, redirectOf, reportMark, SECOND_WINDOW_TEXT, taskChild, withParents, withoutStartNotices } from './loop'
 import {
   answerLine, APPROVED, askBody, decisionLine, dialogCopy, DIALOG_FILE, dialogJson, FALLBACK_OPTIONS, FALLBACK_QUESTION, fallbackLine, installs, isReplan,
   dialogKey, dropAgentDialogs, holdingAgent, learnedFile, PLAN_PANE, planBody, planFilePath, planLogLines, presentHold, slugArgv, slugFile, trialLine,
@@ -1103,12 +1103,12 @@ export const register: Register = (on, options) => {
                 const sent = await $.session.send({ to: { agentId: p.agentId }, text: msg.text })
                 await log('route.send', { agentId: p.agentId, kind: msg.kind, sent })
                 if (sent.isDelivered) {
-                  st = await step(x => ({ ...x, awaiting: { agentId: p.agentId, text: msg.text, at }, sentKind: msg.kind, sentAt: at }))
+                  st = await step(x => ({ ...x, awaiting: { agentId: p.agentId, text: msg.text, at }, sentKind: msg.kind, sentAt: at, ...reportMark(msg.text, at) }))
                   continue
                 }
               }
               await spawnPartner(msg.text, p === null ? 'none' : cold ? 'cold' : route === 'fresh' ? 'rotate' : 'undelivered')
-              st = await step(x => ({ ...x, sentKind: msg.kind, sentAt: x.partner?.spawnedAt ?? 0 }))
+              st = await step(x => ({ ...x, sentKind: msg.kind, sentAt: x.partner?.spawnedAt ?? 0, ...reportMark(msg.text, x.partner?.spawnedAt ?? 0) }))
             }
             // Markers only for entries on disk: those queued before this flush (a later answer waits a tick). An answer
             // whose hand-back did not come within HANDBACK_WAIT_MS gets its marker (T8d's fallback).

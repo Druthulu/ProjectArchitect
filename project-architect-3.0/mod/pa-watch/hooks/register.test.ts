@@ -985,6 +985,48 @@ describe('background shells (3.28.1 T15)', () => {
     expect(shells(m)['C1']?.map(s => s.id)).toEqual(['m8'])
   })
 
+  test('3.40.0: a coder\'s foreground command ends its wait before the cache does; one moved to the background holds the next back', async ($, on) => {
+    mock.clock(on)
+    world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {}, LIST)
+    const got: (number | undefined)[] = []
+    let res: unknown = { stdout: 'ok', stderr: '', interrupted: false }
+    on('tool.call', { tool: 'Bash' }, async ($, e) => {
+      got.push((e as unknown as { timeout?: number }).timeout)
+      return { result: res } as never
+    })
+    on('turn.step', async function* ($, e) {
+      yield { kind: 'text', index: 0, text: 'ok' } as never
+      return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'tool_use', usage: null } as never
+    })
+    const step = async (agentId: string, index: number): Promise<void> => {
+      const s = $.turn.step({ turnId: 'U1', index, model: 'claude-opus-5-5', effort: 'medium', messageCount: 1, agentId })
+      for await (const c of s) void c
+      await s.result
+    }
+    const bash = async (agentId: string, o: Record<string, unknown>): Promise<{ deny?: string }> =>
+      await $.tool.call({ tool: 'Bash', command: 'make gate', agentId, ...o } as never) as { deny?: string }
+    await $.session.start(START)
+    await step('C1', 0)
+    await bash('C1', { timeout: 1_200_000 })
+    await bash('C1', {})
+    await bash('C1', { timeout: 60_000 })
+    await bash('C1', { timeout: 1_200_000, run_in_background: true })
+    expect((got[0] ?? 0) > 200_000 && (got[0] ?? 0) <= 285_000).toBe(true)
+    expect((got[1] ?? 0) > 200_000 && (got[1] ?? 0) <= 285_000).toBe(true)
+    expect(got.slice(2)).toEqual([60_000, 1_200_000]) // short enough; a background run keeps its own
+    await step('E1', 0)
+    await bash('E1', { timeout: 1_200_000 })
+    expect(got[4]).toBe(1_200_000) // an expert's cache lives an hour
+    await step('C1', 1)
+    res = { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b7' }
+    await bash('C1', {})
+    const held = await bash('C1', {})
+    expect([held.deny?.includes('still running (b7)'), got.length]).toEqual([true, 6])
+    res = { stdout: 'ok', stderr: '', interrupted: false }
+    await step('C1', 2)
+    expect((await bash('C1', {})).deny).toBe(undefined) // the next reply runs its commands again
+  })
+
   test('3.32.1 T5: an agent\'s Agent call records its new helper\'s parent; an empty parentId in the facts is filled', async ($, on) => {
     mock.clock(on)
     const m = world(on, { [`${ROOT}/.claude/pa.json`]: ON }, {}, LIST)

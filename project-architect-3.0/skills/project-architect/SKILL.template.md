@@ -94,14 +94,12 @@ them is in its own file.
 ## 9. Long compute and harness gotchas
 A command that may run longer than a few minutes (a bake, a backtest, a batch) runs as a background shell under PA3's
 guard: `{{PY}} tools/pa_guard.py --log <file> --estimate <seconds> -- <command>`; experts and coders have the full
-recipe in their own files. Shorter commands run in the foreground with a raised timeout
-(`BASH_MAX_TIMEOUT_MS` is set). A command that can wait for input or never ends (an
+recipe in their own files. Shorter commands run in the foreground. A command that can wait for input or never ends (an
 interpreter with no script, a server, a watcher) never runs in the foreground: Claude Code keeps it running after the
 time limit, and while it runs your report can't reach whoever briefed you; feed it its input, or run it in the
 background on purpose and stop it before you hand back: a shell stops with `TaskStop` and its id (PA3 allows it
 for shells, never for agents). Never
-hand-write a sleep-poll loop. Long gates run
-in the foreground with a timeout (the low-memory guard kills background jobs mid-report). `pkill -f` with a literal from
+hand-write a sleep-poll loop. `pkill -f` with a literal from
 your own command line kills your own shell: kill by pid. Windows: the Python is the one named in `HOW_WE_WORK.md`
 (`python`, not `python3`); PowerShell `Set-Content -Encoding utf8` writes a BOM, use `utf8NoBOM` or Python; write JSON
 specs from Python. Sequential commands that share state run in one call, not two parallel calls. A wait is spent idle,

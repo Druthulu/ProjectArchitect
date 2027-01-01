@@ -96,7 +96,7 @@ import {
 import { processLines, PROCESS_MS, PROCESSES_POSIX, PROCESSES_WIN, snapshotText, stallFile, type Tail, transcriptTail } from './stall'
 import {
   agentFor, candidateOf, doneInName, leftoverNotice, stallNotice, STALL_NOTICE_MS, CANDIDATE_OPTIONS, CONTINUE_TEXT, editIsDecision, HEARTBEAT_MS, type Install, installOf, lintErrors, LOOP_FILE,
-  nextRuleId, ownerProcOf, ownsLoop, parseLoop, plannerIdOf, popHold, proposalOf, pushHold, queuedTo, releaseHold, routeStatus, ruleArgs, ruleCandidateOf, RULE_OPTIONS, runEnded, openTaskOf, ordersPlan,
+  nextRuleId, ownerProcOf, ownsLoop, parseLoop, plannerIdOf, popHold, proposalOf, pushHold, putOff, queuedTo, newReading, releaseHold, reportNotice, reviewDue, reviewedLine, REVIEW_TOAST_ASK, routeStatus, ruleArgs, ruleCandidateOf, RULE_OPTIONS, runEnded, openTaskOf, ordersPlan,
   serializeLoop, silenceReleases, steerText, stoppedText, stopNotice, type UnreadReport, UNREAD_CHARS, endedWords, BLOCK_CHARS, runEndedNotice, quietReply, liveness, ABSENT_MS, takesOver, WAIT_MAX_MS, WAIT_POLL_MS, waitSpec, windowResumes,
   LIMIT_SLACK_MS, limitHeldLine, limitKindOf, limitName, limitResumedLine, usageLimit, usageRules, limitDocOf, limitHit, limitHoldOf, refusalOf,
   bufferAskedLine, bufferHeldLine, startHeldLine, bufferText, creditsNotice, type LimitDoc, type LimitHit, type LimitHold, type RateLimit,
@@ -195,12 +195,12 @@ const GIT_LOCK_PY = "import os,sys,subprocess as s;p=sys.argv[1];w=os.name=='nt'
 /** A spawn recorded without its agentId this long is lost (a crash between the spawn and its save): a block. */
 const SPAWN_LOST_MS = 60_000
 const HANDBACK_KINDS = new Set(['task-notification', 'peer', 'peer-send-message'])
-const HOLD_NAMES: readonly string[] = ['talk', 'review', 'question', 'plan', 'close', 'window', 'stopped', 'generation', 'session']
+const HOLD_NAMES: readonly string[] = ['talk', 'report', 'review', 'question', 'plan', 'close', 'window', 'stopped', 'generation', 'session']
 const MILESTONE = 'milestone: `PY tools/plan_edit.py show --section Milestone`'
 const DECIDE = 'Decide small changes inside the milestone yourself (plan_edit, then release({hold: "question", note})); ask the developer about the milestone or the scope.'
 const BUSY = new Set(['pending', 'running', 'waiting'])
 /** 3.29.1 T8: the releases that start work (resume a stop, go past a review or question, close); they wait for the gate. */
-const WORK_HOLDS = new Set(['stopped', 'review', 'question', 'close', 'batch'])
+const WORK_HOLDS = new Set(['stopped', 'report', 'review', 'question', 'close', 'batch'])
 /** A request file's `release` hold, '' for any other kind or a bad file. */
 const holdOf = (text: string): string => {
   try {
@@ -1476,7 +1476,27 @@ export function armAutopilot(on: On): void {
         }
         if (partnerSaid.at > s.lastAnswerAt) {
           const said = partnerSaid
-          await save({ ...s, lastAnswerAt: said.at, ...(said.notice ? {} : { talkAnswerAt: said.at, lastAnswerAsked: said.asked }) }, '')
+          await save({ ...s, lastAnswerAt: said.at, ...(said.notice ? {} : { talkAnswerAt: said.at, lastAnswerAsked: said.asked }), ...((s.reading ?? null) === null ? {} : { reading: { ...s.reading!, asked: said.asked } }) }, '')
+        }
+        // 3.40.0: held(report) ends only with Claude's release: a turn that ended without it, a lost message or a new
+        // session gets the report again (loop.reviewDue), not while the developer talks or a usage limit holds.
+        const rd = s.reading ?? null
+        if (rd !== null && s.holds.includes('report') && !s.holds.includes('talk') && !s.holds.includes('window') && (await read($, routeAtom))) {
+          const rs = await read($, stateAtom)
+          const pid = rs?.partner?.agentId ?? ''
+          const list = pid === '' ? [] : await $.agent.list()
+          const works = (x: { status: string }): boolean => x.status === 'running' || x.status === 'pending'
+          if (reviewDue(rd, { sid: sidNow, sent: rs?.reportSent, lastTurnAt: rs?.partner?.lastTurnAt ?? 0, running: list.some(x => x.id === pid && works(x)),
+            helpers: list.some(x => x.parentId === pid && works(x)), coop }, now)) {
+            const again = { ...rd, sid: sidNow, askedAt: now, asks: rd.asks + 1, asked: false }
+            await save({ ...s, reading: again }, 'report.again')
+            await notice(reportNotice(again, coop))
+            if (again.asks === REVIEW_TOAST_ASK) {
+              nseq += 1
+              const tr = requestFile(await $.clock.now(), nseq, 'toast', 'loop', { cause: 'input', body: `Work waits: Claude has not finished its review of ${rd.id}'s closing report.` })
+              await $.fs.write(`${inboxDir}/${tr.name}`, tr.body).catch(quiet)
+            }
+          }
         }
         if (coop && s.holds.includes('talk')) { // 3.32 B8: a talk hold from before the switch
           await save(popHold(s, 'talk'), 'talk.coop')
@@ -1782,7 +1802,7 @@ export function armAutopilot(on: On): void {
               // `held(session)` released (3.23 T13d.c11). 3.24 T13A: `genParkSid`, the parking session: the park is never
               // released in it (the next generation starts in a new session or after /clear).
               const n = { ...(genEnd ? { ...pushHold(s, 'generation'), genParkSid: sidNow } : s), state: 'off', task: null, chainStep: '', closeRequested: false, closeAsked: false } as LoopState
-              for (const k of ['closeInbox', 'chainPhase', 'chainRuns', 'chainStage', 'chainGenEnd', 'summaries', 'phaseSids', 'setAside'] as const) {
+              for (const k of ['closeInbox', 'chainPhase', 'chainRuns', 'chainStage', 'chainGenEnd', 'summaries', 'reviews', 'phaseSids', 'setAside'] as const) {
                 delete n[k]
               }
               await save(n, 'closed')
@@ -1944,6 +1964,18 @@ export function armAutopilot(on: On): void {
             }
             await save({ ...s, closeRequested: true, closeRecap: note } as LoopState, 'release:close')
             await reply('released: close')
+            return
+          }
+          if (hold === 'report' && s.holds.includes('report')) { // 3.40.0: the review is finished: its note is the record
+            const id = s.reading?.id ?? s.lastDone?.id ?? ''
+            if (note.trim() === '') {
+              await reply('refused: the note is missing: its first line says in plain words what changed (or "no change"), then one line for each recommendation of the report: done:, later: or no:')
+              return
+            }
+            await save({ ...popHold(s, 'report'), reading: null, reviews: { ...(s.reviews ?? {}), [id]: note.trim() } } as LoopState, 'release:report')
+            await journal('mod', 'decision', { task: id }, `${id}'s closing report reviewed by Claude:\n${note.trim()}`)
+            await feedIn(at => modRecord({ text: reviewedLine(id, note), at }))
+            await reply('released: report')
             return
           }
           if (hold === 'talk' && !s.holds.includes('talk')) {
@@ -3452,7 +3484,7 @@ ${REPLAN_NOTICE}`)
                 const genEnd = genEndOf((await $.fs.read(`${root}/${GEN_PLAN}`).catch(() => null)) ?? '', pp.gen)
                 const xr = await py('tools/pa_ext.py', 'runs', '--count')   // 3.30: the phase-end external review
                 const ext = xr.exitCode === 0 ? Number.parseInt(xr.stdout.trim(), 10) || 0 : 0
-                await notice(closeNotice(pp.phase || '?', summariesOf(s), genEnd ? (pp.gen.split('.')[0] ?? '') : '', ext), 'input')
+                await notice(closeNotice(pp.phase || '?', summariesOf(s), genEnd ? (pp.gen.split('.')[0] ?? '') : '', ext, putOff(s.reviews)), 'input')
               }
             } else {
               const waiting = Array.isArray(pick['waiting_on']) ? (pick['waiting_on'] as unknown[]).map(String).join(', ') : ''
@@ -3826,7 +3858,14 @@ ${REPLAN_NOTICE}`)
           // 3.32.19 (bfm 3.32.18): a task paused on the developer's request that its expert finished: the pause holds the
           // queue (the session hold), so the next task waits for the developer's word (T14 started 7 s after T4 was done).
           const paused = (t.paused ?? null) !== null
-          await save(paused ? pushHold(after, 'session') : after, paused ? 'done.paused' : 'done') // 3.24 T17p
+          // 3.40.0: the stop between tasks: Claude reviews the closing report (held(report)) before anything else starts
+          const rd = contract.trim() !== '' && (await read($, routeAtom)) ? newReading(t.id, t.title, contract.trim(), sidNow, await $.clock.now()) : null
+          const base = paused ? pushHold(after, 'session') : after
+          await save(rd === null ? base : { ...pushHold(base, 'report'), reading: rd }, paused ? 'done.paused' : 'done') // 3.24 T17p
+          if (rd !== null) {
+            await journal('mod', 'hold', { task: t.id }, `report: the next task waits for Claude's review of ${t.id}'s closing report.`)
+            await notice(reportNotice(rd, coop))
+          }
           if (paused) {
             await journal('mod', 'hold', { task: t.id }, `session: ${t.id} finished while paused on the developer's request; the loop waits for the developer (release session).`)
             await notice(pausedDoneNotice(t.id))

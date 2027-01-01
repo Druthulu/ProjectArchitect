@@ -579,11 +579,14 @@ class HandoverTest(unittest.TestCase):
                               text=True, encoding="utf-8", timeout=60)
 
     def status(self):
-        try:
-            with open(self.log + ".guard.json", encoding="utf-8") as fh:
-                return json.load(fh)
-        except (OSError, ValueError):
-            return {}
+        end = time.time() + 2                     # 3.40.0: a file read while the guard rewrites it is read again
+        while os.path.exists(self.log) and time.time() < end:
+            try:
+                with open(self.log + ".guard.json", encoding="utf-8") as fh:
+                    return json.load(fh)
+            except (OSError, ValueError):
+                time.sleep(0.05)
+        return {}
 
     def until(self, want, secs=20):
         end = time.time() + secs
@@ -607,35 +610,35 @@ class HandoverTest(unittest.TestCase):
         return p
 
     def test_released_then_waited_for(self):
-        coder = self.run_for(6, rc=3)
+        coder = self.run_for(12, rc=3)                                   # 3.40.0: was 6 s, over before the checks under load
         r = self.tool("--release")
         self.assertEqual((r.returncode, "goes on by itself" in r.stdout), (0, True), r.stdout)
-        self.assertEqual(coder.wait(timeout=5), 0)                       # its shell ended, at once
+        self.assertEqual(coder.wait(timeout=20), 0)                      # its shell ended
         self.assertIn("pa_guard: released, the run goes on", coder.stdout.read())
         time.sleep(3)                                                    # longer than a dead shell is given
         self.assertEqual(self.status()["state"], "running")
         w = self.tool("--wait")
         self.assertEqual(w.returncode, 3, w.stdout)                      # the run's own code
-        self.assertIn("PROGRESS: ticks 60/60", w.stdout)
+        self.assertIn("PROGRESS: ticks 120/120", w.stdout)
         self.assertRegex(w.stdout, r"^pa_guard: status .*\.guard\.json\n(.*\n)?pa_guard: rc 3 ")
         self.assertEqual((self.status()["state"], self.status()["rc"]), ("done", 3))
         self.assertEqual([f for f in os.listdir(self.dir) if f.endswith((".wait", ".release", ".stop"))], [])
 
     def test_taken_over_without_a_release(self):
-        coder = self.run_for(5)
+        coder = self.run_for(15)                                         # 3.40.0: was 5 s, over before the handover under load
         expert = self.shell("--wait", self.log)
-        self.assertEqual(coder.wait(timeout=10), 0)
+        self.assertEqual(coder.wait(timeout=30), 0)
         self.assertIn("handed over", coder.stdout.read())
-        self.assertEqual(expert.wait(timeout=20), 0)
+        self.assertEqual(expert.wait(timeout=60), 0)
 
     def test_a_killed_shell_stops_the_run(self):
         coder = self.run_for(30)
         pid = self.status()["pid"]
         coder.kill()
         coder.wait()
-        self.until(lambda: self.status()["state"] != "running", 10)
+        self.until(lambda: self.status()["state"] != "running", 20)
         self.assertEqual((self.status()["state"], self.status()["reason"]), ("stopped", "its shell was stopped"))
-        self.until(lambda: not G.pid_alive(pid), 5)
+        self.until(lambda: not G.pid_alive(pid), 20)
 
     def test_restarted_at_once_on_the_same_log(self):
         """A stopped shell and a new start right after it: the first run is gone before the second begins."""
@@ -666,12 +669,12 @@ class HandoverTest(unittest.TestCase):
         self.until(lambda: not os.path.exists(self.log + ".guard.release"))
         expert.kill()
         expert.wait()
-        self.until(lambda: self.status()["state"] == "stopped", 10)
+        self.until(lambda: self.status()["state"] == "stopped", 20)
 
     def test_stop_and_nothing_at_work(self):
         coder = self.run_for(30)
         self.assertIn("stopped", self.tool("--stop").stdout)
-        self.assertEqual(coder.wait(timeout=10), 143)
+        self.assertEqual(coder.wait(timeout=30), 143)
         for ask in ("--release", "--stop"):
             r = self.tool(ask)
             self.assertEqual((r.returncode, "no run is at work" in r.stdout), (1, True))

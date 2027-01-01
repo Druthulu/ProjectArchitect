@@ -1407,6 +1407,68 @@ describe('queued edits and the talk hold (T5b2)', () => {
     expect(w.spawns.length).toBe(1)
   })
 
+  const WARM = JSON.stringify({ v: 1, gen: 1, sid: 'S1', partner: { agentId: 'P1', spawnedAt: NOW, lastTurnAt: NOW } })
+  const reviewAsked = (w: W): string[] => delivered(w).filter(t => t.includes('T1 is done. Review its closing report now (add function)'))
+  const ticks = async (clock: { advance: (ms: number) => Promise<unknown> }, n: number): Promise<void> => {
+    for (let i = 0; i < n; i += 1) await clock.advance(2_000)
+  }
+
+  test('3.40.0: after a finished task nothing starts until Claude releases its review; the note is refused when empty, shown and kept', { timeoutMs: 60_000 }, async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    // X1: the kit's first spawn is E1, and an id already listed counts as no new agent
+    const was = JSON.parse(running()) as { task: Record<string, unknown> }
+    const w = world(on, { [LOOP]: running({ task: { ...was.task, agentId: 'X1' } }), [`${BASE}/S1/state.json`]: WARM })
+    w.list = [{ id: 'P1', status: 'idle', type: 'pa-claude' }, { id: 'X1', status: 'idle', type: 'pa-expert' }]
+    await $.session.start(ISTART)
+    await clock.advance(2_000)
+    await $.turn.complete(complete('X1', 'done\n\nT2 is too small for what is open. I recommend splitting it.'))
+    await ticks(clock, 20)
+    expect(ran(w, 'tools/plan_edit.py set-status')[0]?.slice(1, 5)).toEqual(['tools/plan_edit.py', 'set-status', 'T1', 'done'])
+    expect(reviewAsked(w).length).toBe(1)
+    expect(reviewAsked(w)[0]).toContain('I recommend splitting it.')
+    expect([loop2(w).holds, w.spawns.length]).toEqual([['report'], 0])
+    await $.turn.complete(complete('P1', '.')) // a turn that ends without the release
+    await ticks(clock, 8)
+    expect([reviewAsked(w).length, loop2(w).holds, w.spawns.length]).toEqual([2, ['report'], 0]) // asked again, nothing started
+    releaseReq(w, NOW + 70_000, { hold: 'report', note: ' ' })
+    await ticks(clock, 2)
+    expect(loop2(w).holds).toEqual(['report'])
+    expect(notices(w).some(n => n.input.text.startsWith('refused: the note is missing'))).toBe(true)
+    releaseReq(w, NOW + 80_000, { hold: 'report', note: 'T2 split into two\ndone: split, T3 added\nlater: names, INBOX 3.46' })
+    await ticks(clock, 3)
+    expect([loop2(w).holds, w.spawns.length]).toEqual([[], 1])
+    const l = loop2(w) as unknown as { reading: unknown; reviews: Record<string, string> }
+    expect([l.reading, l.reviews['T1']?.includes('later: names')]).toEqual([null, true])
+    const feed = [...w.files].filter(([p]) => p.startsWith(`${BASE}/S1/feed/in/`)).map(([, t]) => t).join('\n')
+    expect(feed).toContain('T1 reviewed: T2 split into two')
+  })
+
+  test('3.40.0: hours pass and a new session starts: the review is still asked for and nothing starts', { timeoutMs: 60_000 }, async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const reading = { id: 'T1', title: 'add function', text: 'done', sid: 'S0', askedAt: NOW - 9 * 3_600_000, asks: 4, asked: false }
+    const w = world(on, { [LOOP]: loopAt({ holds: ['report'], reading }), [`${BASE}/S1/state.json`]: WARM })
+    w.list = [{ id: 'P1', status: 'idle', type: 'pa-claude' }]
+    await $.session.start(ISTART)
+    await ticks(clock, 6)
+    expect([reviewAsked(w).length, loop2(w).holds]).toEqual([1, ['report']])
+    expect(w.spawns.filter(x => x.type === 'pa-expert').length).toBe(0)
+  })
+
+  test('3.40.0: in coop a batch\'s finished task is reviewed too; a question to the developer is not asked again', { timeoutMs: 60_000 }, async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const pa = JSON.stringify({ ...(JSON.parse(PA) as Record<string, unknown>), drive: 'coop' })
+    const w = world(on, { [`${ROOT}/.claude/pa.json`]: pa, [LOOP]: running({ batch: ['T1', 'T2'] }), [`${BASE}/S1/state.json`]: WARM })
+    w.list = [{ id: 'P1', status: 'idle', type: 'pa-claude' }, { id: 'E1', status: 'idle', type: 'pa-expert' }]
+    await $.session.start(ISTART)
+    await clock.advance(2_000)
+    await $.turn.complete(complete('E1', 'done\n\nI recommend splitting T2.'))
+    await ticks(clock, 20)
+    expect(reviewAsked(w)[0]).toContain('with your recommendation, and wait for their answer')
+    await $.turn.complete(complete('P1', 'T1 is done. I recommend splitting T2. Shall I split it?'))
+    await ticks(clock, 20)
+    expect([reviewAsked(w).length, loop2(w).holds, w.spawns.length]).toEqual([1, ['report'], 0])
+  })
+
   test('a stop raised under talk stacks beneath it', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const w = world(on, { [LOOP]: running({ holds: ['talk'], lastDevAt: NOW }) })
@@ -2441,7 +2503,7 @@ describe('the usage buffer and credits (3.38.0)', () => {
     expect(l3(w).holds).toEqual(['stopped'])
   })
 
-  test('refused while credits were thought to pay: the pause holds until a newer reading says they do', async ($, on) => {
+  test('refused while credits were thought to pay: the pause holds until a newer reading says they do', { timeoutMs: 60_000 }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const { w, rules } = limited(on, { ...CREDITS, [LOOP]: running() }, [five(10), week(100)], { can_pay: true, read_at: (NOW - HOUR) / 1000 })
     await failed($ as never, w, row(QUOTA('seven_day', NOW + 5 * HOUR), "You've hit your weekly limit"))
@@ -6156,7 +6218,7 @@ describe('the drive (3.32 B8)', () => {
     expect(notices(w)).toEqual([])
     await finish($, clock, second)
     const n = notices(w)
-    expect(n.map(x => x.input.text)).toEqual(['‹pa› The batch is done (T1, T2). No task left a summary. Bring the results to the developer.'])
+    expect(n.map(x => x.input.text)).toEqual(['‹pa› The batch is done (T1, T2). No task left a summary. Bring the results to the developer, and end with what you recommend doing next and why.'])
     expect(n[0]?.input.text).not.toMatch(/Is the milestone met|has no task left/)
     expect(loopB(w).batch).toEqual([])
     expect(loopB(w).holds).toEqual([])

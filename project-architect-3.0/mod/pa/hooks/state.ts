@@ -34,6 +34,7 @@ export function defaultState(sid: string, gen: number): RouterState {
     awaiting: null,
     sentKind: '',
     sentAt: 0,
+    reportSent: null,
     warm: { pings: 0, pingUsd: 0, avoidedUsd: 0, lastPingAt: 0, waitStart: 0, waitUsd: 0, waitPings: 0, waitCount: 0 },
     warmAgents: {},
     hold: null,
@@ -59,6 +60,11 @@ type Obj = Record<string, unknown>
 const isObj = (x: unknown): x is Obj => typeof x === 'object' && x !== null && !Array.isArray(x)
 const num = (x: unknown, d: number): number => (typeof x === 'number' && Number.isFinite(x) ? x : d)
 const str = (x: unknown, d: string): string => (typeof x === 'string' ? x : d)
+
+function parseReportSent(x: unknown): { task: string; at: number } | null {
+  const o = typeof x === 'object' && x !== null ? (x as Obj) : {}
+  return typeof o['task'] === 'string' && o['task'] !== '' ? { task: o['task'], at: num(o['at'], 0) } : null
+}
 
 function parseYourTurn(x: unknown): YourTurn | null {
   if (!isObj(x) || typeof x['turnId'] !== 'string' || x['turnId'] === '') {
@@ -230,6 +236,7 @@ export function parseState(text: string, sid: string, now: number): RouterState 
     awaiting,
     sentKind: doc['sentKind'] === 'dev' || doc['sentKind'] === 'other' || doc['sentKind'] === 'forward' ? doc['sentKind'] : '',
     sentAt: num(doc['sentAt'], 0),
+    reportSent: parseReportSent(doc['reportSent']),
     warm: {
       pings: num(w['pings'], 0),
       pingUsd: num(w['pingUsd'], 0),

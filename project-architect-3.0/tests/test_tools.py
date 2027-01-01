@@ -577,6 +577,29 @@ class TestPlanEdit(ToolCase):
         out = self.ok(self.tool("plan_edit.py", "show", "--section", "Interfaces"))
         self.assertIn("build_mask", out)
 
+    def test_show_task_brings_the_change_notes_that_name_it(self):
+        """3.40.0: a note for a waiting task (append-change, signed `router` when Claude asks through the mod) reaches its
+        expert; the tools' own lines and other tasks' notes don't."""
+        def show(tid):
+            return self.ok(self.tool("plan_edit.py", "show", "--task", tid))
+        self.assertNotIn("CHANGE NOTES", show("T2"))
+        for text in ("T2 also decides the type of the 24 tables", "T20 and T2.1 are other tasks", "T1 takes the rest",
+                     "T1 to T3: read the worklist"):
+            self.ok(self.tool("plan_edit.py", "append-change", text))
+        self.ok(self.tool("plan_edit.py", "add-task", "--title", "a follow-up of T2", "--done-when", "it runs", "--after", "T2"))
+        out = show("T2")
+        self.assertIn("CHANGE NOTES that name T2 (part of the task", out)
+        self.assertEqual([x.split(": ", 1)[1] for x in out.split("CHANGE NOTES")[1].splitlines()[1:]],
+                         ["T2 also decides the type of the 24 tables", "T1 to T3: read the worklist"])
+
+    def test_the_notes_leave_out_what_the_tools_write(self):
+        sys.path.insert(0, TOOLS)
+        import plan_edit as pe
+        for line, routine in (("- 2026-12-31 router: T28 next -> done", True), ("- 2026-12-26 partner: T38 queued -> next \u2014 why", True),
+                              ("- 2026-12-31 planner: added T49 \u2014 The rest", True), ("- 2026-12-26 partner: T9 moved after T4 \u2014 why", True),
+                              ("- 2026-12-31 router: Missed advice: T49 also decides", False), ("- 2026-12-28 router: T12: the hold is lifted", False)):
+            self.assertEqual(bool(pe._ROUTINE.match(line)), routine, line)
+
     def test_show_section_milestone_and_approved_print_the_header_line(self):
         out = self.ok(self.tool("plan_edit.py", "show", "--section", "Milestone"))
         self.assertEqual(out.strip(), "Milestone: every biome mask builds and the gate is green"

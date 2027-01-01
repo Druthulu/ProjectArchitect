@@ -34,7 +34,9 @@ DEFAULT_TEXT = (
     "via `tools/commit_task.sh`. Anything still mid-way stays uncommitted: save it as a patch "
     "beside TASK_PROGRESS.md (`git diff > phase-ends/current/TASK_PROGRESS.patch`) and say in "
     "the progress file where it stopped. Then hand back a plain report that starts with "
-    "`handoff`: what is committed, what is in the patch, the next step."
+    "`handoff`: what is committed, what is in the patch, the next step. When you say that you are "
+    "stopping, say why in plain words: your memory is full, so you are saving your place and a "
+    "fresh agent takes over."
 )  # was: "Within the next 2 turns ... commit ... return `STATUS: handoff` with LOG/CTX/COMMIT/RECOMMENDED"
 
 DEFAULT_WINDOW = 200_000

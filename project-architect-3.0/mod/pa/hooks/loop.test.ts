@@ -10,6 +10,7 @@ import {
   batchDoneNotice, batchOf, driveOf, ordersPlan, runOrder, talkLine, withDrive, doneInName, STALL_NOTICE_MS, proposalOf,
   stopNotice, failedText, UNREAD_CHARS, cardMergeOf, openPhaseOf, finishedTaskDirs, catchUpNotice, runReviewNotice, mergeNotice, mergeText, CATCH_UP_QUESTION, mergeSeenOf, mergeSeenText, unseenMerge,
   expertsOf, formerIdsOf, MAX_FORMER, redirectOf, taskChild, manualUpdate, UPDATE_ENV, endedWords, runEndedNotice, BLOCK_CHARS,
+  newReading, putOff, reportMark, reportNotice, reportTaskOf, REVIEW_LOST_MS, reviewDue, reviewedLine,
   offlineNotice, START_NOTICE_MARK, withoutStartNotices, usageRules, limitDocOf, limitHit, limitNote, refusalOf, bufferText,
 } from './loop'
 import { ORDERS } from './order.vectors'
@@ -632,7 +633,7 @@ describe('the drive (3.32 B8)', () => {
     expect(batchOf(defaultLoop())).toEqual([])
     expect(batchOf({ ...defaultLoop(), batch: ['T1', 3, ''] } as never)).toEqual(['T1'])
     expect(batchDoneNotice(['T3'], { 'T3.2': { title: 'a', summary: 'b\nc' }, T4: { title: 'x', summary: 'y' } }))
-      .toBe("‹pa› The batch is done (T3). Each task's summary:\nT3.2 a: b c\n Bring the results to the developer.")
+      .toBe("‹pa› The batch is done (T3). Each task's summary:\nT3.2 a: b c\n Bring the results to the developer, and end with what you recommend doing next and why.")
   })
   test('3.39.3: the order a plan runs in (order.vectors.ts, shared with plan_edit.py and the status line)', () => {
     for (const [name, rows, running, want] of ORDERS) {
@@ -880,5 +881,46 @@ describe('the usage limits (3.38.0, GitHub #33)', () => {
     const text = bufferText({ kind: 'five_hour', pct: 98.44, resetsAt: NOW }, NOW)
     expect(text).toContain('98.4% of the 5-hour limit is used')
     expect(text).toContain('return `handoff`')
+  })
+})
+
+describe('a finished task\'s closing report (3.40.0)', () => {
+  const r = newReading('T28', 'Typing wave D', 'done\n\nT30 is too small.', 'S1', 1_000)
+  test('the notice names its task through the frame, asks autopilot to decide and coop to ask; another text names none', async () => {
+    const text = reportNotice(r, false)
+    expect(reportTaskOf(`A loop prompt arrived: ${text}`)).toBe('T28')
+    expect(reportMark(text, 5)).toEqual({ reportSent: { task: 'T28', at: 5 } })
+    expect(reportMark('‹pa› T28 finished while paused', 5)).toEqual({})
+    expect(text).toContain('You decide; do not ask the developer.')
+    expect(text.endsWith('The closing report:\ndone\n\nT30 is too small.')).toBe(true)
+    expect(text).not.toContain('Sent again')
+    expect(reportNotice({ ...r, asks: 2 }, true)).toContain('Sent again')
+    expect(reportNotice(r, true)).toContain('with your recommendation, and wait for their answer')
+    expect(newReading('T1', '', 'x'.repeat(20_000), 'S1', 0).text.length < 12_200).toBe(true)
+  })
+
+  test('asked again: after a turn that ended without the release, a lost message, or in a new session; never given up', async () => {
+    const x = { sid: 'S1', sent: { task: 'T28', at: 2_000 }, lastTurnAt: 0, running: false, helpers: false, coop: false }
+    expect(reviewDue(r, { ...x, lastTurnAt: 1_500 }, 20_000)).toBe(false) // its turn has not ended
+    expect(reviewDue(r, { ...x, lastTurnAt: 9_000 }, 9_000 + 4_999)).toBe(false)
+    expect(reviewDue(r, { ...x, lastTurnAt: 9_000 }, 9_000 + 5_000)).toBe(true)
+    expect(reviewDue({ ...r, asks: 2 }, { ...x, lastTurnAt: 9_000 }, 9_000 + 5_000)).toBe(false) // slower each time
+    expect(reviewDue({ ...r, asks: 99 }, { ...x, lastTurnAt: 9_000 }, 9_000 + 1_800_000)).toBe(true)
+    expect(reviewDue(r, { ...x, lastTurnAt: 9_000, helpers: true }, 9_000 + 5_000)).toBe(false) // its own helper still reads
+    expect(reviewDue(r, { ...x, sent: null }, 1_000 + REVIEW_LOST_MS - 1)).toBe(false)
+    expect(reviewDue(r, { ...x, sent: null }, 1_000 + REVIEW_LOST_MS)).toBe(true)
+    expect(reviewDue(r, { ...x, running: true }, 1_000 + REVIEW_LOST_MS)).toBe(false) // a long review goes on
+    expect(reviewDue(r, { ...x, sid: 'S2' }, 1_001)).toBe(true)
+    expect(reviewDue({ ...r, asked: true }, { ...x, lastTurnAt: 9_000, coop: true }, 9_000_000)).toBe(false) // the developer has the question
+    expect(reviewDue({ ...r, asked: true }, { ...x, lastTurnAt: 9_000 }, 9_000_000)).toBe(true) // autopilot asks nobody
+  })
+
+  test('the developer\'s line, and what the reviews put off or turned down', async () => {
+    expect(reviewedLine('T28', 'T30 split into three\ndone: split, T48 and T49')).toBe('T28 reviewed: T30 split into three')
+    const off = putOff({ T27: 'no change\n- no: resize T30, T28 decides\n', T28: 'T30 split\ndone: split\nLater: 55 sites, INBOX 3.47' })
+    expect(off).toEqual(['T27 no: resize T30, T28 decides', 'T28 Later: 55 sites, INBOX 3.47'])
+    expect(putOff(undefined)).toEqual([])
+    expect(closeNotice('3.45', {}, '', 0, off)).toContain('T28 Later: 55 sites, INBOX 3.47')
+    expect(closeNotice('3.45', {})).not.toContain('put these off')
   })
 })

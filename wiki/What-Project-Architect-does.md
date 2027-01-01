@@ -49,7 +49,8 @@ A phase has two gates:
 
 Between the gates the mod runs the tasks in order, one expert per task, each in a fresh context, and nobody stops
 to ask. You can keep talking with Claude meanwhile: the running task goes on, and the next one waits until you're
-done. A task marked for review waits for your decision on its results, and the next task starts after you answer.
+done. When a task is done, Claude reviews its expert's closing report, and the next one can't start until that review is
+finished ([How it works](How-it-works)). A task marked for review waits for your decision on its results, and the next task starts after you answer.
 You can leave a note in `INBOX.md` at any time; the mod reads it between tasks.
 
 When the phase closes, Project Architect writes its record, `PhaseEnd_Phase<N>.md`: a plain-English recap, the

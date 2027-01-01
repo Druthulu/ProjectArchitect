@@ -36,7 +36,7 @@ export const FORWARD_TTL_MS = 5 * 60_000
 export const STALL_NOTICE_MS = 30 * 60_000
 
 const STATES: readonly LoopStateName[] = ['off', 'boundary', 'running', 'routing', 'closing']
-const HOLDS: readonly HoldName[] = ['talk', 'review', 'question', 'plan', 'close', 'window', 'stopped', 'generation', 'session']
+const HOLDS: readonly HoldName[] = ['talk', 'report', 'review', 'question', 'plan', 'close', 'window', 'stopped', 'generation', 'session']
 
 export function defaultLoop(): LoopState {
   return {
@@ -513,7 +513,7 @@ export function quietReply(line: string): boolean {
   if (l.includes('\n')) {
     return false
   }
-  return /^released: (review|generation|question|session|talk|close|batch)$/.test(l) || l === 'released: stopped (resumed)' || /^queued: /.test(l) ||
+  return /^released: (report|review|generation|question|session|talk|close|batch)$/.test(l) || l === 'released: stopped (resumed)' || /^queued: /.test(l) ||
     (/^applied: /.test(l) && !l.includes('(not committed: ')) || /^steered: \S+$/.test(l) || /^drive: \S+$/.test(l)
 }
 
@@ -552,7 +552,7 @@ export function releaseHold(s: LoopState, r: { hold: HoldName; note: string }, t
 /** A `plan_edit` now is a decision on the stop (applied at once), not a change queued for the boundary. 3.30.1: the
  * developer's stop too (`stopped`, a pause included): no expert works then, and a reorder must land before it goes on. */
 export function editIsDecision(s: LoopState): boolean {
-  return s.holds.includes('review') || s.holds.includes('question') || s.holds.includes('stopped')
+  return s.holds.includes('report') || s.holds.includes('review') || s.holds.includes('question') || s.holds.includes('stopped')
 }
 
 /**
@@ -718,7 +718,7 @@ export const batchDoneNotice = (ids: readonly string[], sums: Record<string, { t
   const lines = Object.entries(sums).filter(([id]) => ids.some(b => id.split('.')[0] === b.split('.')[0]))
     .map(([id, x]) => `${id} ${x.title}: ${x.summary.replace(/\s*\r?\n\s*/g, ' ')}`)
   return `‹pa› The batch is done (${ids.join(', ')}).` + (lines.length === 0 ? ' No task left a summary.' : ` Each task's summary:\n${lines.join('\n')}\n`) +
-    ' Bring the results to the developer.'
+    ' Bring the results to the developer, and end with what you recommend doing next and why.'
 }
 
 /** `held(window)` is over: its `resume_at` has passed. */
@@ -1409,6 +1409,70 @@ export const pausedHandbackNotice = (id: string): string =>
 export const pausedDoneNotice = (id: string): string =>
   `‹pa› ${id} finished while paused on the developer's request: nothing new starts. Tell the developer in one line ` +
   `that ${id} is done and the work stays paused; when they want it to go on, in any words, call release({hold: "session"}).`
+// 3.40.0 (bfm 2026-12-31: T28 closed with "T30 is too small, split it before it starts"; T30 started 5 s later and Claude
+// read the report only when the developer asked): at `done` the loop stops (`held(report)`) and Claude reviews the closing
+// report: every recommendation answered, the plan changed where it must be. Only its `release({hold: "report", note})` ends
+// the stop; no time does (the developer's word). A turn that ends without it gets the report again, as a new session does.
+export type Reading = {
+  id: string; title: string; text: string
+  /** The session and the time of the last asking, and how many there were. */
+  sid: string; askedAt: number; asks: number
+  /** Claude's last answer asked the developer something (coop waits for the answer). */
+  asked: boolean
+}
+/** From a turn that ended without the release to the next asking, by askings so far; the last one repeats. */
+export const REVIEW_AGAIN_MS: readonly number[] = [5_000, 120_000, 600_000, 1_800_000]
+/** An asking that reached no turn is sent again after this long; so is one whose turn ended with a helper of Claude's at work. */
+export const REVIEW_LOST_MS = 600_000
+/** At this asking the developer gets a notification too. */
+export const REVIEW_TOAST_ASK = 3
+/** A report longer than this is cut; the summary file holds the rest. */
+const REPORT_MAX = 12_000
+
+export const newReading = (id: string, title: string, text: string, sid: string, now: number): Reading =>
+  ({ id, title, text: text.length <= REPORT_MAX ? text : `${text.slice(0, REPORT_MAX)}\n(cut; the summary is phase-ends/current/tasks/${id}.md)`, sid, askedAt: now, asks: 1, asked: false })
+
+export const reportNotice = (r: Reading, coop: boolean): string => [
+  `‹pa› ${r.id} is done. Review its closing report now${r.title === '' ? '' : ` (${r.title})`}: the next task can't start until you finish this review.` +
+    (r.asks > 1 ? ' (Sent again: your review is not finished until you call release as below.)' : ''),
+  '1. Go through everything the report recommends, leaves open or asks for, one by one, and check it against the plan and phase-ends/current/INBOX.md.',
+  coop
+    ? '2. Nothing to change: finish the review and the batch goes on. Something to change: tell the developer what and why in plain words, with your recommendation, and wait for their answer; then make the change.'
+    : '2. You decide; do not ask the developer. What the phase\'s goal needs goes into the plan now with plan_edit: add, move or supersede a task, or `append-change "T<n>: <what is added to it>"` for a task already ' +
+      'planned (its expert reads that note with its entry). What goes beyond the goal goes into INBOX.md for a later phase; the goal itself never changes here. Several tasks to rewrite: a fresh pa-planner, as for a REPLAN.',
+  '3. Finish with release({hold: "report", note}). The note\'s first line is what the developer sees, in plain words ("T30 split into three", "no change"). Then one line for each recommendation: ' +
+    '`done: <what, where>`, `later: <what, where>` or `no: <what, why>`. Then answer with exactly `.`.',
+  '',
+  'The closing report:',
+  r.text,
+].join('\n')
+/** The task whose closing report a message to Claude carries; '' for any other message. */
+export const reportTaskOf = (text: string): string => /‹pa› (\S+) is done\. Review its closing report now/.exec(text)?.[1] ?? ''
+/** The router state's mark for a message sent to Claude at `at`: its closing report, when it carries one. */
+export const reportMark = (text: string, at: number): { reportSent?: { task: string; at: number } } => {
+  const task = reportTaskOf(text)
+  return task === '' ? {} : { reportSent: { task, at } }
+}
+/** Whether Claude is to be asked (again) for the review `r`. */
+export function reviewDue(r: Reading, x: { sid: string; sent: { task: string; at: number } | null | undefined; lastTurnAt: number; running: boolean; helpers: boolean; coop: boolean }, now: number): boolean {
+  if (r.sid !== x.sid) {
+    return true
+  }
+  const ended = x.sent?.task === r.id && x.sent.at >= r.askedAt && x.lastTurnAt > x.sent.at
+  if (!ended) {
+    return !x.running && now - r.askedAt >= REVIEW_LOST_MS
+  }
+  if (x.coop && r.asked) {
+    return false
+  }
+  const wait = REVIEW_AGAIN_MS[Math.min(r.asks, REVIEW_AGAIN_MS.length) - 1] ?? REVIEW_LOST_MS
+  return now - x.lastTurnAt >= (x.helpers ? Math.max(wait, REVIEW_LOST_MS) : wait)
+}
+/** The developer's line for a finished review: the note's first line. */
+export const reviewedLine = (id: string, note: string): string => `${id} reviewed: ${(note.trim().split(/\r?\n/)[0] ?? '').trim().slice(0, 240)}`
+/** What the phase's reviews put off or turned down, a line each, for the plan's end. */
+export const putOff = (reviews: Record<string, string> | undefined): string[] =>
+  Object.entries(reviews ?? {}).flatMap(([id, note]) => note.split(/\r?\n/).map(x => x.replace(/^\s*[-*]\s*/, '').trim()).filter(x => /^(later|no):/i.test(x)).map(x => `${id} ${x}`))
 /** 3.3 T7: Claude's line, with the session's first developer message, in a project that has not set up external
  * coders: '' when pa.json's `external` sets a `coder`, `remind: false` or `use: false` (or pa.json is unreadable).
  * 3.32.1 T5: once per project: the router sets `remind: false` when it goes. */
@@ -1832,10 +1896,11 @@ export const extReviewLine = (phase: string, ext: number): string =>
   ` ${String(ext)} external coder run${ext === 1 ? '' : 's'} finished since the last external review: once` +
   ' the close is released, start the auditor in the background with `EXTERNAL REVIEW · PHASE ' + phase + '` and bring' +
   ' its proposals to the developer (the pa-external-agents skill, "Learning from each run").'
-export const closeNotice = (phase: string, sums: Record<string, TaskSummary> = {}, gen = '', ext = 0): string => {
+export const closeNotice = (phase: string, sums: Record<string, TaskSummary> = {}, gen = '', ext = 0, off: readonly string[] = []): string => {
   const lines = Object.entries(sums).map(([id, x]) => `${id} ${x.title}: ${x.summary.replace(/\s*\r?\n\s*/g, ' ')}`)
   return `‹pa› Plan end: phase ${phase} has no task left.` +
     (lines.length === 0 ? ' No task left a summary.' : ` Each task's summary:\n${lines.join('\n')}\n`) +
+    (off.length === 0 ? '' : ` Your reviews of the closing reports put these off or turned them down; list them for the developer in plain words, so they can object before the phase closes:\n${off.join('\n')}\n`) +
     ' Report the phase to the developer, then ask "Phase ' + phase + ': every task is done. Is the milestone met: does' +
     ' what the phase built run?" with the answers "Yes, close the phase (recommended)" and "Not yet: <what is missing>",' +
     ' and wait. What is missing goes through plan_edit; on yes, call release({hold: "close", note: "<your report>"}).' +

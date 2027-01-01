@@ -480,6 +480,7 @@ class HealthFixtureTest(unittest.TestCase):
             self.assertGreater(key("3.39.3"), key("3.39.2"), key)
             self.assertGreater(key("3.39.4"), key("3.39.3"), key)
             self.assertGreater(key("3.39.5"), key("3.39.4"), key)
+            self.assertGreater(key("3.40.0"), key("3.39.5"), key)
         self.bump("3.30.1")
         self.assertEqual(health.newer_release(self.pa3, self.clone), "3.30.1")
         self.untag("3.30.1")

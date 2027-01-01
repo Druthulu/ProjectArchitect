@@ -39,6 +39,7 @@ import { argLine, depthOf, HANDBACK, isPingStep, planningAfter, ctxOf } from './
 import type { StepUsage } from './stream'
 import { argsOf, argSummary, holdsLeft, queuedReply, requestBody, requestName, TOOL_NAMES, TOOL_SPECS, validateInput } from './tools'
 import { trimCut } from './trim'
+import { heldBack, SHORT_CACHE, type Wait, waitLimit } from './wait'
 
 const activeAtom = atom({ plugin: 'pa-watch', key: 'active' } as const, false)
 const ladderAtom = atom({ plugin: 'pa-watch', key: 'ladder' } as const, {}) // 3.24 T17b: rows by agent type (3.25 T6b: `<type>@<level>` for a hint)
@@ -299,6 +300,8 @@ const spawned = new Map<string, { type: string; row: LadderRow | null }>()
 /** 3.25 T6b: a hinted agent's own spawn row (`<type>@<level>`): its requests get this row's effort, not its type's. */
 let fableSaid = 0 // 3.38.0: the end (epoch s) of the Fable limit the developer was last told of
 const ownRows = new Map<string, LadderRow>()
+/** 3.40.0: each agent's reply at work: its request's start and its command moved to the background (wait.ts). */
+const waits = new Map<string, Wait>()
 
 /** 3.24 T6: the error record pa/health.py reads, for an activation hook that threw; only where the mod would be active
  * (pa.json mod: on), so an inert session still writes nothing. Never throws. */
@@ -488,6 +491,9 @@ export const register: Register = on => {
     const own = agentId === undefined ? undefined : ownRows.get(agentId)
     const want = me === undefined ? null : stepEffort(own ?? (await read($, ladderAtom).catch(() => ({})) as Record<string, LadderRow | undefined>)[type], type) ?? retrieverCap(type, e.effort)
     const stream = next(want === null ? e : { ...e, effort: want })
+    if (agentId !== undefined) {
+      waits.set(agentId, { at: Date.now(), moved: '' }) // 3.40.0: this reply's request reads the cache now (wait.ts)
+    }
     const effort = String(want ?? e.effort ?? '')
     // 3.33: a journal entry written and read back; one that did not land whole (bfm-decomp 2026-11-23: a full disk left
     // two thinking entries empty) is written again at a later step, oldest first, for ENTRY_RETRY_MS
@@ -679,13 +685,22 @@ export const register: Register = on => {
       if (e.tool === 'Bash') {
         // 3.28.1 T15: a background shell is recorded under its agent until its completion notice (session.append).
         // 3.32.1 T3: so is a call Claude Code moved to the background at its time limit (`moved: true`).
-        const r = await next(e)
+        // 3.40.0: a foreground command of a 5-minute agent ends its wait before the cache does (wait.ts)
+        const wait = SHORT_CACHE.includes(f.type) && args['run_in_background'] !== true ? waits.get(e.agentId) : undefined
+        if (wait !== undefined && wait.moved !== '') {
+          return { deny: heldBack(wait.moved) }
+        }
+        const limit = wait === undefined ? null : waitLimit(wait.at, Date.now(), args['timeout'])
+        const r = await next(limit === null ? e : ({ ...e, timeout: limit } as typeof e))
         let launchNote = '' // 3.35: a guarded run's launch reminder, read by the agent in the same turn
         const res = r.result as { backgroundTaskId?: unknown } | undefined
         const bg = args['run_in_background'] === true
         const id = typeof res?.backgroundTaskId === 'string' ? res.backgroundTaskId
           : ((bg ? /ID: (\w+)/ : /moved to the background \(ID: (\w+)\)|background with ID: (\w+)/).exec(r.text ?? '')?.slice(1).find(x => x !== undefined) ?? '')
         if (id !== '') {
+          if (wait !== undefined) {
+            wait.moved = id
+          }
           const agent = e.agentId
           const type = f.type !== '' ? f.type : ((await $.agent.list().catch(() => [])).find(a => a.id === agent)?.type ?? '')
           const command = String(args['command'] ?? '')

@@ -62,8 +62,17 @@ so the coder would wake cold and write its whole context again. Since 3.37.3 the
 An estimate alone never decides this. On bfm-decomp, of 25 runs expected to take over 2.6 hours, 4 took over 1.9.
 
 A message can't wake a cold coder either: Project Architect refuses it and tells the sender to brief a fresh one. Two cases remain:
-a long shell started without the guard, or by a version before 3.37.3, which can't change hands, and a command a coder waits for inside its turn, where no ping can
-reach it.
+a long shell started without the guard, or by a version before 3.37.3, which can't change hands, and several commands sent in one reply that together pass 5 minutes.
+
+## A command a coder waits for
+
+While a coder waits for a command inside its turn, no ping can reach it. So since 3.40.0 that wait ends by itself a little under 5 minutes after the
+coder's last request, before its cache does. Claude Code moves the command to the background, where it keeps running; the coder ends its turn, is pinged
+as in any other wait, and goes on when the command ends. Nothing is stopped. If the same reply held another command after it, that one waits too, so it
+doesn't start on half-finished results. Experts and Claude have a 1-hour cache and keep their own limits.
+
+On bfm-decomp, in the week of December 22, 2026, 148 such waits went cold and 32 million tokens were written again. Of 290 waits that ended within
+310 seconds, none did.
 
 ## What it saves
 
@@ -94,7 +103,7 @@ The hours overlap: an expert is usually waiting on a coder that is itself waitin
 - **The price of waiting:** $70 is about a tenth of the task's bill, and about 5% of one week of that account's allowance.
 - **What it saved:** the same requests priced without pings come to about $125 more, after paying for the pings.
 - **What it missed:** 74 waits still went cold, for about $49. Most were commands a coder ran in the foreground, where
-  its turn never ends and no ping can reach it.
+  its turn never ends and no ping can reach it (since 3.40.0 they move to the background in time).
 - **An hour of waiting costs an expert about a ninth of what it costs a coder** ($0.045 against $0.40), because the
   1-hour cache needs a ping every 55 minutes instead of every 4.5.
 - **The 1-hour cache isn't the answer for coders.** Writing to it costs 60% more. It would have saved about 2% on this

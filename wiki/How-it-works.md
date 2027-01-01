@@ -35,6 +35,21 @@ wants to make to the plan goes to Claude, who settles what stays inside the mile
 task that needs your eyes pauses, and Claude turns its results into numbered decisions for you. Hooks record every
 request in a local usage ledger, and the statusline shows it.
 
+**Between two tasks, Claude reviews the finished one** (since 3.40.0). It gets the expert's closing report, and the next
+task can't start until the review is finished; no time limit skips it, and a restart doesn't either. Claude goes through
+everything the report recommends or leaves open and puts each item where it belongs:
+
+| What the report says | What Claude does |
+|---|---|
+| Extra work this phase needs and no task covers | Adds a task, in the right order |
+| Extra work that belongs to a waiting task | Adds a note to that task; its expert gets the note when it starts |
+| Useful work outside this phase's goal | Puts it in the inbox for a later phase, whose planner must deal with it |
+| Already done, already planned or not worth doing | Changes nothing, and writes down why |
+
+You see one line per task, such as `T28 reviewed: T30 split into three`. On `autopilot` Claude decides by itself; in `coop`
+it tells you what it recommends and waits for your answer. When the whole approach must change, a planner redoes the
+open tasks. At the end of the phase, before you close it, Claude lists everything the reviews put off or turned down.
+
 The mod is a Claude Code plugin the machine install registers in your user settings, so a bare `claude` loads it.
 It is active only in a repository whose `.claude/pa.json` says `mod: on`, which the project install writes; anywhere
 else it does nothing. At a session start the loop picks up where it left off by itself; only a pause you asked for

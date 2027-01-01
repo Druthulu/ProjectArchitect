@@ -764,7 +764,8 @@ export function dueMarkers(s: RouterState, now: number): RouterState {
 /** Any other partner turn ended (a `.` ping, an empty answer): the hold lifts, the send is confirmed. */
 export function partnerTurnEnded(s: RouterState, now: number, ctx: number | null): RouterState {
   const p = s.partner
-  return { ...s, partner: p === null ? null : { ...p, lastTurnAt: now, modelSwitchAt: keptSwitch(p, now), ctx: ctx ?? p.ctx, pingInFlight: false }, awaiting: null }
+  // 3.40.0: a closing report may be answered with `.` (no reply): then none is owed any more
+  return { ...s, partner: p === null ? null : { ...p, lastTurnAt: now, modelSwitchAt: keptSwitch(p, now), ctx: ctx ?? p.ctx, pingInFlight: false, owedAt: s.reportSent?.at === p.owedAt ? 0 : p.owedAt }, awaiting: null }
 }
 
 /** The parent a forward goes to: the router's record, else `$.agent.list()`'s `parentId`; null when unknown. */

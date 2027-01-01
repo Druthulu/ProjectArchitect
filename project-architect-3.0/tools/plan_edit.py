@@ -468,6 +468,37 @@ def show_entry(task, lines):
     return out + wait_for_lines(task)
 
 
+# The lines set-status, move and add-task write themselves, whoever asked; every other line is a note.
+_ROUTINE = re.compile(r"^- \S+ \w+: (added T\S+|T\S+ moved |T\S+ \w+ -> \w+)")
+NOTES_MAX = 20
+
+
+def names_task(text, tid):
+    """Whether a note names the task: its id, or a range that holds it (``T23 to T30``, ``T23-T30``)."""
+    if re.search(r"(?<![\w.])%s(?![\w]|\.\d)" % re.escape(tid), text):
+        return True
+    num = re.match(r"T(\d+)", tid)
+    return num is not None and any(int(a) <= int(num.group(1)) <= int(b) for a, b in
+                                   re.findall(r"(?<![\w.])T(\d+)(?:\s+to\s+|\s*[-\u2013]\s*)T(\d+)(?![\w])", text))
+
+
+def notes_for(task, lines, headings):
+    """3.40.0: the ``## Changes`` notes that name the task, newest last, under one heading: ``append-change`` is how
+    Claude adds to a waiting task, and its expert reads only its own entry (bfm 2026-12-31: notes for T11, T49 and T50
+    reached nobody)."""
+    idx = headings.get("Changes")
+    if idx is None:
+        return []
+    stop = min([i for i in headings.values() if i > idx] or [len(lines)])
+    out = [b for b in (split_eol(x)[0].strip() for x in lines[idx + 1:stop])
+           if b.startswith("- ") and not _ROUTINE.match(b) and names_task(b, task.id)]
+    if not out:
+        return []
+    left = len(out) - NOTES_MAX
+    return ["CHANGE NOTES that name %s (part of the task; where one differs from the entry above, the newest wins)%s:"
+            % (task.id, "; %d older ones are under ## Changes" % left if left > 0 else "")] + out[-NOTES_MAX:]
+
+
 def wait_for_lines(task):
     """``WAIT-FOR: <wf>`` when the task names something to wait on, else nothing."""
     wf = task.get("wait-for", "")
@@ -566,7 +597,7 @@ def cmd_show(a, root, path, text, explicit):
                 if getattr(a, "json", False):
                     emit_json(task_json(t))
                 else:
-                    emit(show_entry(t, lines))
+                    emit(show_entry(t, lines) + notes_for(t, lines, headings))
                 return 0
         die("no task %s" % a.task)
     if a.tasks:

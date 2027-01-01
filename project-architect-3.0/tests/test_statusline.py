@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import re
 import sys
 import tempfile
 import time
@@ -560,8 +561,8 @@ class ProjectLineTest(LedgerCase):
         """T5.c1: window-gate pause shows `paused until HH:MM` (local) with no task segment."""
         resume = int(time.time()) + 3600
         line = self._paused_line(resume)
-        self.assertIn(statusline.YELLOW + "paused until %s"
-                      % time.strftime("%H:%M", time.localtime(resume)), line)
+        day = "" if time.localtime(resume)[:3] == time.localtime()[:3] else r"[A-Z][a-z]{2} \d+, "  # the hour before midnight
+        self.assertRegex(line, re.escape(statusline.YELLOW) + "paused until " + day + time.strftime("%H:%M", time.localtime(resume)))
 
     def test_paused_segment_hidden_after_resume(self):
         self.assertNotIn("paused until", self._paused_line(int(time.time()) - 60))

@@ -257,6 +257,8 @@ jobs:
           retention-days: 90
 
   report:
+    outputs:
+      pages: github-pages-${{ github.run_attempt }}   # a re-run's own: deploy-pages refuses two of a name
     if: always() && github.repository == 'Druthulu/ProjectArchitect'
     needs: [python, mod, scan]
     runs-on: ubuntu-latest
@@ -386,6 +388,7 @@ jobs:
               print(vt)
       - uses: actions/upload-pages-artifact@v5
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: site
 
   pages:
@@ -404,3 +407,5 @@ jobs:
     steps:
       - id: deploy
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.report.outputs.pages }}

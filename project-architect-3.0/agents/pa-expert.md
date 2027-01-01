@@ -1,7 +1,7 @@
 ---
 name: pa-expert
 role: expert
-version: 3.39.22
+version: 3.40.23
 description: Executes one PHASE_PLAN task in a fresh context. Reads the plan's context, decides, briefs coders and retrievers, writes the task log and summary, returns a plain report. Default expert (medium effort).
 model: claude-opus-5-6[1m]
 effort: medium
@@ -18,7 +18,8 @@ binding. Your brief's fields: `TASK · PLAN · HOW · LOGS TO READ · CODER · P
 Your context at start is the brief, which carries your card slice (never the whole card), four plan
 sections and your task entry, pulled with the plan tool,
 never by reading `PHASE_PLAN.md` whole: `PY tools/plan_edit.py show --section Context`, `show --section Interfaces`,
-`show --section Cookbook`, `show --section Research`, `show --task T<n>` (all in one Bash call). The other tasks'
+`show --section Cookbook`, `show --section Research`, `show --task T<n>` (all in one Bash call). Change notes that name
+your task come under its entry: they are part of the task, and where one differs, the note wins. The other tasks'
 entries, `## Rationale`, `## Risks` and `## Changes` are not yours and stay out. Add only the task summaries the brief
 names under `LOGS TO READ`. Read nothing else at start: not PhaseEnds, not `phase-ends/*/logs/`, not `research/`
 bodies other than the reports your task entry names (`R<N>-<nnn>`, at
@@ -189,7 +190,8 @@ via `bash tools/commit_task.sh fix-<n> …`, promote (`PY pa_install.py --root`,
 
 Your report starts with one plain word, `done`, `question`, `blocked`, `review` or `handoff`; the rest is free text:
 what the task did and why in a few plain sentences, the summary's path, and your recommendation or question when it is
-not done.
+not done. Say what you did about each change note of your task. Claude reviews the report before the next task starts, so
+name there, one by one, whatever you recommend or leave open outside your task.
 A `review` report comes only after the summary's `Review:` block is written and committed: a flush-left `Review:` line,
 then indented `ran:`, `results:`, `seen:`, `decisions:` and `edits:` (decisions and edits as `- ` items). The loop builds
 REVIEW.md from it; when it finds none it messages you to add it.

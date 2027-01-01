@@ -2,6 +2,22 @@
 
 One plain-English section per phase, newest first, written at the phase close as `## <phase> — <title>`. When it announces an update, Claude reads the sections newer than the phase a project last recorded and tells the developer what changed in those words.
 
+## 3.40.0 — Claude reviews every finished task before the next one starts
+
+- **The next task starts only after Claude has reviewed the last one's closing report.** Claude goes through everything the expert recommends or leaves
+  open and puts each item where it belongs: a new task, a note for a task that's still waiting, or the inbox for a later phase. You see one line,
+  such as `T28 reviewed: T30 split into three`. Until now the next task started within seconds, and good advice could be missed.
+  ([how](https://github.com/Druthulu/ProjectArchitect/wiki/How-it-works))
+- **Autopilot never asks you during a review; `coop` does.** In `coop`, when something should change, Claude tells you what it recommends and waits
+  for your answer.
+- **When a phase ends, you see everything the reviews put off or turned down,** before you close it.
+- **Notes for a waiting task now reach its expert.** Claude could already add them to the plan, but the expert never saw them.
+- **A coder no longer waits on a long command until its cache runs out.** After a little under 5 minutes the command moves to the background, where it
+  keeps running, and the coder goes on when it ends. Until now a longer wait often made the coder send its whole context again at full price: on one
+  project, 148 times in a week.
+  ([how](https://github.com/Druthulu/ProjectArchitect/wiki/Warming))
+- **A coder or expert that stops because its memory is full says so,** and that a fresh one takes over.
+
 ## 3.39.5 — The line follows the work, not an old note
 
 - **The line under the running task says what its coder is doing,** even when the expert's note is older. A task resumed after a pause could still

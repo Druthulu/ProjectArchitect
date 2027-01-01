@@ -186,6 +186,8 @@ export type RouterState = {
   sentKind: OutMsg['kind'] | ''
   /** 3.28.1 T12: when the last message was delivered to the partner (0 none yet): its turn has ended once lastTurnAt passes it. */
   sentAt: number
+  /** 3.40.0: the last finished task's closing report sent to the partner, and when (loop.reviewDue); null none yet. */
+  reportSent: { task: string; at: number } | null
   warm: Warm
   /** agentId -> a loop expert's warming (3.23 T5d2b); the partner's is `warm`. */
   warmAgents: Record<string, WarmAgent>
@@ -223,7 +225,8 @@ export type PriceCache = { table: Record<string, unknown>; lookup: string }
 // 3.23: the autopilot's project-level `.run/mod/loop.json` (hooks/loop.ts parses and writes it).
 export type LoopStateName = 'off' | 'boundary' | 'running' | 'routing' | 'closing'
 // 3.23 T13d.c11: `session`, the hold a session start pushes when the loop would act; only a release ends it.
-export type HoldName = 'talk' | 'review' | 'question' | 'plan' | 'close' | 'window' | 'stopped' | 'generation' | 'session'
+// 3.40.0: `report`, a finished task's closing report Claude reviews; only its release ends it.
+export type HoldName = 'talk' | 'report' | 'review' | 'question' | 'plan' | 'close' | 'window' | 'stopped' | 'generation' | 'session'
 
 /** The task in flight: what `status.py set` was given, the spawned expert, and its contract once read. */
 export type LoopTask = {
@@ -326,6 +329,10 @@ export type LoopState = {
   /** 3.32.1 T5 (#6): the pick's spawn Claude Code's auto-mode check refused with no verdict: that task attempt, the
    * refusals so far, the last one's ms. The pick runs again after SPAWN_RETRY_MS; null or absent none. */
   spawnRetry?: { task: string; attempt: number; n: number; at: number } | null
+  /** 3.40.0: the finished task whose closing report Claude reviews while `report` is held (loop.Reading); null or absent none. */
+  reading?: { id: string; title: string; text: string; sid: string; askedAt: number; asks: number; asked: boolean } | null
+  /** 3.40.0: each review's note by task id, for the plan's end; cleared at the close. */
+  reviews?: Record<string, string>
 }
 
 /** 3.28.1 T15: a background shell (Bash `run_in_background`) an agent started (`.run/mod/<sid>/shells.json`): Claude

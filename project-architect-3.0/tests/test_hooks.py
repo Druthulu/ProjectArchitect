@@ -480,6 +480,10 @@ class HandoffTest(LedgerCase):
         self.assertEqual(handoff.threshold(self.cfg, "expert", project_cfg=pcfg,
                                            model="claude-fable-5-1[1m]"), 60000)
 
+    def test_the_text_has_the_agent_say_why_it_stops(self):
+        from pa import handoff
+        self.assertIn("say why in plain words: your memory is full", handoff.DEFAULT_TEXT)  # 3.40.0
+
     def test_no_handoff_outside_a_pa3_project(self):
         outside = os.path.join(self.dir, "elsewhere")
         os.makedirs(outside)
